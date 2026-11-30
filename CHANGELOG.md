@@ -8,6 +8,15 @@ out breaking changes and changes that require a data migration in their own sect
 
 ## [Unreleased]
 
+### Added
+
+- Composer p2 metadata carries `published-time` and `time` for every version, taken from the
+  registry's own publication time, so Composer 2.11's cooldown works instead of failing; a
+  `time` in `composer.json` is ignored. Cargo sparse-index lines carry `pubtime`. Reindex
+  Composer and Cargo packages to add the fields to existing versions.
+- `docs/spec.md` documents the publication-time invariant and which client field each adapter
+  fills from it.
+
 ## [0.5.0-beta.3] - 2026-11-30
 
 ### Changed
