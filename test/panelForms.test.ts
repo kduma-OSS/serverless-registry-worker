@@ -32,6 +32,26 @@ describe("formGrants", () => {
   });
 });
 
+describe("formGrants channels", () => {
+  it("reads the comma separated channels of each row and leaves an empty box out", () => {
+    const grants = formGrants(
+      form([
+        ["grant", "0"],
+        ["grant_eco", "npm"],
+        ["grant_package", "a"],
+        ["grant_versions", "*"],
+        ["grant_channels", " stable , beta,"],
+        ["grant", "1"],
+        ["grant_eco", "npm"],
+        ["grant_package", "b"],
+        ["grant_versions", "*"],
+        ["grant_channels", ""],
+      ]),
+    );
+    expect(grants.map((g) => g.channels)).toEqual([["stable", "beta"], undefined]);
+  });
+});
+
 describe("credentialForm", () => {
   // The grant rows of one role: each list of the form has its own field names.
   const rowOf = (role: "read" | "publish" | "yank" | "delete"): [string, string][] => [

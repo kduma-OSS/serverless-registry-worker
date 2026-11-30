@@ -1,6 +1,6 @@
 // Serverless Registry panel: the grants of a credential as text, next to the rows.
 // One grant per line in the shorthand of `sreg` and docs/api.md 5.1,
-// `eco:package[:versions[:transitive]]`, so a list can be copied, pasted and kept in a file.
+// `eco:package[:versions[:transitive]][:dependency][:channels=a,b]`, so a list can be copied, pasted and kept in a file.
 // The rows stay the form: the text is read into rows (and the rows into text) when the view
 // is switched and when the form is sent, so the code that saves them does not change. The
 // Worker validates the grants as before. No dependencies, no inline scripts.
@@ -31,6 +31,21 @@ const GrantText = (function () {
     let versions = second === -1 ? "*" : line.slice(second + 1);
     let transitive = opens;
     let dependency = false;
+    let channels = null;
+    // The channels the grant opens come last: `channels=stable,beta` (`*` for every channel).
+    const channelMarker = /(?:^|:)channels=([^:]*)$/.exec(versions);
+    if (channelMarker !== null) {
+      channels = channelMarker[1]
+        .split(",")
+        .map(function (c) {
+          return c.trim();
+        })
+        .filter(function (c) {
+          return c !== "";
+        });
+      if (channels.length === 0) throw new Error("channels= needs at least one channel");
+      versions = versions.slice(0, channelMarker.index);
+    }
     const marker = /(?:^|:)dependency$/.exec(versions);
     if (marker !== null) {
       dependency = true;
@@ -48,6 +63,7 @@ const GrantText = (function () {
       transitive: transitive,
     };
     if (dependency) grant.dependency = true;
+    if (channels !== null) grant.channels = channels;
     return grant;
   }
 
@@ -80,7 +96,13 @@ const GrantText = (function () {
               ? ":false"
               : ":true"
             : "";
-        return line + flags + (withTransitive && g.dependency === true ? ":dependency" : "");
+        const channels =
+          withTransitive && g.channels && g.channels.length > 0
+            ? ":channels=" + g.channels.join(",")
+            : "";
+        return (
+          line + flags + (withTransitive && g.dependency === true ? ":dependency" : "") + channels
+        );
       })
       .join("\n");
   }
@@ -108,6 +130,20 @@ if (typeof document !== "undefined") {
         : [];
     }
 
+    // The list typed in a row's channels box; empty (the default, stable) is no list.
+    function channelsOf(input) {
+      return input
+        ? input.value
+            .split(",")
+            .map(function (c) {
+              return c.trim();
+            })
+            .filter(function (c) {
+              return c !== "";
+            })
+        : [];
+    }
+
     function rowsOf(fieldset) {
       return Array.prototype.map
         .call(fieldset.querySelectorAll("[data-grant-row]"), function (row) {
@@ -120,6 +156,7 @@ if (typeof document !== "undefined") {
             versions: field("versions").value.trim() || "*",
             transitive: field("transitive").checked,
             dependency: field("dependency") ? field("dependency").checked : false,
+            channels: channelsOf(field("channels")),
           };
         })
         .filter(function (grant) {
@@ -152,6 +189,8 @@ if (typeof document !== "undefined") {
           dependency.value = key;
           dependency.checked = grant.dependency === true;
         }
+        const channels = row.querySelector('[data-field="channels"]');
+        if (channels) channels.value = (grant.channels || []).join(", ");
         row.querySelector('[data-field="eco"]').value = grant.eco;
         row.querySelector('[data-field="package"]').value = grant.package;
         row.querySelector('[data-field="versions"]').value = grant.versions;

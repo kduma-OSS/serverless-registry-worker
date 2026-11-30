@@ -12,6 +12,7 @@ import { getAdapter } from "./adapters/index";
 import type { Adapter, Manifest } from "./adapters/types";
 import { toPackageVersion } from "./core/admin";
 import { hasRole } from "./core/auth";
+import { channelOf } from "./core/channels";
 import { accessFor, allowsVersion, type AccessIdentity } from "./core/closure";
 import { presignConfig } from "./core/config";
 import { ValidationError } from "./core/errors";
@@ -160,6 +161,7 @@ export async function visibleVersion(
     version: manifest.version,
     published: manifest.published,
     yanked: manifest.yanked,
+    channel: channelOf(manifest),
     files,
     ...(manifest.eco === "generic" ? { meta: manifest.native } : {}),
     snippets:

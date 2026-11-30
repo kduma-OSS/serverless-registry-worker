@@ -127,7 +127,7 @@ function versionList(
   const items = view.versions.map(
     (v) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
-${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}
+${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}${v.channel === "stable" ? "" : markup` <span class="badge channel">${v.channel}</span>`}
 <span class="version-meta"><time datetime="${v.published}">${day(v.published)}</time> · ${plural(v.files.length, "file")}</span>${manage ? versionActions(view, v, actions, home) : ""}
 </li>`,
   );

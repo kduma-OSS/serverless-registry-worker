@@ -144,6 +144,7 @@ export function grantRow(
 <input type="text" name="${prefix}grant_package" data-field="package" aria-label="Package" placeholder="acme/* or a package name" spellcheck="false" value="${grant?.package ?? ""}">
 <input type="text" name="${prefix}grant_versions" data-field="versions" aria-label="Versions" placeholder="*" spellcheck="false" value="${grant?.versions ?? "*"}">
 <label class="inline" data-transitive><input type="checkbox" name="${prefix}grant_transitive" value="${key}" data-field="transitive"${attr("checked", transitive)}> transitive</label>
+<label class="inline" data-channels>channels <input type="text" name="${prefix}grant_channels" data-field="channels" aria-label="Channels" placeholder="stable" spellcheck="false" value="${(grant?.channels ?? []).join(", ")}"></label>
 <label class="inline" data-dependency><input type="checkbox" name="${prefix}grant_dependency" value="${key}" data-field="dependency"${attr("checked", grant?.dependency === true)}> dependency</label>
 <button type="button" class="danger small" data-remove-grant>Remove</button>
 </div>`;
@@ -169,10 +170,10 @@ export function grantsFieldset(
   const prefix = options.prefix ?? `${role}_`;
   const rows = grants.map((g, i) => grantRow(ecosystems, g, String(i), prefix, opens));
   const suffixHint = opens
-    ? markup`<span data-transitive> Add <code>:false</code> to leave the dependencies closed.</span>`
+    ? markup`<span data-transitive> Add <code>:false</code> to leave the dependencies closed, <code>:channels=stable,beta</code> to open more channels.</span>`
     : markup`<span data-transitive> Add <code>:true</code> to open the dependencies too.</span>`;
   return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}"${opens ? "" : markup` data-transitive-default="false"`} aria-labelledby="${headingId}"${attr("hidden", hidden)}>
-<p class="hint">Package: an exact name or a pattern ending in <code>*</code>. Versions: a constraint in the ecosystem's syntax, <code>*</code> for all.<span data-transitive> Transitive: also open the package's dependencies in this registry${opens ? "" : " (off by default)"}. Dependency: the package is granted for the packages that need it, so the lists leave it out and show it under their dependencies.</span></p>
+<p class="hint">Package: an exact name or a pattern ending in <code>*</code>. Versions: a constraint in the ecosystem's syntax, <code>*</code> for all.<span data-transitive> Transitive: also open the package's dependencies in this registry${opens ? "" : " (off by default)"}. Dependency: the package is granted for the packages that need it, so the lists leave it out and show it under their dependencies.</span><span data-channels> Channels: the release channels the grant opens, separated by commas (<code>stable</code> when empty, <code>*</code> for every channel); versions of other channels are not listed or downloadable.</span></p>
 <div class="grants-tools"><button type="button" class="secondary small" data-grants-toggle hidden>Edit as text</button></div>
 <div data-grants-rows-pane>
 <div data-grant-rows>${rows}</div>

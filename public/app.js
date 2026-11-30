@@ -139,13 +139,25 @@
       };
       const pkg = field("package").value.trim();
       if (pkg === "") return;
-      list.push({
+      const grant = {
         eco: field("eco").value,
         package: pkg,
         versions: field("versions").value.trim() || "*",
         transitive: field("transitive").checked,
         dependency: field("dependency") ? field("dependency").checked : false,
-      });
+      };
+      const channels = field("channels")
+        ? field("channels")
+            .value.split(",")
+            .map(function (c) {
+              return c.trim();
+            })
+            .filter(function (c) {
+              return c !== "";
+            })
+        : [];
+      if (channels.length > 0) grant.channels = channels;
+      list.push(grant);
     });
     return list;
   }

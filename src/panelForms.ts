@@ -45,16 +45,22 @@ export function formGrants(form: URLSearchParams, prefix = ""): Grant[] {
   const versions = form.getAll(`${prefix}grant_versions`);
   const transitive = new Set(form.getAll(`${prefix}grant_transitive`));
   const dependency = new Set(form.getAll(`${prefix}grant_dependency`));
+  const channels = form.getAll(`${prefix}grant_channels`);
   const grants: Grant[] = [];
   keys.forEach((key, i) => {
     const pkg = (packages[i] ?? "").trim();
     if (pkg === "") return;
+    const listed = (channels[i] ?? "")
+      .split(",")
+      .map((c) => c.trim())
+      .filter((c) => c !== "");
     grants.push({
       // Checked by the kernel; here it is only shown again.
       eco: (ecos[i] ?? "") as Eco,
       package: pkg,
       versions: (versions[i] ?? "").trim() || "*",
       transitive: transitive.has(key),
+      ...(listed.length > 0 ? { channels: listed } : {}),
       ...(dependency.has(key) ? { dependency: true } : {}),
     });
   });

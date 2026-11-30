@@ -25,6 +25,16 @@ const data: VersionPageData = {
   ],
 };
 
+describe("versionPage channel", () => {
+  it("names a channel other than stable and says nothing for stable", () => {
+    expect(versionPage(ctx, { ...data, channel: "beta" })).toContain(
+      '<span class="badge channel">beta</span>',
+    );
+    expect(versionPage(ctx, { ...data, channel: "stable" })).not.toContain("badge channel");
+    expect(versionPage(ctx, data)).not.toContain("badge channel");
+  });
+});
+
 describe("versionPage", () => {
   it("shows breadcrumbs, the badge, the name, the version and the date", () => {
     const page = versionPage(ctx, data);

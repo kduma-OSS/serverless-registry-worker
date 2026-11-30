@@ -230,6 +230,12 @@ pre code {
   color: var(--text);
 }
 
+/* A version outside the stable channel (beta, rc, ...). */
+.badge.channel {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* A package anyone may install without a token. */
 .badge.public-badge {
   border-color: var(--accent);
@@ -418,7 +424,7 @@ th {
 
 .grant-row {
   display: grid;
-  grid-template-columns: 9rem 1fr 8rem auto auto auto;
+  grid-template-columns: 9rem 1fr 8rem auto minmax(8rem, 12rem) auto auto;
   gap: 0.5rem;
   align-items: center;
   margin-bottom: 0.5rem;
@@ -426,6 +432,16 @@ th {
 
 .grant-row label.inline {
   margin: 0;
+}
+
+.grant-row label[data-channels] {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.grant-row label[data-channels] input {
+  min-width: 0;
 }
 
 /* The grants as text (`public/grants.js`). */
@@ -452,8 +468,9 @@ th {
   display: none;
 }
 
-/* `transitive` and `dependency` only apply to read grants. */
+/* `transitive`, `dependency` and `channels` only apply to read grants. */
 [data-grant-kind]:not([data-grant-kind="read"]) [data-transitive],
+[data-grant-kind]:not([data-grant-kind="read"]) [data-channels],
 [data-grant-kind]:not([data-grant-kind="read"]) [data-dependency] {
   display: none;
 }
@@ -527,6 +544,7 @@ th {
       "eco versions"
       "package package"
       "transitive dependency"
+      "channels channels"
       ". remove";
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     margin-bottom: var(--space-3);
@@ -554,6 +572,10 @@ th {
 
   .grant-row [data-dependency] {
     grid-area: dependency;
+  }
+
+  .grant-row [data-channels] {
+    grid-area: channels;
   }
 
   .grant-row [data-remove-grant] {

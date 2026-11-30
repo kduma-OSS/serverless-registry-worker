@@ -77,6 +77,20 @@ describe("catalog helpers", () => {
 });
 
 describe("packagePage", () => {
+  it("marks versions outside the stable channel with their channel", () => {
+    const entry = { published: "2026-10-28T10:12:00Z", files: [] };
+    const view = {
+      ...sdk,
+      versions: [
+        { ...entry, version: "2.0.0-beta.1", yanked: false, channel: "beta" },
+        { ...entry, version: "1.0.0", yanked: false, channel: "stable" },
+      ],
+    };
+    const page = packagePage(ctx, { view, snippets });
+    expect(page).toContain('<span class="badge channel">beta</span>');
+    expect(page.match(/badge channel/g)).toHaveLength(1);
+  });
+
   it("shows breadcrumbs, the badge, the name and the latest version", () => {
     const page = packagePage(ctx, { view: sdk, snippets });
     expect(page).toContain("<title>acme/sdk · packages.example.com</title>");

@@ -42,6 +42,8 @@ export interface VersionPageData {
   version: string;
   published: string;
   yanked: boolean;
+  /** Release channel; the page shows it unless it is `stable`. */
+  channel?: string;
   files: VersionFile[];
   /** Generic: the version's free-form `meta` (the manifest's `native`). */
   meta?: Record<string, unknown>;
@@ -98,6 +100,10 @@ export function versionPage(ctx: PageContext, data: VersionPageData): string {
   const yanked = data.yanked
     ? markup`<p class="hint"><span class="badge warn">yanked</span> This version is no longer offered to dependency resolution; existing lockfiles can still download it.</p>`
     : "";
+  const channel =
+    data.channel === undefined || data.channel === "stable"
+      ? ""
+      : markup`<p class="hint"><span class="badge channel">${data.channel}</span> Release channel: credentials see this version only when a grant opens the <code>${data.channel}</code> channel.</p>`;
   return layout(
     ctx,
     `${data.name} ${data.version}`,
@@ -113,6 +119,7 @@ ${ecoBadge(data.eco)}
 <h1>${data.name} <span class="version">${data.version}</span></h1>
 <p class="pkg-meta">Published <time datetime="${data.published}">${day(data.published)}</time> · ${plural(data.files.length, "file")}</p>
 ${yanked}
+${channel}
 </header>
 <section class="pkg-section" aria-labelledby="files">
 <h2 id="files">Files</h2>

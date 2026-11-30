@@ -7,6 +7,7 @@ interface Grant {
   versions: string;
   transitive: boolean;
   dependency?: boolean;
+  channels?: string[];
 }
 
 interface GrantText {
@@ -132,5 +133,26 @@ describe("grants as text", async () => {
     );
     expect(text.format([{ ...grant("npm", "a"), dependency: true }], false)).toBe("npm:a:*");
     expect(parse("npm:a:dependency")).toEqual([{ ...grant("npm", "a"), dependency: true }]);
+  });
+
+  it("reads and writes the trailing channels= list", () => {
+    expect(parse("npm:@a/b:^1:false:dependency:channels=stable,beta")).toEqual([
+      {
+        eco: "npm",
+        package: "@a/b",
+        versions: "^1",
+        transitive: false,
+        dependency: true,
+        channels: ["stable", "beta"],
+      },
+    ]);
+    expect(parse("composer:acme/*:channels=*")).toEqual([
+      { eco: "composer", package: "acme/*", versions: "*", transitive: true, channels: ["*"] },
+    ]);
+    expect(() => parse("npm:a:*:channels=")).toThrow(/channels=/);
+    const grants = [{ ...grant("npm", "a", "^1"), channels: ["rc"] }];
+    expect(text.format(grants, true)).toBe("npm:a:^1:channels=rc");
+    expect(text.format(grants, false)).toBe("npm:a:^1");
+    expect(parse(text.format(grants, true))).toEqual(grants);
   });
 });
