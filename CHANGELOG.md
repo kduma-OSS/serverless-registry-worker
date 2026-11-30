@@ -8,6 +8,16 @@ out breaking changes and changes that require a data migration in their own sect
 
 ## [Unreleased]
 
+### Added
+
+- Deprecating a version: an admin, or a credential with the new `deprecate` role (own
+  `deprecate_grants`, usable with a key, a `gh` entry or a browser login), can mark a version
+  deprecated with a message (`POST /api/v1/packages/<eco>/<name>/<version>/deprecate`, cleared
+  with `DELETE`), separately from yank. A Composer package is `abandoned` while all its versions
+  are deprecated. The version stays installable; npm shows the `deprecated` string, NuGet the
+  registration's `deprecation`, the generic feed a `deprecated` field, and the panel a badge and
+  a form on the version page. Additive: no data migration.
+
 ## [0.5.0-beta.3] - 2026-11-30
 
 ### Changed
@@ -27,14 +37,6 @@ out breaking changes and changes that require a data migration in their own sect
 ## [0.5.0-beta.1] - 2026-11-30
 
 ### Added
-
-- Deprecating a version: an admin, or a credential with the new `deprecate` role (own
-  `deprecate_grants`, usable with a key, a `gh` entry or a browser login), can mark a version
-  deprecated with a message (`POST /api/v1/packages/<eco>/<name>/<version>/deprecate`, cleared
-  with `DELETE`), separately from yank. A Composer package is `abandoned` while all its versions
-  are deprecated. The version stays installable; npm shows the `deprecated` string, NuGet the
-  registration's `deprecation`, the generic feed a `deprecated` field, and the panel a badge and
-  a form on the version page. Additive: no data migration.
 
 - Public grants: an admin can store an installation-wide list of grants that open packages to
   anyone (`GET`/`PUT /api/v1/public-access`). Unlike credential grants, `transitive` is off
