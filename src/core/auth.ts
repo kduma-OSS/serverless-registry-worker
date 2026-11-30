@@ -263,6 +263,11 @@ export interface CredentialRecord {
   auth: AuthRecordEntry[];
   /** A role the credential does not hold has no grants; `admin` has none of its own. */
   grants: RoleGrants;
+  /**
+   * Whether it reads with the public grants too (docs/api.md 2.4); stored only when `true`, and
+   * only with the `read` role. Records written before public access read as `false`.
+   */
+  include_public?: boolean;
 }
 
 /** An auth entry as the API exposes it: the hash is replaced by `id` (docs/api.md 6.1). */
@@ -291,6 +296,8 @@ export interface Credential {
   publish_grants: Grant[];
   yank_grants: Grant[];
   delete_grants: Grant[];
+  /** Whether it reads with the public grants too; `false` without the `read` role. */
+  include_public: boolean;
 }
 
 /**
@@ -386,6 +393,7 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
         yank: yank as Grant[],
         delete: del as Grant[],
       },
+      ...(value.include_public === true ? { include_public: true } : {}),
     };
   }
   const kind = value.kind;
@@ -605,7 +613,15 @@ export async function toCredential(record: CredentialRecord): Promise<Credential
     publish_grants: grantsFor(record.roles, record.grants, "publish"),
     yank_grants: grantsFor(record.roles, record.grants, "yank"),
     delete_grants: grantsFor(record.roles, record.grants, "delete"),
+    include_public: includesPublicGrants(record),
   };
+}
+
+/** Whether a credential reads with the public grants too: the flag, with the `read` role. */
+export function includesPublicGrants(
+  record: Pick<CredentialRecord, "roles" | "include_public">,
+): boolean {
+  return record.include_public === true && record.roles.includes("read");
 }
 
 // ---------------------------------------------------------------------------------------------

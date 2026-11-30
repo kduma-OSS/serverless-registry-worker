@@ -260,6 +260,54 @@ const KV_ID = /^[0-9a-f]{32}$/;
 export const R2_JURISDICTIONS = ["eu", "fedramp", "none"];
 const HOSTNAME = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
+/** Values of the domains mode setting. */
+export const DOMAINS_MODES = ["add", "replace", "remove"];
+
+/** Host names from a string separated by commas and/or whitespace: lower case, unique, valid. */
+function parseDomains(value) {
+  const hosts = typeof value === "string" ? value.split(/[\s,]+/) : [];
+  const unique = [...new Set(hosts.map((h) => h.trim().toLowerCase()).filter((h) => h !== ""))];
+  for (const host of unique) {
+    if (!HOSTNAME.test(host)) {
+      throw new ConfigError(`"${host}" is not a host name (a custom domain has no path)`);
+    }
+  }
+  return unique;
+}
+
+/** The host of an entry of `routes` (a string, or an object with a `pattern`), lower case. */
+function routeHost(entry) {
+  const pattern = typeof entry === "string" ? entry : entry?.pattern;
+  return typeof pattern === "string" ? pattern.toLowerCase() : "";
+}
+
+/** Applies `hosts` to `routes` in the given mode, recording the changes. Returns the text. */
+function configureRoutes(text, changes, mode, hosts) {
+  if (hosts.length === 0) return text;
+  const current = readConfig(text).routes;
+  const existing = Array.isArray(current) ? current : [];
+  const present = new Set(existing.map(routeHost));
+  const custom = (host) => ({ pattern: host, custom_domain: true });
+  let routes;
+  const notes = [];
+  if (mode === "add") {
+    const added = hosts.filter((h) => !present.has(h));
+    routes = [...existing, ...added.map(custom)];
+    notes.push(...added.map((h) => `routes += ${h} (custom domain)`));
+  } else if (mode === "remove") {
+    routes = existing.filter((r) => !hosts.includes(routeHost(r)));
+    notes.push(...hosts.filter((h) => present.has(h)).map((h) => `routes -= ${h}`));
+  } else {
+    routes = hosts.map((h) => existing.find((r) => routeHost(r) === h) ?? custom(h));
+    const label = hosts.length === 1 ? "custom domain" : "custom domains";
+    notes.push(`routes = ${hosts.join(", ")} (${label})`);
+  }
+  if (canonical(routes) === canonical(current ?? [])) return text;
+  if (current === undefined && routes.length === 0) return text;
+  changes.push(...notes);
+  return setTopLevel(text, "routes", routes);
+}
+
 function setBindingField(text, key, binding, field, value) {
   const config = readConfig(text);
   const list = Array.isArray(config[key]) ? [...config[key]] : [];
@@ -278,8 +326,11 @@ function setBindingField(text, key, binding, field, value) {
 /**
  * The text with the given settings written: `workerName` (`name`), `r2Bucket` (`bucket_name` of
  * `R2_BUCKET`), `r2Jurisdiction` (`jurisdiction` of `R2_BUCKET`: `eu`, `fedramp` or `none` for
- * the default one), `kvNamespaceId` (`id` of `AUTH`) and `route` (a custom domain, as `routes`).
- * Empty or missing settings are left as they are. Returns `{ text, changes }`.
+ * the default one), `kvNamespaceId` (`id` of `AUTH`) and the custom domains (`routes`):
+ * `domains` (host names separated by commas and/or whitespace) applied by `domainsMode` (`add`,
+ * the default, `replace` or `remove`), or `route`, the older single-domain form that replaces
+ * the list with one host. Entries of `routes` that are not matched are never rewritten. Empty
+ * or missing settings are left as they are. Returns `{ text, changes }`.
  */
 export function configureBindings(text, settings) {
   const changes = [];
@@ -289,6 +340,11 @@ export function configureBindings(text, settings) {
   const r2Jurisdiction = given(settings.r2Jurisdiction).toLowerCase();
   const kvNamespaceId = given(settings.kvNamespaceId).toLowerCase();
   const route = given(settings.route).toLowerCase();
+  const domainsMode = given(settings.domainsMode).toLowerCase() || "add";
+  if (!DOMAINS_MODES.includes(domainsMode)) {
+    throw new ConfigError(`The domains mode is one of ${DOMAINS_MODES.join(", ")}`);
+  }
+  const domains = parseDomains(settings.domains);
 
   if (r2Jurisdiction !== "" && !R2_JURISDICTIONS.includes(r2Jurisdiction)) {
     throw new ConfigError(`The R2 jurisdiction is one of ${R2_JURISDICTIONS.join(", ")}`);
@@ -323,15 +379,13 @@ export function configureBindings(text, settings) {
     if (next !== text) changes.push(`AUTH id = ${kvNamespaceId}`);
     text = next;
   }
+  if (route !== "" && domains.length > 0) {
+    throw new ConfigError("Give either route or domains, not both");
+  }
   if (route !== "") {
-    if (!HOSTNAME.test(route)) {
-      throw new ConfigError(`"${route}" is not a host name (a custom domain has no path)`);
-    }
-    const routes = [{ pattern: route, custom_domain: true }];
-    if (canonical(readConfig(text).routes) !== canonical(routes)) {
-      text = setTopLevel(text, "routes", routes);
-      changes.push(`routes = ${route} (custom domain)`);
-    }
+    text = configureRoutes(text, changes, "replace", parseDomains(route));
+  } else {
+    text = configureRoutes(text, changes, domainsMode, domains);
   }
   return { text, changes };
 }

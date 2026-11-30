@@ -34,6 +34,9 @@ export const MAX_PUBLISH_SCOPES_CEILING = 100;
 /** Whether update checks run when `CHECK_UPDATES` is unset or blank. */
 export const DEFAULT_CHECK_UPDATES = true;
 
+/** Whether the footer shows the version to signed-out visitors when `SHOW_VERSION` is unset or blank. */
+export const DEFAULT_SHOW_VERSION = true;
+
 /** Everything `presignPut` and `presignGet` need besides the key. */
 export interface PresignConfig {
   endpoint: string;
@@ -152,6 +155,15 @@ export function checkUpdates(env: Pick<Env, "CHECK_UPDATES">): boolean {
   return raw === "" ? DEFAULT_CHECK_UPDATES : raw === "true";
 }
 
+/**
+ * Whether the page footer shows the version to visitors who are not signed in: `SHOW_VERSION` is
+ * `true` (case-insensitive), or the default when it is unset or blank. Any other value hides it.
+ */
+export function showVersion(env: Pick<Env, "SHOW_VERSION">): boolean {
+  const raw = env.SHOW_VERSION?.trim().toLowerCase() ?? "";
+  return raw === "" ? DEFAULT_SHOW_VERSION : raw === "true";
+}
+
 /** How much a setting matters for a working installation. */
 export type SetupLevel = "required" | "recommended" | "optional";
 
@@ -169,6 +181,7 @@ export type SetupName =
   | "LOGIN_TOKEN_EXTENDED_TTL_HOURS"
   | "MAX_PUBLISH_SCOPES"
   | "CHECK_UPDATES"
+  | "SHOW_VERSION"
   | "R2_BUCKET_NAME";
 
 /**
@@ -298,6 +311,15 @@ const SETUP_ROWS: readonly SetupRow[] = [
     default: String(DEFAULT_CHECK_UPDATES),
     purpose: "Whether the Settings page checks GitHub for a newer release.",
     howTo: "Unset: the check runs once a day.",
+    docsAnchor: "optional-variables",
+  },
+  {
+    name: "SHOW_VERSION",
+    level: "optional",
+    secret: false,
+    default: String(DEFAULT_SHOW_VERSION),
+    purpose: "Whether the page footer shows the version to visitors who are not signed in.",
+    howTo: "Unset: the version is shown.",
     docsAnchor: "optional-variables",
   },
   {

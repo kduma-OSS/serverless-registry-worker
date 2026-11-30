@@ -21,6 +21,11 @@ archives go straight to and from R2 through presigned URLs, never through the Wo
   safe to commit into the consumer's repository.
 - **Transitive access**: a `read` grant also opens the versions of this registry's packages
   that the granted versions depend on, computed from the declared constraints.
+- **Public packages (optional)**: an admin can open selected packages to anyone, without a
+  token, under a `/public/<eco>/…` twin of every protocol; the private URLs stay as they are.
+  The sign-in page then lists them, and their pages, with configuration that needs no token,
+  are open to everyone. Public repositories can also have domains of their own
+  (`public.example.com`, one per project if you like), each with its own packages.
 - **GitHub Actions OIDC**: pipelines publish (and install) with the job's OIDC token instead
   of a stored secret, matched on the repository, its IDs, the ref, the workflow and the
   environment.
@@ -102,12 +107,15 @@ without any framework or external resource.
   your token. A version's page lists its files with sizes and checksums, downloads them
   through a short-lived presigned link and shows how to install exactly that version.
 - **Publish credentials** see a note that they publish with the `sreg` CLI.
-- **Admin credentials** get three pages in the header:
+- **Admin credentials** get four pages in the header:
   - _Packages_: the same list with "Reindex" and "Delete" on each row; a package's page also
     yanks or deletes its versions.
   - _Credentials_: every project in a table; a page per credential with the tabs Overview,
     Grants, Secrets (add `key` or GitHub Actions `gh` secrets, expire them) and Danger zone
     (delete it); a "New credential" form that shows the new token once.
+  - _Public_: the grants that open packages to anyone under `/public`, the entry point of
+    each ecosystem, and what the public packages depend on, with "Add to public" for what is
+    not public yet.
   - _Settings_: the version, the variables and, unless `CHECK_UPDATES` is `false`, whether a
     newer release exists.
 

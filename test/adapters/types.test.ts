@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ECOS, isEco, isManifestFile } from "../../src/adapters/types";
+import { ECOS, isEco, isManifestFile, rebaseUrl } from "../../src/adapters/types";
 
 describe("isEco", () => {
   it("accepts the five ecosystems", () => {
@@ -36,5 +36,26 @@ describe("isManifestFile", () => {
     { name: "a", size: 1, sha256: "x", labels: ["linux"] },
   ])("rejects %j", (value) => {
     expect(isManifestFile(value)).toBe(false);
+  });
+});
+
+describe("rebaseUrl", () => {
+  const base = "https://registry.example/public";
+
+  it("keeps the path, query and fragment and replaces the origin", () => {
+    expect(rebaseUrl("https://old.example/npm/@a/b/-/b-1.0.0.tgz", base)).toBe(
+      `${base}/npm/@a/b/-/b-1.0.0.tgz`,
+    );
+    expect(rebaseUrl("https://registry.example/nuget/registration/x/index.json#1.0.0", base)).toBe(
+      `${base}/nuget/registration/x/index.json#1.0.0`,
+    );
+    expect(rebaseUrl("https://registry.example/generic/a%2Fb/1.0.0/f?x=1", base)).toBe(
+      `${base}/generic/a%2Fb/1.0.0/f?x=1`,
+    );
+  });
+
+  it("leaves values that are not absolute URLs alone", () => {
+    expect(rebaseUrl("/composer/p2/%package%.json", base)).toBe("/composer/p2/%package%.json");
+    expect(rebaseUrl("", base)).toBe("");
   });
 });

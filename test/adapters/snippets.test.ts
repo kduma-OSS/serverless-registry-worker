@@ -128,3 +128,32 @@ describe("version snippets", () => {
     ]);
   });
 });
+
+describe("anonymous snippets of the public package pages", () => {
+  const TOKEN = "shop:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e";
+
+  it.each(Object.keys(NAMES) as Eco[])("%s points at /public and carries no credential", (eco) => {
+    const snippets = ADAPTERS[eco].clientConfig(BASE, null, [NAMES[eco]]);
+    expect(snippets.length).toBeGreaterThan(0);
+    const text = snippets.map((s) => s.body).join("\n");
+    expect(text).toContain(`${BASE}/public`);
+    // Every registry URL of a client configuration is the public entry point.
+    for (const match of text.matchAll(/https:\/\/packages\.example\.com(\/[^\s"'<)]*)?/g)) {
+      const path = match[1] ?? "";
+      if (path === "") continue; // sreg's REGISTRY_URL is the registry itself.
+      expect(path.startsWith("/public/"), `${eco}: ${match[0]}`).toBe(true);
+    }
+    expect(text).not.toMatch(
+      /token|_auth|password|credentials|Authorization|http-basic|bearer|login/i,
+    );
+    const withToken = ADAPTERS[eco].clientConfig(BASE, TOKEN, [NAMES[eco]]);
+    expect(withToken.map((s) => s.body).join("\n")).not.toContain(`${BASE}/public`);
+  });
+
+  it("gives generic version snippets for the public feed without a token", () => {
+    const [snippet] = ADAPTERS.generic.versionSnippets?.(BASE, "tools/cli", "1.0.0", true) ?? [];
+    expect(snippet?.body).toContain(`REGISTRY_URL=${BASE} sreg generic get tools/cli 1.0.0`);
+    expect(snippet?.body).toContain(`${BASE}/public/generic/tools%2Fcli/1.0.0/<file>`);
+    expect(snippet?.body).not.toContain("REGISTRY_TOKEN");
+  });
+});

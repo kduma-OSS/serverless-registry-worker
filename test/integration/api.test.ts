@@ -120,6 +120,7 @@ describe("authentication and kinds", () => {
       access: {
         read: [{ eco: "composer", package: "acme/*", versions: "*", transitive: true }],
       },
+      include_public: false,
     });
     const adminView = await call("GET", "/api/v1/whoami", { token: admin });
     expect(await adminView.json()).toEqual({
@@ -128,6 +129,7 @@ describe("authentication and kinds", () => {
       grants: [],
       roles: ["admin"],
       access: {},
+      include_public: false,
     });
   });
 

@@ -41,6 +41,8 @@ export interface PackagePageData extends PackageDetails {
   snippets: Snippet[];
   /** The package is visible only through the dependencies of another package's grant. */
   transitive?: boolean;
+  /** Shown as a public package (docs/spec.md, Public access): through the public grants. */
+  anonymous?: boolean;
   /** Show the admin actions. */
   admin?: boolean;
   /**
@@ -248,7 +250,9 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
       ? packageGroupSwitcher(data.groups.state, data.groups.key, data.groups.current)
       : "";
   const via = data.transitive
-    ? markup`<p class="hint">Available as a dependency of a package granted to this credential.</p>`
+    ? data.anonymous === true
+      ? markup`<p class="hint">Public as a dependency of a public package.</p>`
+      : markup`<p class="hint">Available as a dependency of a package granted to this credential.</p>`
     : "";
   return layout(
     ctx,

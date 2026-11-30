@@ -16,6 +16,97 @@ out breaking changes and changes that require a data migration in their own sect
   Composer and Cargo packages to add the fields to existing versions.
 - `docs/spec.md` documents the publication-time invariant and which client field each adapter
   fills from it.
+
+## [0.5.0-beta.3] - 2026-11-30
+
+### Changed
+
+- **Configure bindings** takes several custom domains: `domains` (comma- or space-separated) with
+  `domains_mode` `add` (the default, keeps the domains already in `routes`), `replace` or
+  `remove`, instead of the single `route`, so the hosts of public repositories can be added
+  without dropping the others (docs/deployment.md, "Configure bindings").
+
+## [0.5.0-beta.2] - 2026-11-30
+
+### Fixed
+
+- `SHOW_VERSION=false` now also hides the version in the footer of the pages of public
+  repositories on their own hosts.
+
+## [0.5.0-beta.1] - 2026-11-30
+
+### Added
+
+- Public grants: an admin can store an installation-wide list of grants that open packages to
+  anyone (`GET`/`PUT /api/v1/public-access`). Unlike credential grants, `transitive` is off
+  unless it is set; the `GET` answer also lists what the public versions depend on and which of
+  those versions are not public yet. Nothing is public until an admin adds a grant.
+- Stored indexes served under `/public` point every URL there too: Composer `dist.url` and
+  `metadata-url`, npm tarballs, generic file URLs, NuGet registrations and search results,
+  and Swift release URLs and `Link` headers, whatever origin they were published with.
+- The anonymous entry point `/public/<eco>/…`: every read protocol is also served without a
+  token to the public grants. It never reads `Authorization`, answers `404` where the private
+  route would answer `401` or `403` (no challenge, so NuGet and Maven treat it as "not here"),
+  points URLs under `/public` (cargo's `config.json` there says `auth-required: false`) and
+  answers `404` while there is no public grant. The private routes are unchanged.
+- `include_public` on `read` credentials: with it, the public grants count as the
+  credential's own read grants on the private routes, in `/api/v1/packages` and in the panel,
+  so one token installs private and public packages of the same scope. The panel's
+  "Include public packages" switch is on for new credentials and sits under the read grants;
+  the API defaults to `false` and existing credentials keep reading only their own grants.
+  `whoami` reports the flag.
+- The panel's **Public** page (`/admin/public`): the public grants as editable rows (also as
+  text, where a line without a suffix leaves the dependencies closed), the `/public` entry
+  point of every enabled ecosystem, and the packages the public versions depend on, with the
+  public packages that require each, marked public or with "Add to public" for each
+  constraint that opens a version anonymous clients cannot reach yet.
+- Public package pages: with public access on, the sign-in page lists the public packages,
+  and their package and version pages and file downloads are open to anyone, with client
+  configuration for `/public` that needs no token (under names of their own, such as the
+  cargo registry `sreg-public`, so that they do not replace a private setup). Signed-in
+  accounts whose own grants do not show a public package see it too. Every other package page
+  still sends a visitor to the sign-in, so nothing reveals a private package.
+- The package lists of the panel (a consumer's and the admin's) mark the packages anyone may
+  install with a "public" badge, and a consumer's list shows the packages it sees only through
+  `include_public` apart, under "Public packages".
+- Dependency grants: a `read` or public grant may say `dependency: true` (a "dependency" box
+  in the grant rows, `:dependency` in the text form). It opens what it says, but the package
+  lists leave out a package only dependency grants cover and list it under the
+  dependencies of the packages that need it; `/api/v1/packages` marks it `dependency: true`.
+  "Add to public" on the Public page adds dependency grants.
+- The panel's Public page lists every public registry in one table, the default one (this
+  host, `/public`) first; every registry has a page of the same shape, with its state in the
+  heading and tabs for its grants (with the dependency review), entry points, settings and
+  danger zone, where the default one can be turned off (`DELETE /api/v1/public-access`). The
+  package lists name the registry in their badges ("public: default", "public: Acme SDK").
+  The dependency review lists each dependency with what needs it and one "Make public" for
+  the versions required. The public packages of a registry are listed like a consumer's (with
+  the name filter and the ecosystem selector) on its host's landing page and, for the default
+  registry, at `/packages`, which the sign-in page links to.
+- Public repositories on domains of their own: an admin can create several (for example one
+  per project), each with a name, hosts such as `public.example.com` (custom domains of the
+  Worker) and public grants of its own (`/api/v1/public-repositories`, a page per repository
+  under the panel's Public page). Such a host serves the repository's protocols at its root
+  (and under `/public`), a landing page of its packages and their pages, without a token and
+  with nothing else; `include_public` adds their grants too.
+- Optional `SHOW_VERSION` variable (default `true`). Set to `false` to hide the Worker version
+  in the footer of pages shown without a signed-in user, such as the login page. Signed-in
+  users still see it, and `GET /api/v1/version` is unchanged.
+
+## [0.4.0] - 2026-11-16
+
+### Added
+
+- NuGet publications compute SHA-512 and expose the Base64 archive checksum at
+  `.nupkg.sha512`, with the same read grants as the package. Existing versions can use
+  digest backfill followed by reindex. This does not change NuGet's lock-file or signature
+  verification behavior.
+
+- Composer archives include `dist.shasum` (SHA-1) so Composer verifies downloaded ZIPs,
+  while SHA-256 remains the upload integrity check. Existing versions can be enriched with
+  the admin-only `backfill-digests` endpoint and the resumable
+  `scripts/backfill-composer-shasum.mjs` tool, which verifies stored archives and reindexes
+  each package. Refresh existing consumer lock files to pick up the checksum.
 - Roles `yank` and `delete`: a credential can be allowed to yank or delete only the package
   versions its own grants (`yank_grants`, `delete_grants`) cover, without being an `admin`
   (who still yanks and deletes anywhere). They work with a `key`, a `gh` entry (`_:gh.<jwt>`)
@@ -662,7 +753,11 @@ out breaking changes and changes that require a data migration in their own sect
   centred pages hang their card from a fixed distance below the top, and on phones the
   segments of the switch keep their text off the edge.
 
-[Unreleased]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.3.6...HEAD
+[Unreleased]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.5.0-beta.3...HEAD
+[0.5.0-beta.3]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.5.0-beta.2...v0.5.0-beta.3
+[0.5.0-beta.2]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.5.0-beta.1...v0.5.0-beta.2
+[0.5.0-beta.1]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.4.0...v0.5.0-beta.1
+[0.4.0]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.3.6...v0.4.0
 [0.3.6]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.3.3...v0.3.4

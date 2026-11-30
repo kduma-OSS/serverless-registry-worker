@@ -188,6 +188,119 @@ describe("configureBindings", () => {
     assert.match(text, /Workers Logs in the dashboard/);
   });
 
+  describe("domains", () => {
+    const host = (h) => ({ pattern: h, custom_domain: true });
+    const withRoutes = (routes) => setTopLevel(UPSTREAM, "routes", routes);
+    const routesOf = (text) => readConfig(text).routes;
+
+    it("adds into missing routes", () => {
+      const { text, changes } = configureBindings(UPSTREAM, { domains: "a.example.com" });
+      assert.deepEqual(routesOf(text), [host("a.example.com")]);
+      assert.deepEqual(changes, ["routes += a.example.com (custom domain)"]);
+    });
+
+    it("adds into non-empty routes, keeping the entries and skipping duplicates", () => {
+      const zone = { pattern: "example.com/*", zone_name: "example.com" };
+      const start = withRoutes([zone, "old.example.com", host("a.example.com")]);
+      const { text, changes } = configureBindings(start, {
+        domains: "A.example.com, b.example.com",
+        domainsMode: "add",
+      });
+      assert.deepEqual(routesOf(text), [
+        zone,
+        "old.example.com",
+        host("a.example.com"),
+        host("b.example.com"),
+      ]);
+      assert.deepEqual(changes, ["routes += b.example.com (custom domain)"]);
+    });
+
+    it("changes nothing when all domains are present", () => {
+      const start = withRoutes([host("a.example.com"), "b.example.com"]);
+      const { text, changes } = configureBindings(start, {
+        domains: "b.example.com a.example.com",
+      });
+      assert.equal(text, start);
+      assert.deepEqual(changes, []);
+    });
+
+    it("replaces the list, in the given order, reusing a matching entry", () => {
+      const reused = { pattern: "b.example.com", custom_domain: true, zone_name: "example.com" };
+      const start = withRoutes([host("a.example.com"), reused, host("z.example.com")]);
+      const { text, changes } = configureBindings(start, {
+        domains: "c.example.com, b.example.com",
+        domainsMode: "replace",
+      });
+      assert.deepEqual(routesOf(text), [host("c.example.com"), reused]);
+      assert.deepEqual(changes, ["routes = c.example.com, b.example.com (custom domains)"]);
+      const same = configureBindings(text, {
+        domains: "c.example.com, b.example.com",
+        domainsMode: "replace",
+      });
+      assert.equal(same.text, text);
+      assert.deepEqual(same.changes, []);
+    });
+
+    it("removes domains, down to an empty list", () => {
+      const start = withRoutes([host("a.example.com"), "b.example.com"]);
+      const one = configureBindings(start, { domains: "B.example.com", domainsMode: "remove" });
+      assert.deepEqual(routesOf(one.text), [host("a.example.com")]);
+      assert.deepEqual(one.changes, ["routes -= b.example.com"]);
+      const none = configureBindings(one.text, { domains: "a.example.com", domainsMode: "remove" });
+      assert.deepEqual(routesOf(none.text), []);
+      const absent = configureBindings(start, { domains: "x.example.com", domainsMode: "remove" });
+      assert.equal(absent.text, start);
+      assert.deepEqual(absent.changes, []);
+    });
+
+    it("parses commas, whitespace, case and duplicates", () => {
+      const { text } = configureBindings(UPSTREAM, {
+        domains: "A.example.com,  b.example.com\nc.example.com, a.EXAMPLE.com",
+      });
+      assert.deepEqual(routesOf(text), [
+        host("a.example.com"),
+        host("b.example.com"),
+        host("c.example.com"),
+      ]);
+    });
+
+    it("does nothing for an empty list, but still checks the mode", () => {
+      assert.equal(
+        configureBindings(UPSTREAM, { domains: " , ", domainsMode: "remove" }).text,
+        UPSTREAM,
+      );
+      assert.throws(() => configureBindings(UPSTREAM, { domainsMode: "bogus" }), ConfigError);
+    });
+
+    it("rejects invalid hosts and modes", () => {
+      assert.throws(
+        () => configureBindings(UPSTREAM, { domains: "a.example.com, b.com/x" }),
+        ConfigError,
+      );
+      assert.throws(
+        () => configureBindings(UPSTREAM, { domains: "a.example.com", domainsMode: "set" }),
+        ConfigError,
+      );
+    });
+
+    it("keeps route replacing the list, and refuses route with domains", () => {
+      const start = withRoutes([host("a.example.com"), host("b.example.com")]);
+      const { text, changes } = configureBindings(start, { route: "c.example.com" });
+      assert.deepEqual(routesOf(text), [host("c.example.com")]);
+      assert.deepEqual(changes, ["routes = c.example.com (custom domain)"]);
+      assert.throws(
+        () => configureBindings(UPSTREAM, { route: "a.example.com", domains: "b.example.com" }),
+        ConfigError,
+      );
+    });
+
+    it("keeps several routes when updating from upstream", () => {
+      const installation = withRoutes([host("a.example.com"), host("b.example.com")]);
+      const { text } = overlayInstallation(UPSTREAM, installation);
+      assert.deepEqual(routesOf(text), [host("a.example.com"), host("b.example.com")]);
+    });
+  });
+
   it("does nothing without settings", () => {
     const { text, changes } = configureBindings(UPSTREAM, { workerName: "  ", r2Bucket: "" });
     assert.equal(text, UPSTREAM);

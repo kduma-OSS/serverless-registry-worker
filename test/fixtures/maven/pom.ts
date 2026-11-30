@@ -1,6 +1,14 @@
 import SDK_POM from "./sdk-1.4.0.pom?raw";
+import VENDOR_AAR_POM from "./scanner-sdk-1.1.12.pom?raw";
 
 export { SDK_POM };
+
+/**
+ * The POM Gradle's `maven-publish` writes for an artifact-only publication of a vendor AAR
+ * (`artifact(file("x.aar")) { extension = "aar" }`, no software component): packaging `aar`,
+ * no dependencies and no `.module` file.
+ */
+export { VENDOR_AAR_POM };
 
 /** One `<dependency>` as the CLI sends it in the manifest. */
 export interface PomDependency {

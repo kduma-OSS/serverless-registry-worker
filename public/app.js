@@ -144,6 +144,7 @@
         package: pkg,
         versions: field("versions").value.trim() || "*",
         transitive: field("transitive").checked,
+        dependency: field("dependency") ? field("dependency").checked : false,
       });
     });
     return list;
@@ -164,10 +165,24 @@
     grants: function (form) {
       const body = {};
       body[form.getAttribute("data-grants-field") || "grants"] = grants(form);
+      // The read grants carry the "Include public packages" switch.
+      const includePublic = form.querySelector('input[name="include_public"]');
+      if (includePublic) body.include_public = includePublic.checked;
       return body;
     },
     roles: function (form) {
       return { roles: rolesOf(form) };
+    },
+    // A public registry's name and hosts, separated by spaces or commas.
+    repository: function (form) {
+      return {
+        name: value(form, "name"),
+        hosts: value(form, "hosts")
+          .split(/[\s,]+/)
+          .filter(function (host) {
+            return host !== "";
+          }),
+      };
     },
     expire: function (form) {
       const expires = value(form, "expires");
@@ -257,7 +272,13 @@
     const row = template.content.cloneNode(true);
     const key = "added-" + ++grantKeys;
     row.querySelector("[data-grant-key]").value = key;
-    row.querySelector('[data-field="transitive"]').value = key;
+    const transitive = row.querySelector('[data-field="transitive"]');
+    transitive.value = key;
+    const dependency = row.querySelector('[data-field="dependency"]');
+    if (dependency) dependency.value = key;
+    // The public grants open no dependencies unless told to.
+    const fieldset = button.closest("[data-grants]");
+    transitive.checked = fieldset.getAttribute("data-transitive-default") !== "false";
     // In a form with two lists the field names carry the role of the list (`read_grant_eco`).
     const role = button.closest("[data-grants]").getAttribute("data-grant-role");
     if (role && button.closest("form").hasAttribute("data-credential-form")) {
@@ -499,7 +520,7 @@
 // row is opened while a filter is active.
 (function () {
   const page = document.body.getAttribute("data-page");
-  if (page !== "packages" && page !== "credentials") return;
+  if (page !== "packages" && page !== "credentials" && page !== "site") return;
   const bar = document.querySelector("[data-pkg-filter]");
   const list = document.querySelector("[data-pkg-list]");
   if (!bar || !list) return;

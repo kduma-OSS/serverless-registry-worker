@@ -556,3 +556,85 @@ describe("clientConfig", () => {
     expect(adapter.clientConfig(BASE, "p:x", [])).toHaveLength(4);
   });
 });
+
+describe("archive SHA-512", () => {
+  const path = "/nuget/flat/Acme.Sdk/1.2.0.0-Beta/Acme.Sdk.1.2.0.0-Beta.nupkg.sha512";
+
+  it("routes checksums with the same id and version normalization as downloads", () => {
+    expect(get(path)).toEqual({
+      kind: "index",
+      key: nugetIndexKey("acme.sdk", "flat.json"),
+      name: "acme.sdk",
+      view: "sha512",
+      selector: { version: "1.2.0-beta" },
+    });
+    expect(get(path, "POST")).toBeNull();
+    expect(get(path.replace("Acme.Sdk.1.2.0.0-Beta.nupkg", "other.nupkg"))).toBeNull();
+    expect(get(path.replace("nupkg.sha512", "snupkg.sha512"))).toBeNull();
+  });
+
+  it("serves the archive hash as base64, including yanked versions, without leaking hashes in lists", () => {
+    expect(adapter.digests).toEqual(["sha512"]);
+    const m = stored("1.2.0-beta", { yanked: true });
+    const archive = m.files[0];
+    if (archive === undefined) throw new Error("Archive missing");
+    archive.digests = { sha512: "ab".repeat(64) };
+    const flat = indexes([m])[nugetIndexKey("acme.sdk", "flat.json")];
+    const route = get(path) as IndexRoute;
+    const response = adapter.filterIndex(flat, all, route) as RawIndexBody;
+    expect(response.body).toBe(btoa("\xab".repeat(64)));
+    expect(response.contentType).toBe("text/plain; charset=utf-8");
+    expect(adapter.filterIndex(flat, all)).toEqual({ versions: ["1.2.0-beta"] });
+    rejects(() => adapter.filterIndex(flat, () => false, route), "not_found");
+    rejects(
+      () => adapter.filterIndex(flat, all, { ...route, selector: { version: "9.0.0" } }),
+      "not_found",
+    );
+  });
+
+  it("returns not found for old indexes or missing and malformed digests", () => {
+    const route = get(path) as IndexRoute;
+    const flat = { name: "acme.sdk", versions: ["1.2.0-beta"] };
+    rejects(() => adapter.filterIndex(flat, all, route), "not_found");
+    for (const hash of [null, "", "a".repeat(64), "z".repeat(128)]) {
+      rejects(
+        () => adapter.filterIndex({ ...flat, sha512: { "1.2.0-beta": hash } }, all, route),
+        "not_found",
+      );
+    }
+  });
+});
+
+describe("public access", () => {
+  const PUBLIC = "https://registry.example/public";
+
+  const KEY = nugetIndexKey("acme.sdk", "registration.json");
+
+  it("moves every URL of a stored registration under the base, also once filtered", () => {
+    const files = adapter.buildIndex("acme.sdk", [stored("1.0.0"), stored("1.1.0")], {
+      publicUrl: "https://old.example",
+    });
+    const registration: unknown = JSON.parse(files.find((f) => f.key === KEY)?.body ?? "");
+    const rebased = adapter.rebaseIndex?.(registration, PUBLIC, KEY);
+    const text = JSON.stringify(rebased);
+    expect(text).not.toContain("https://old.example");
+    expect(text).toContain(`${PUBLIC}/nuget/registration/acme.sdk/index.json#page/1.0.0/1.1.0`);
+    expect(text).toContain(`${PUBLIC}/nuget/flat/acme.sdk/1.1.0/acme.sdk.1.1.0.nupkg`);
+    const filtered = JSON.stringify(adapter.filterIndex(rebased, (_n, v) => v === "1.0.0"));
+    expect(filtered).not.toContain("https://old.example");
+    expect(filtered).toContain(`${PUBLIC}/nuget/registration/acme.sdk/index.json#page/1.0.0/1.0.0`);
+    expect(JSON.stringify(registration)).toContain("https://old.example/nuget/");
+    // Only registration files are touched.
+    expect(adapter.rebaseIndex?.(registration, PUBLIC, "nuget/index/acme.sdk/flat.json")).toBe(
+      registration,
+    );
+  });
+
+  it("leaves the flat container and other bodies alone", () => {
+    const flat = indexes([stored("1.0.0")])[nugetIndexKey("acme.sdk", "flat.json")];
+    expect(adapter.rebaseIndex?.(flat, PUBLIC, nugetIndexKey("acme.sdk", "flat.json"))).toEqual(
+      flat,
+    );
+    expect(adapter.rebaseIndex?.("x", PUBLIC, KEY)).toBe("x");
+  });
+});

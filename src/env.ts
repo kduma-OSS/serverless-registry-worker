@@ -27,6 +27,8 @@ export interface Env {
   MAX_UPLOAD_BYTES?: string;
   /** Anything but `"true"` disables comparing the running version with the latest GitHub release. */
   CHECK_UPDATES?: string;
+  /** Anything but `"true"` hides the version in the footer of pages without a signed-in user. */
+  SHOW_VERSION?: string;
   /** Comma-separated enabled ecosystems, e.g. `composer,npm,cargo,generic,nuget,swift,maven`. */
   ECOSYSTEMS?: string;
   /** How long after publishing files may still be appended to a generic version, in hours. */

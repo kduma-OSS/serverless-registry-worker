@@ -43,15 +43,26 @@ function latest(view: PackageSummary): SafeHtml {
 /** Actions shown at the end of a package's row (the admin list). */
 export type RowActions = (view: PackageSummary) => SafeHtml;
 
+/** One "public: <registry>" badge per public registry that serves the package. */
+function publicBadges(view: PackageSummary): SafeHtml {
+  if (view.public !== true) return markup``;
+  const labels = view.publicIn ?? ["default"];
+  return markup`${labels.map(
+    (label) =>
+      markup` <span class="badge public-badge" title="Anyone may install it without a token from the ${label} public registry">public: ${label}</span>`,
+  )}`;
+}
+
 function row(
   view: PackageSummary,
   actions?: RowActions,
   groups: readonly string[] = [],
   select = false,
+  badges = true,
 ): SafeHtml {
   const link = markup`<a class="pkg-link" href="${packageHref(view.eco, view.name)}">
 ${ecoBadge(view.eco)}
-<span class="pkg-name">${view.name}</span>
+<span class="pkg-name">${view.name}</span>${badges ? publicBadges(view) : ""}
 <span class="pkg-meta"><span>${plural(view.versions.length, "version")}</span>${latest(view)}</span>
 </a>`;
   const end =
@@ -77,7 +88,7 @@ interface EcoCount {
  * plain comparison: `localeCompare` with a locale builds an `Intl.Collator` on every call,
  * which costs milliseconds of CPU in a Worker and the CPU time of a request is limited.
  */
-function ecosystemsOf(packages: readonly PackageSummary[]): EcoCount[] {
+export function ecosystemsOf(packages: readonly PackageSummary[]): EcoCount[] {
   const counts = new Map<Eco, number>();
   for (const p of packages) counts.set(p.eco, (counts.get(p.eco) ?? 0) + 1);
   const label = (eco: Eco) => ECO_NAMES[eco].toLowerCase();
@@ -147,6 +158,9 @@ ${ecosystemFilter}
 
 /** The id of the pseudo group "Ungrouped" in `data-groups` and in the group selector. */
 export const UNGROUPED = "_";
+
+/** The group filter's id of the "Public packages" section (not a group id: groups are random). */
+export const PUBLIC_SECTION = "~public";
 
 /** A group with the packages in it and its subgroups, for rendering. */
 interface GroupNode {
@@ -278,6 +292,12 @@ export interface ListOptions {
   showHidden?: boolean;
   /** A checkbox on every row and a form around the list; the row `actions` are left out. */
   organize?: Organize;
+  /** Packages seen only through the public grants: a section of their own, after the rest. */
+  publicOnly?: readonly PackageSummary[];
+  /** Leave out the "public: …" badges (a public registry's own list, where all are public). */
+  noPublicBadges?: boolean;
+  /** No lead line until a filter is active (then it says how many rows are shown). */
+  noLead?: boolean;
 }
 
 /**
@@ -300,34 +320,65 @@ export function packageList(
   if (sorted.length === 0 && packages.length > 0) {
     return markup`<div class="pkg-empty"><p>There is nothing to show: the packages are in hidden groups.</p></div>`;
   }
-  const ecosystems = ecosystemsOf(sorted);
+  const everything = [...sorted, ...(options.publicOnly ?? [])];
+  const ecosystems = ecosystemsOf(everything);
   const ecos = ecosystems.length;
-  const lead = `${plural(sorted.length, "package")}${ecos > 1 ? ` in ${ecos} ecosystems` : ""}. ${hint}`;
+  const lead =
+    options.noLead === true
+      ? ""
+      : `${plural(everything.length, "package")}${ecos > 1 ? ` in ${ecos} ecosystems` : ""}. ${hint}`;
   const { organize } = options;
+  const badges = options.noPublicBadges !== true;
   const rowActions = organize === undefined ? actions : undefined;
   const select = organize !== undefined;
   const split = grouped(state, sorted, options.keepEmptyGroups === true, showHidden);
   let list: SafeHtml;
   let choices: FilterChoice[] = [];
+  // Packages a consumer sees only because they are public: apart, after its own.
+  const publicOnly = sortPackages(options.publicOnly ?? []);
+  const publicSection =
+    publicOnly.length === 0
+      ? ""
+      : markup`<details class="pkg-group pkg-public" open data-group-section id="public-packages">
+<summary><span class="pkg-group-name">Public packages</span> <span class="pkg-group-count">${publicOnly.length}</span></summary>
+<p class="hint pkg-public-hint">Open to anyone; your credential includes the public packages, so its token installs them too.</p>
+<ul class="pkg-list">
+${publicOnly.map((view) => row(view, rowActions, [PUBLIC_SECTION], select, badges))}
+</ul>
+</details>`;
   if (split === null || options.groups === undefined) {
-    list = markup`<ul class="pkg-list" data-pkg-list>
-${sorted.map((view) => row(view, rowActions, [], select))}
-</ul>`;
+    list =
+      publicSection === ""
+        ? markup`<ul class="pkg-list" data-pkg-list>
+${sorted.map((view) => row(view, rowActions, [], select, badges))}
+</ul>`
+        : markup`<div class="pkg-grouped" data-pkg-list>
+${
+  sorted.length === 0
+    ? ""
+    : markup`<ul class="pkg-list">
+${sorted.map((view) => row(view, rowActions, [], select, badges))}
+</ul>`
+}
+${publicSection}
+</div>`;
   } else {
     choices = groupChoicesOf(split);
-    const rowOf = (view: PackageSummary, chain: string[]) => row(view, rowActions, chain, select);
+    const rowOf = (view: PackageSummary, chain: string[]) =>
+      row(view, rowActions, chain, select, badges);
     const ungrouped =
       split.ungrouped.length === 0
         ? ""
         : markup`<details class="pkg-group pkg-ungrouped" open data-group-section>
 <summary><span class="pkg-group-name">Ungrouped</span> <span class="pkg-group-count">${split.ungrouped.length}</span></summary>
 <ul class="pkg-list">
-${split.ungrouped.map((view) => row(view, rowActions, [UNGROUPED], select))}
+${split.ungrouped.map((view) => row(view, rowActions, [UNGROUPED], select, badges))}
 </ul>
 </details>`;
     list = markup`<div class="pkg-grouped" data-pkg-list>
 ${ungrouped}
 ${split.roots.map((node) => groupSection(node, rowOf))}
+${publicSection}
 </div>`;
   }
   const body = markup`${list}
@@ -340,16 +391,22 @@ ${body}
 ${organize.toolbar}
 </form>`;
   return markup`<p class="consumer-lead" data-pkg-lead aria-live="polite">${lead}</p>
-${filterBar(sorted.length, ecosystems, choices)}
+${filterBar(everything.length, ecosystems, choices)}
 ${content}`;
 }
 
 /** The consumer view. */
 export function consumerPage(
   ctx: PageContext,
-  packages: readonly PackageSummary[],
+  all: readonly PackageSummary[],
   groups?: PackageGroups,
 ): string {
+  // A package granted only as a dependency is not listed: it appears under the dependencies
+  // of the packages that need it.
+  const packages = all.filter((p) => p.dependency !== true);
+  // A package seen only through the public grants is listed apart, under "Public packages".
+  const own = packages.filter((p) => p.publicOnly !== true);
+  const publicOnly = packages.filter((p) => p.publicOnly === true);
   const content =
     packages.length === 0
       ? markup`<div class="pkg-empty">
@@ -357,10 +414,10 @@ export function consumerPage(
 <p class="hint">Ask an administrator for access.</p>
 </div>`
       : packageList(
-          packages,
+          own,
           "Open a package for its versions and the configuration to install it.",
           undefined,
-          groups === undefined ? {} : { groups },
+          { ...(groups === undefined ? {} : { groups }), publicOnly },
         );
   return layout(
     ctx,

@@ -239,10 +239,16 @@ as set in the dashboard and, for one that is not set, the default the Worker use
 | `LOGIN_TOKEN_EXTENDED_TTL_HOURS` | `24`                                           | how long a pull token lasts when it is approved with "extended validity" (1 to 720); otherwise a pull token lasts one hour                        |
 | `MAX_PUBLISH_SCOPES`             | `20`                                           | most package versions one publish login token can approve (1 to 100); the approval link carries them too, so it is also capped at 8000 characters |
 | `CHECK_UPDATES`                  | `true`                                         | the Settings page compares the running version with the latest release on GitHub (once a day)                                                     |
+| `SHOW_VERSION`                   | `true`                                         | `false` hides the version in the page footer from visitors who are not signed in (see below)                                                      |
 
 A value set in the dashboard stays in place across deploys and updates. Do not add a `vars`
 block to `wrangler.jsonc` for this: Wrangler re-applies every value in `vars` on each deploy,
 which would overwrite the dashboard and make updates conflict with your copy of the file.
+
+`SHOW_VERSION=false` is cosmetic. The login, first-run, error and public repository pages then
+name no version in their footer, but signed-in users still see it, and `GET /api/v1/version`
+answers it without a credential because `sreg` needs it. To keep the registry itself away from
+strangers, put it behind an access layer such as Cloudflare Access.
 
 ## 5. Custom domain
 
@@ -258,6 +264,9 @@ Add the domain in the dashboard, not through `routes` in `wrangler.jsonc`:
 
 The `workers.dev` address keeps working, but links the Worker generates use `PUBLIC_URL`, and
 OIDC tokens must be requested for `PUBLIC_URL`. Publish and install through one address.
+
+If you pinned your domains in `wrangler.jsonc` with the [Configure bindings](#configure-bindings)
+workflow, add further domains through that workflow as well.
 
 ## 6. First run
 
@@ -379,6 +388,71 @@ For the consumer's own CI, add a `gh` secret for its repository and use
 [README](https://github.com/kduma-OSS/serverless-registry-cli#commands)).
 
 <!-- screenshot: the consumer view with packages and configuration snippets -->
+
+### Public packages
+
+The registry is private until you open something. To let anyone install selected packages
+without a token (an open-source library, a public SDK, an installer feed), open **Public** in
+the panel header, then the **Default** registry, and add a grant per package, as for a
+credential (`npm` / `@acme/sdk` / `*`).
+Anonymous clients then use the `/public` entry point of each protocol, for example
+`https://packages.example.com/public/composer` or
+`sparse+https://packages.example.com/public/cargo/index/`; the package pages show the exact configuration to everyone. Your existing URLs and tokens do
+not change.
+
+- A public grant does not open the package's dependencies (its `transitive` box is off). If a
+  public package depends on other packages of this registry, the **Dependencies** section of
+  the page lists them with **Add to public**; until they are public too, anonymous installs of
+  that package fail. Tick `transitive` only if you are sure everything the package depends on
+  may be public.
+- A consumer who installs both private and public packages keeps using its token on the
+  private URLs: switch on **Include public packages** for its credential (on by default for
+  credentials created in the panel, off for those created through the API) and the public
+  packages appear there too.
+- Removing a grant closes the package within about a minute (two for packages opened through
+  `transitive`), plus the time KV takes to propagate (about a minute); download links already
+  handed out stay valid for up to 15 minutes.
+- To turn the default registry off, use **Remove all grants** on the **Danger zone** tab of its
+  page; every `/public/…` path then answers `404`.
+
+Anonymous traffic counts against the same daily request limit as everything else (section 8).
+Before you announce public packages, add a rate limiting rule in the Cloudflare dashboard of
+your zone (**Security** → **WAF** → **Rate limiting rules**), for example: when the URI path
+starts with `/public/`, at most 300 requests per 10 seconds per IP, then block for 10 seconds.
+Adjust the numbers to your traffic; a single `composer install` or `cargo build` can make
+dozens of requests in a few seconds. Your plan may allow only one rate limiting rule; if it
+already protects `/authorize/` (see Logins for people), either combine both paths in one rule
+(`starts_with(http.request.uri.path, "/public/") or starts_with(http.request.uri.path, "/authorize/")`,
+with a limit loose enough for installs) or keep the stricter `/authorize/` rule and rely on the
+daily limit for `/public/`. Rules of the zone do not apply to the `workers.dev` address: once
+the custom domain works, disable the `workers.dev` route (**Settings** → **Domains & Routes**)
+so that `/public/` cannot be reached around the rule.
+
+### Public registries on other domains
+
+To serve public packages on a domain of their own, for example `public.example.com`, or one
+per project, open **Public** in the panel and create one with **New public registry**: an id,
+a name and its hosts. It serves its own grants only, never those of the default registry.
+Then, for each host, add it as a custom domain of the Worker (**Workers & Pages** → your
+Worker → **Settings** → **Domains & Routes** → **Add** → **Custom domain**); Cloudflare
+creates the DNS record and the certificate. When your `wrangler.jsonc` lists custom domains in
+`routes` (set by [Configure bindings](#configure-bindings)), add the host with that workflow
+instead (`domains_mode` `add`), or the next deploy clashes with it. On the registry's page,
+add its grants as for the default registry (dependencies stay closed unless `transitive` is
+ticked) and copy its entry points from the **Entry points** tab.
+
+On such a host everything is public and nothing else exists: the protocols at its root
+(`https://public.example.com/composer`, `sparse+https://public.example.com/cargo/index/`, …),
+a page that lists its packages, and their package pages with configuration for that host.
+There is no sign-in, no panel and no API, and a token sent to it is ignored.
+
+- Add the custom domain after creating the repository: a host the Worker does not know yet is
+  served as the registry itself (with its sign-in page), and the list is cached for up to a
+  minute per isolate. When you delete a repository, remove its custom domains too.
+- A rate limiting rule belongs to a zone: a host in another zone than the registry needs a rule
+  of its own, like the one for `/public/` (above).
+- Keep `PUBLIC_URL` set. Without it the Worker looks every host up, so an admin could make one
+  of the registry's own domains a repository's and lose the panel there.
 
 ### Logins for people
 
@@ -546,8 +620,15 @@ them, and a deploy never binds the Worker to another bucket. Run it from **Actio
 | `r2_bucket`       | `bucket_name` of the `R2_BUCKET` binding (3 to 63 characters: lowercase letters, digits, hyphens)                                                                        |
 | `r2_jurisdiction` | `jurisdiction` of the `R2_BUCKET` binding: `eu` or `fedramp` for a bucket created in one, `none` for the default one, `unchanged` (the default) leaves the file as it is |
 | `kv_namespace_id` | `id` of the `AUTH` binding (32 hexadecimal characters); empty lets Wrangler find or create it by name                                                                    |
-| `route`           | `routes`: your custom domain as a Workers custom domain, e.g. `packages.example.com` (no path)                                                                           |
+| `domains`         | `routes`: your custom domains as Workers custom domains, comma- or space-separated, e.g. `packages.example.com, repo.example.org` (no path)                              |
+| `domains_mode`    | `add` (the default) adds them to the domains already in `routes`, `replace` writes exactly this list, `remove` takes them out                                            |
 | `dry_run`         | Show the change in the summary; nothing is committed or pushed                                                                                                           |
+
+**Once `routes` is in `wrangler.jsonc`, add every custom domain through this workflow.** A
+deploy then manages the Worker's custom domains from that list, so a domain added only in the
+dashboard – for example the host of a [public registry](#public-registries-on-other-domains) –
+clashes with the next deploy. Run the workflow with the new host in `domains` (`domains_mode`
+`add` keeps the others); `remove` takes one out.
 
 **A bucket created in a jurisdiction (for example the EU) needs `jurisdiction` in the binding.**
 Without it a deploy binds the Worker to a bucket of the same name in the default jurisdiction,
@@ -671,8 +752,11 @@ Practical advice:
   Databases** → **KV** (operations). When the daily request limit is used up, Cloudflare
   answers further requests with an error page until the counter resets at 00:00 UTC; installs
   and publishes fail in that time.
-- KV writes come only from credential changes, the hourly cleanup of expired secrets and data
-  migrations. The update check and the 60-second cache of the transitive dependencies of
+- **Public packages** (section 6) are served to anyone, so their installs count here too, and
+  you do not control how often they happen. Protect `/public/*` with a rate-limiting rule and
+  consider Workers Paid if they are popular.
+- KV writes come only from credential and public grant changes, the hourly cleanup of
+  expired secrets and data migrations. The update check and the 60-second cache of the transitive dependencies of
   `read` credentials use the Cache API, and the dependency graph behind that cache is stored in
   R2, so installing and publishing write nothing to KV.
 
@@ -723,6 +807,62 @@ the manifests.
   `POST /api/v1/packages/<eco>/<name>/reindex` with an admin token for every package listed by
   `GET /api/v1/packages`). Reindex rebuilds the package's indexes from its manifests; a
   missing `_meta/packages.json` is rebuilt by the migrations as above.
+
+### Backfill Composer archive checksums
+
+New Composer publications include SHA-1 in `dist.shasum`, calculated from the uploaded ZIP
+in addition to the mandatory SHA-256. After deploying this feature, enrich existing versions
+from the Worker checkout with Node.js 22 or newer:
+
+```sh
+export REGISTRY_URL=https://packages.example.com
+# Set REGISTRY_TOKEN to an admin token through your usual secret environment mechanism.
+node scripts/backfill-composer-shasum.mjs
+# Optionally limit the operation to one package:
+node scripts/backfill-composer-shasum.mjs --package acme/sdk
+```
+
+The tool processes versions sequentially, including yanked versions. The Worker streams each
+archive once to compute missing digests and verify the size and SHA-256 before changing its
+manifest. It preserves archive bytes and publication metadata. A mismatch or missing artifact
+is reported as an error; investigate the stored object and restore the original archive from
+backup rather than accepting a different checksum.
+
+Check the final updated/skipped/error counts. The tool continues after individual failures
+and exits nonzero if any operation failed. Rerun it to resume: completed versions are skipped,
+and every visited package is reindexed even when no sums remain missing. This also repairs
+an interrupted run that wrote manifests but had not rebuilt their indexes. Ordinary reindex
+never reads archives or computes missing digests. No cron or blocking migration is installed.
+
+Uploads initialized before deployment retain their old digest declarations. Repeat the tool
+after those publication jobs have completed, or their staging data has been removed by cleanup
+(uncommitted uploads older than 24 hours). Upload URLs expire after 10 minutes, but already
+uploaded staging objects can still be committed later; URL expiry alone does not close that
+window. A rerun includes any versions committed by an older publication flow.
+
+Existing consumer `composer.lock` files do not gain `shasum` automatically. Consumers must
+refresh dependency metadata and commit the updated lock file to enable checksum verification
+for previously locked packages. SHA-1 is for Composer compatibility; SHA-256 remains the
+registry's upload integrity check.
+
+### NuGet archive checksums
+
+New NuGet publications compute SHA-512 in addition to mandatory SHA-256. The native endpoint
+`GET /nuget/flat/<id>/<ver>/<id>.<ver>.nupkg.sha512` serves the archive digest as Base64 under
+the same read grants as the package, including yanked versions. Existing versions return
+`404` until enriched and reindexed. With an admin credential, call
+`POST /api/v1/packages/nuget/<id>/<version>/backfill-digests` for each existing version, then
+`POST /api/v1/packages/nuget/<id>/reindex` for each package. Backfill verifies stored size and
+SHA-256 first; rerunning is safe. Include yanked versions and repeat after uploads initialized
+before deployment have finished, as described for Composer above.
+
+The checksum endpoint does not by itself make `dotnet restore` verify server-provided hashes.
+For repeatable restores in PackageReference projects, enable `RestorePackagesWithLockFile`,
+commit `packages.lock.json`, and use `dotnet restore --locked-mode` in CI. NuGet compares its
+content hashes with the lock file; for signed packages these may differ from the full archive
+hash exposed by the endpoint. Existing author signatures survive unchanged archive uploads;
+verification follows the client's platform and `nuget.config` trust policy. The Worker does
+not add repository signatures.
 
 ## 10. Troubleshooting
 

@@ -14,6 +14,13 @@ export interface Grant {
    * always set it. Accepted for every kind, meaningful only for `read`.
    */
   transitive?: boolean;
+  /**
+   * For `read` and the public grants: the package is granted as a dependency of other packages
+   * (docs/api.md 5.1). It opens exactly what it says, but the panel's package lists leave the
+   * package out and show it under the dependencies of the packages that need it. Stored only
+   * when `true`.
+   */
+  dependency?: boolean;
 }
 
 /** Whether a grant opens dependencies transitively (absent = `true`). */
@@ -121,7 +128,13 @@ export function validateGrant(value: unknown, validateRange: ValidateRange): Gra
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new ValidationError("invalid_request", "A grant must be an object.");
   }
-  const { eco, package: pkg, versions = "*", transitive = true } = value as Record<string, unknown>;
+  const {
+    eco,
+    package: pkg,
+    versions = "*",
+    transitive = true,
+    dependency = false,
+  } = value as Record<string, unknown>;
   if (!isEco(eco)) {
     throw new ValidationError(
       "invalid_request",
@@ -146,12 +159,33 @@ export function validateGrant(value: unknown, validateRange: ValidateRange): Gra
   if (typeof transitive !== "boolean") {
     throw new ValidationError("invalid_request", "Grant `transitive` must be a boolean.");
   }
+  if (typeof dependency !== "boolean") {
+    throw new ValidationError("invalid_request", "Grant `dependency` must be a boolean.");
+  }
   return {
     eco,
     package: pkg,
     versions: versions.trim() === "" ? "*" : versions.trim(),
     transitive,
+    ...(dependency ? { dependency: true } : {}),
   };
+}
+
+/**
+ * Whether the package is granted only as a dependency (docs/api.md 5.1): at least one grant
+ * covers one of `versions`, and every grant that does is a dependency grant.
+ */
+export function isDependencyOnly(
+  grants: readonly Grant[],
+  eco: Eco,
+  name: string,
+  versions: readonly string[],
+  satisfies: Satisfies,
+): boolean {
+  const covering = grants.filter((g) =>
+    versions.some((version) => isAllowed([g], eco, name, version, satisfies)),
+  );
+  return covering.length > 0 && covering.every((g) => g.dependency === true);
 }
 
 /** Validates a list of grants from a request body; throws `400 invalid_request`. */
@@ -163,7 +197,7 @@ export function validateGrants(value: unknown, validateRange: ValidateRange): Gr
 }
 
 /**
- * Parses the CLI shorthand `eco:package[:versions[:transitive]]`, split at the first two `:`
+ * Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`, split at the first two `:`
  * (for maven, whose names are `group:artifact`, at the first three; `versions` defaults to
  * `*`). When the rest after the second `:` ends with `:true` or
  * `:false`, that suffix is `transitive` (default `true`), so ranges containing `:` stay intact.
@@ -185,10 +219,16 @@ export function parseGrantShorthand(shorthand: string, validateRange: ValidateRa
   const pkg = second === -1 ? shorthand.slice(first + 1) : shorthand.slice(first + 1, second);
   let versions = second === -1 ? "*" : shorthand.slice(second + 1);
   let transitive = true;
+  let dependency = false;
+  const marker = /(?:^|:)dependency$/.exec(versions);
+  if (marker !== null) {
+    dependency = true;
+    versions = versions.slice(0, marker.index);
+  }
   const suffix = /:(true|false)$/.exec(versions);
   if (suffix !== null) {
     transitive = suffix[1] === "true";
     versions = versions.slice(0, suffix.index);
   }
-  return validateGrant({ eco, package: pkg, versions, transitive }, validateRange);
+  return validateGrant({ eco, package: pkg, versions, transitive, dependency }, validateRange);
 }

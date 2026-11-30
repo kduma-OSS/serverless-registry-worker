@@ -230,6 +230,12 @@ pre code {
   color: var(--text);
 }
 
+/* A package anyone may install without a token. */
+.badge.public-badge {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .hint {
   color: var(--muted);
   font-size: 0.875rem;
@@ -259,6 +265,14 @@ fieldset.plain {
   border: none;
   margin: 0;
   padding: 0;
+}
+
+.include-public {
+  margin: 0.5rem 0 1rem;
+}
+
+.include-public .hint {
+  margin-top: 0;
 }
 
 fieldset label,
@@ -404,7 +418,7 @@ th {
 
 .grant-row {
   display: grid;
-  grid-template-columns: 9rem 1fr 8rem auto auto;
+  grid-template-columns: 9rem 1fr 8rem auto auto auto;
   gap: 0.5rem;
   align-items: center;
   margin-bottom: 0.5rem;
@@ -438,8 +452,9 @@ th {
   display: none;
 }
 
-/* `transitive` only applies to read grants. */
-[data-grant-kind]:not([data-grant-kind="read"]) [data-transitive] {
+/* `transitive` and `dependency` only apply to read grants. */
+[data-grant-kind]:not([data-grant-kind="read"]) [data-transitive],
+[data-grant-kind]:not([data-grant-kind="read"]) [data-dependency] {
   display: none;
 }
 
@@ -511,7 +526,8 @@ th {
     grid-template-areas:
       "eco versions"
       "package package"
-      "transitive remove";
+      "transitive dependency"
+      ". remove";
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     margin-bottom: var(--space-3);
     padding: var(--space-3);
@@ -534,6 +550,10 @@ th {
 
   .grant-row [data-transitive] {
     grid-area: transitive;
+  }
+
+  .grant-row [data-dependency] {
+    grid-area: dependency;
   }
 
   .grant-row [data-remove-grant] {
@@ -609,6 +629,11 @@ th {
 .consumer-lead {
   color: var(--muted);
   margin: 0 0 var(--space-5);
+}
+
+/* A public list has no lead line until a filter says how many rows it shows. */
+.consumer-lead:empty {
+  display: none;
 }
 
 /* The ecosystem tag before a package name. */
@@ -1933,8 +1958,9 @@ table.secrets .inline-form input[type="date"] {
   margin-top: var(--space-5);
 }
 
-/* The tab bar names the section, so its own heading is only for assistive technology. */
-.tab-panel > .section > h2:first-child {
+/* The tab bar names the section, so its own heading is only for assistive technology; the
+   dependencies under the grants keep theirs. */
+.tab-panel > .section:not(.dep-section) > h2:first-child {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2853,4 +2879,103 @@ table.secrets td.description {
   align-items: center;
   gap: 0.5rem 1rem;
   margin: 0;
+}
+
+/* Public access: "Add to public" next to a dependency. */
+.inline-form {
+  display: inline-block;
+  margin: 0.25rem 0.25rem 0 0;
+}
+
+/* The public packages under the sign-in card. */
+.public-packages {
+  margin-top: 1.5rem;
+  text-align: center;
+}
+
+.public-packages h2 {
+  font-size: 1.05rem;
+  margin: 0 0 0.25rem;
+}
+
+.public-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+
+.public-list li {
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--border, #e5e7eb);
+}
+
+.public-version {
+  color: var(--muted, #6b7280);
+  font-size: 0.9em;
+}
+
+/* A consumer's packages seen only because they are public. */
+.pkg-public-hint {
+  margin: 0.25rem 0 0.5rem;
+}
+
+/* The dependency review of a public registry: one row per dependency. */
+.dep-list {
+  margin-top: var(--space-2);
+}
+
+.dep-row .dep-main:hover {
+  border-color: transparent;
+}
+
+.dep-main .pkg-name {
+  flex: 0 1 auto;
+}
+
+.dep-meta {
+  display: block;
+  flex-basis: 100%;
+}
+
+.dep-choose {
+  display: inline-block;
+}
+
+.dep-choose > summary {
+  display: inline-block;
+  cursor: pointer;
+  list-style: none;
+}
+
+.dep-choose > summary::-webkit-details-marker {
+  display: none;
+}
+
+.dep-choose-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.dep-public {
+  margin-top: var(--space-3);
+}
+
+.dep-help {
+  margin-top: var(--space-3);
+}
+
+.dep-help > summary {
+  cursor: pointer;
+}
+
+/* "How to use this registry" on a public registry's list. */
+.public-howto {
+  margin-bottom: var(--space-4);
+}
+
+.public-howto > summary {
+  cursor: pointer;
+  font-weight: 600;
 }

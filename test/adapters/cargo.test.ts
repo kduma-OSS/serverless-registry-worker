@@ -476,6 +476,14 @@ describe("buildConfig", () => {
       "auth-required": true,
     });
   });
+
+  it("needs no token under /public", () => {
+    expect(adapter.buildConfig?.({ publicUrl: `${BASE}/public`, public: true })).toEqual({
+      dl: `${BASE}/public/cargo/dl/{crate}/{version}`,
+      api: `${BASE}/public/cargo`,
+      "auth-required": false,
+    });
+  });
 });
 
 describe("dependencies", () => {

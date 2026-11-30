@@ -9,10 +9,14 @@ import { isValidRange, satisfies } from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
 import {
   archiveFileOf,
+  basePath,
+  PUBLIC_PREFIX,
+  rebaseFields,
   type Adapter,
   type Dependency,
   type IndexContext,
   type IndexFile,
+  type ListingContext,
   type Manifest,
   type ManifestFile,
   type NativeRoute,
@@ -204,6 +208,7 @@ function indexEntry(m: Manifest, publicUrl: string): Json {
     type: "zip",
     url: distUrl(publicUrl, m.name, m.version),
     ...(archive === null ? {} : { reference: archive.sha256 }),
+    ...(archive?.digests?.sha1 === undefined ? {} : { shasum: archive.digests.sha1 }),
   };
   // The registry's own publication time, never the publisher's: Composer's cooldown
   // (`config.policy.cooldown`) reads `published-time`; `time` is kept consistent with it.
@@ -310,9 +315,33 @@ function route(req: Request, url: URL): NativeRoute | null {
   return null;
 }
 
-function buildListing(packages: string[]): unknown {
+/**
+ * A stored `p2` file with every `dist.url` moved under `base` (docs/api.md 13). Minified entries
+ * without a `dist` inherit the previous one's, which is rebased already.
+ */
+function rebaseIndex(body: unknown, base: string): unknown {
+  if (!isRecord(body) || !isRecord(body.packages)) return body;
+  const rebaseEntry = (entry: unknown): unknown =>
+    isRecord(entry) && isRecord(entry.dist)
+      ? { ...entry, dist: rebaseFields(entry.dist, ["url"], base) }
+      : entry;
+  const packages = Object.fromEntries(
+    Object.entries(body.packages).map(([name, entries]) => [
+      name,
+      Array.isArray(entries) ? entries.map(rebaseEntry) : entries,
+    ]),
+  );
+  return { ...body, packages };
+}
+
+/**
+ * `packages.json`. `metadata-url` is root-relative, so under `/public` (docs/api.md 13) it names
+ * `/public/composer/p2/…` to keep anonymous clients off the private route.
+ */
+function buildListing(packages: string[], ctx: ListingContext): unknown {
+  const prefix = ctx.public === true ? basePath(ctx.publicUrl) : "";
   return {
-    "metadata-url": "/composer/p2/%package%.json",
+    "metadata-url": `${prefix}/composer/p2/%package%.json`,
     "available-packages": [...packages].sort(),
     packages: [],
   };
@@ -360,7 +389,53 @@ function json(value: unknown): string {
   return `${JSON.stringify(value, null, 4)}\n`;
 }
 
-function clientConfig(baseUrl: string, token: string, packages: string[]): Snippet[] {
+/**
+ * The anonymous configuration (docs/api.md 13.2): the `/public/composer` repository without
+ * `auth.json`.
+ */
+function publicConfig(baseUrl: string, packages: string[], prefix: string): Snippet[] {
+  const url = `${baseUrl.replace(/\/+$/, "")}${prefix}/composer`;
+  const group = "Set up the registry";
+  const snippets: Snippet[] = [
+    {
+      title: "Configure with Composer",
+      description:
+        "Add the registry's public entry point to the project's composer.json; no token and no auth.json are needed.",
+      group,
+      variant: "Command",
+      filename: "terminal",
+      language: "shell",
+      body: `composer config repositories.sreg-public composer ${url}\n`,
+    },
+    {
+      title: "composer.json",
+      description: "Or add the public entry point to the project's composer.json by hand.",
+      group,
+      variant: "Files",
+      filename: "composer.json",
+      language: "json",
+      body: json({ repositories: [{ type: "composer", url }] }),
+    },
+  ];
+  if (packages.length > 0) {
+    snippets.push({
+      title: "Install",
+      description: "Add the package to the project and install it.",
+      filename: "terminal",
+      language: "shell",
+      body: `composer require ${[...packages].sort().join(" ")}\n`,
+    });
+  }
+  return snippets;
+}
+
+function clientConfig(
+  baseUrl: string,
+  token: string | null,
+  packages: string[],
+  publicPrefix: string = PUBLIC_PREFIX,
+): Snippet[] {
+  if (token === null) return publicConfig(baseUrl, packages, publicPrefix);
   const base = baseUrl.replace(/\/+$/, "");
   const host = new URL(base).host;
   const colon = token.indexOf(":");
@@ -466,11 +541,13 @@ function versionSnippets(_baseUrl: string, name: string, version: string): Snipp
 /** The Composer adapter. */
 export const composerAdapter: Adapter = {
   eco: "composer",
+  digests: ["sha1"],
   parseManifest,
   fileKey: (m, file) => fileKey("composer", m.name, m.version, file.name),
   buildIndex,
   route,
   buildListing,
+  rebaseIndex,
   filterIndex,
   fileUrl: (m, _file, publicUrl) => distUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => distUrl(publicUrl, m.name, m.version),

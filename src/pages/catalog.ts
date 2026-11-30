@@ -73,6 +73,10 @@ export function backLink(href: string, label: string): SafeHtml {
 /** The one-line note about the placeholders the snippets use. */
 export function placeholderNote(snippets: readonly Snippet[]): SafeHtml {
   const text = snippets.map((s) => s.body).join("\n");
+  // The anonymous snippets of a public package page need no token at all.
+  if (![TOKEN_PLACEHOLDER, SECRET_PLACEHOLDER, BASE64_PLACEHOLDER].some((p) => text.includes(p))) {
+    return markup``;
+  }
   const parts = [markup`replace <code>${TOKEN_PLACEHOLDER}</code> with your token`];
   if (text.includes(SECRET_PLACEHOLDER)) {
     parts.push(markup`<code>${SECRET_PLACEHOLDER}</code> with the part after its colon`);

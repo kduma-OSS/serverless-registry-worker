@@ -52,6 +52,23 @@ describe("loginPage", () => {
     );
   });
 
+  it("hides the version without a user when showVersion is false, keeping the docs link", () => {
+    const page = loginPage({ ...ctx, showVersion: false });
+    expect(page).toContain(
+      'Serverless Registry · <a href="https://github.com/kduma-OSS/serverless-registry-worker/tree/main/docs" rel="noreferrer">Documentation</a>',
+    );
+    expect(page).not.toContain("1.0.0");
+  });
+
+  it("shows the version to a signed-in user even when showVersion is false", () => {
+    const page = loginPage({
+      ...ctx,
+      showVersion: false,
+      user: { project: "acme", roles: ["admin"] },
+    });
+    expect(page).toContain("Serverless Registry 1.0.0 · ");
+  });
+
   it("shows an error above the switch and keeps the login, escaped, in password mode", () => {
     const page = loginPage(ctx, { error: "Wrong <credentials>", mode: "password", login: '"x' });
     expect(page).toContain('<p class="error" role="alert">Wrong &lt;credentials&gt;</p>');
@@ -179,5 +196,26 @@ describe("other pages", () => {
 
   it("escapes messages", () => {
     expect(messagePage(ctx, "<t>", "<m>")).toContain("<p>&lt;m&gt;</p>");
+  });
+});
+
+describe("the public packages under the sign-in card", () => {
+  it("are a small button to their list with how many there are, below the card", () => {
+    const page = loginPage(ctx, {
+      publicPackages: [
+        { eco: "npm", name: "@acme/sdk", versions: [{ version: "2.0.0" }] },
+        { eco: "cargo", name: "acme-core", versions: [{ version: "1.0.0" }] },
+        { eco: "cargo", name: "acme-dep", versions: [{ version: "1.0.0" }], dependency: true },
+      ],
+    });
+    expect(page).toContain(
+      '<a class="button secondary small" href="/packages">2 public packages</a>',
+    );
+    expect(page.indexOf("public-packages")).toBeGreaterThan(page.indexOf("</section>"));
+  });
+
+  it("are left out without public packages", () => {
+    expect(loginPage(ctx)).not.toContain("public-packages");
+    expect(loginPage(ctx, { publicPackages: [] })).not.toContain("public-packages");
   });
 });

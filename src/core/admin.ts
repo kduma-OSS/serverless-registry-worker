@@ -563,6 +563,39 @@ function parseRoleGrants(
   return next;
 }
 
+/**
+ * `include_public` of a request body for a credential holding `roles` (docs/api.md 6.13, 6.15):
+ * `current` when absent; `true` needs the `read` role, and a credential without it never keeps
+ * the flag. Throws `400 invalid_request` for a value that is not a boolean.
+ */
+function parseIncludePublic(
+  roles: readonly Kind[],
+  body: Record<string, unknown>,
+  current = false,
+): boolean {
+  checkIncludePublicType(body);
+  const value = body.include_public as boolean | undefined;
+  if (value === true && !roles.includes("read")) {
+    invalid("`include_public` needs the read role.");
+  }
+  return roles.includes("read") && (value ?? current);
+}
+
+/** Throws `400 invalid_request` when the body's `include_public` is not a boolean. */
+function checkIncludePublicType(body: Record<string, unknown>): void {
+  if (body.include_public !== undefined && typeof body.include_public !== "boolean") {
+    invalid("`include_public` must be a boolean.");
+  }
+}
+
+/** The record with `include_public` stored only when it is `true`. */
+function withIncludePublic(record: CredentialRecord, includePublic: boolean): CredentialRecord {
+  const next: CredentialRecord = { ...record };
+  if (includePublic) next.include_public = true;
+  else delete next.include_public;
+  return next;
+}
+
 /** `GET /api/v1/credentials`: every KV credential, sorted by project. */
 export async function listCredentialViews(
   env: CredentialAdminEnv,
@@ -585,18 +618,19 @@ async function storeNewCredential(
   grants: RoleGrants,
   secretSpec: unknown,
   now: Date,
+  includePublic = false,
 ): Promise<{ credential: Credential; token?: string; login?: LoginReveal }> {
   if ((await getCredential(env, project, { fresh: true })) !== null)
     throw new ValidationError("credential_exists");
   // `null`: a credential without a secret yet; one is added later (6.17).
   if (secretSpec === null) {
     if (roles.includes("admin")) invalid("An admin credential needs a secret.");
-    const record: CredentialRecord = { project, roles, auth: [], grants };
+    const record = withIncludePublic({ project, roles, auth: [], grants }, includePublic);
     await writeCredential(env, null, record);
     return { credential: await toCredential(record) };
   }
   const { entry, secret, login } = await newAuthEntry(env, project, secretSpec, roles, [], now);
-  const record: CredentialRecord = { project, roles, auth: [entry], grants };
+  const record = withIncludePublic({ project, roles, auth: [entry], grants }, includePublic);
   await writeCredential(env, null, record);
   const credential = await toCredential(record);
   if (login !== undefined) return { credential, login };
@@ -620,6 +654,7 @@ export async function createCredential(
   }
   const roles = parseRoles(body);
   const grants = parseRoleGrants(roles, body);
+  const includePublic = parseIncludePublic(roles, body);
   return storeNewCredential(
     env,
     project,
@@ -627,6 +662,7 @@ export async function createCredential(
     grants,
     secret === undefined ? { type: "key" } : secret,
     now,
+    includePublic,
   );
 }
 
@@ -645,12 +681,19 @@ export async function updateGrants(
   for (const field of ["project", "kind", "auth"]) {
     if (field in body) invalid(`\`${field}\` cannot be changed.`);
   }
-  const fields = ["grants", ...GRANT_ROLES.map((role) => `${role}_grants`), "roles"];
+  const fields = [
+    "grants",
+    ...GRANT_ROLES.map((role) => `${role}_grants`),
+    "roles",
+    "include_public",
+  ];
   if (!fields.some((field) => field in body)) {
     invalid(
-      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants` or `roles` is required.",
+      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants`, `roles` or `include_public` is required.",
     );
   }
+  // Before the checks that read other credentials: a malformed value is always `400`.
+  checkIncludePublicType(body);
   let roles = record.roles;
   if (body.roles !== undefined) {
     if (!isRoleSet(body.roles)) {
@@ -678,7 +721,8 @@ export async function updateGrants(
       invalid(`The active secret ${id} would be left without a role: expire it first.`);
     }
   }
-  const updated: CredentialRecord = { ...record, roles, grants, auth };
+  const includePublic = parseIncludePublic(roles, body, record.include_public === true);
+  const updated = withIncludePublic({ ...record, roles, grants, auth }, includePublic);
   await writeCredential(env, record, updated);
   return toCredential(updated);
 }

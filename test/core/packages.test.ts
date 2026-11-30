@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { composerAdapter } from "../../src/adapters/composer/index";
+import type { PackageSummary } from "../../src/core/packages";
 import { nugetAdapter } from "../../src/adapters/nuget/index";
 import { swiftAdapter } from "../../src/adapters/swift/index";
 import type { Manifest } from "../../src/adapters/types";
@@ -532,5 +533,28 @@ describe("listPackageSummaries from the meta entries", () => {
     expect(
       (await listPackageSummaries(env, nothing)).some((p) => p.name.toLowerCase().startsWith(v)),
     ).toBe(false);
+  });
+});
+
+describe("markPublicOnly", () => {
+  it("marks public packages that none of the identity's own read grants covers", async () => {
+    const { markPublicOnly } = await import("../../src/core/packages");
+    const identity = {
+      project: "shop",
+      roles: ["read" as const],
+      grants: {
+        read: [{ eco: "npm" as const, package: "@acme/own", versions: "*", transitive: false }],
+        publish: [],
+        yank: [],
+        delete: [],
+      },
+    };
+    const list: PackageSummary[] = [
+      { eco: "npm" as const, name: "@acme/own", versions: [{ version: "1.0.0" }], public: true },
+      { eco: "npm" as const, name: "@acme/ui", versions: [{ version: "1.0.0" }], public: true },
+      { eco: "npm" as const, name: "@acme/secret", versions: [{ version: "1.0.0" }] },
+    ];
+    const marked = markPublicOnly(identity, list);
+    expect(marked.map((p) => p.publicOnly === true)).toEqual([false, true, false]);
   });
 });

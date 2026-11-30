@@ -262,6 +262,7 @@ describe("credentials", () => {
     const grants = [{ eco: "composer", package: "acme/*", versions: "^1.0", transitive: true }];
     expect(res.credential).toEqual({
       project,
+      include_public: false,
       kind: "read",
       roles: ["read"],
       auth: [
