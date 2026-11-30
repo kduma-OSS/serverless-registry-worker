@@ -138,6 +138,7 @@ describe("yank", () => {
       version: "1.1.0",
       published: "2026-10-01T00:00:00Z",
       yanked: true,
+      channel: "stable",
       files: [{ name: "a.zip", size: 3, sha256: "a".repeat(64), role: "archive" }],
     });
     expect((await readManifest(env, "composer", name, "1.1.0"))?.yanked).toBe(true);

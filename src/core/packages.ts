@@ -20,11 +20,20 @@ import {
   type VersionRef,
 } from "./closure";
 import { ValidationError } from "./errors";
-import { isAllowed, isDependencyOnly, isPackageAllowed, type Grant } from "./grants";
+import { channelFromVersion, channelOf } from "./channels";
+import {
+  inEveryChannel,
+  isAllowed,
+  isDependencyOnly,
+  isPackageAllowed,
+  type Grant,
+} from "./grants";
 import { withPublicGrants } from "./public";
 import {
+  channelIn,
   listManifests,
   listVersionNames,
+  readChannelOverrides,
   readManifest,
   readPackagesMeta,
   type DepsGraph,
@@ -63,7 +72,7 @@ export interface PackageView {
 export interface PackageSummary {
   eco: Eco;
   name: string;
-  versions: { version: string; yanked?: boolean }[];
+  versions: { version: string; yanked?: boolean; channel?: string }[];
   /** Whether a public grant covers one of the listed versions: the "public" badge of the lists. */
   public?: boolean;
   /** The public registries whose grants do: "default", or a repository's name. */
@@ -92,7 +101,16 @@ export function markPublicOnly<T extends PackageSummary>(
   return packages.map((p) => {
     if (p.public !== true) return p;
     const { satisfies } = ADAPTERS[p.eco];
-    const mine = p.versions.some((v) => isAllowed(own, p.eco, p.name, v.version, satisfies));
+    const mine = p.versions.some((v) =>
+      isAllowed(
+        own,
+        p.eco,
+        p.name,
+        v.version,
+        satisfies,
+        v.channel ?? channelFromVersion(v.version),
+      ),
+    );
     return mine ? p : { ...p, publicOnly: true };
   });
 }
@@ -105,11 +123,13 @@ function byteOrder(a: string, b: string): number {
  * The grants that make a version visible in a listing: the `read` grants, and for the `yank` and
  * `delete` roles their own grants, so that they see what they may clean up (no dependencies).
  * Only roles the caller may use count: a secret scoped to `yank` does not see by `read` grants.
+ * Only `read` grants are limited to their channels; `yank` and `delete` see every channel.
  */
 function listingGrants(identity: AccessIdentity): Grant[] {
-  return (["read", "yank", "delete"] as const).flatMap((role) =>
-    hasRole(identity, role) ? identity.grants[role] : [],
-  );
+  return (["read", "yank", "delete"] as const).flatMap((role) => {
+    if (!hasRole(identity, role)) return [];
+    return role === "read" ? identity.grants.read : inEveryChannel(identity.grants[role]);
+  });
 }
 
 /** Whether the caller may see the package at all (any version). */
@@ -126,7 +146,14 @@ function visibleManifests(
   return manifests.filter(
     (m) =>
       hasRole(identity, "admin") ||
-      isAllowed(listingGrants(identity), adapter.eco, m.name, m.version, adapter.satisfies),
+      isAllowed(
+        listingGrants(identity),
+        adapter.eco,
+        m.name,
+        m.version,
+        adapter.satisfies,
+        channelOf(m),
+      ),
   );
 }
 
@@ -176,7 +203,7 @@ function readableGraph(
     const entries = Object.entries(versions).filter(([version]) => readable(name, version));
     if (entries.length > 0) kept[name] = Object.fromEntries(entries);
   }
-  return new DependencyGraph(graph.adapter, kept);
+  return new DependencyGraph(graph.adapter, kept, graph.channels);
 }
 
 /** The caller's `read` grants that are dependency grants (docs/api.md 5.1) of the ecosystem. */
@@ -207,13 +234,15 @@ function dependenciesOf(
   // Follow only versions the caller may read, so that nothing is learnt through a package it
   // cannot see; keep the versions its dependency grants open.
   const readable = (pkg: string, version: string) =>
-    isAllowed(identity.grants.read, eco, pkg, version, satisfies);
+    isAllowed(identity.grants.read, eco, pkg, version, satisfies, graph.channelOf(pkg, version));
   const reached = reachedFrom(
     readableGraph(graph, readable),
     stored,
     visible.map((version) => ({ name: stored, version })),
   ).flatMap((dep) => {
-    const versions = dep.versions.filter((v) => isAllowed(grants, eco, dep.name, v, satisfies));
+    const versions = dep.versions.filter((v) =>
+      isAllowed(grants, eco, dep.name, v, satisfies, graph.channelOf(dep.name, v)),
+    );
     return versions.length === 0 ? [] : [{ ...dep, versions }];
   });
   const byName = new Map(opened.map((dep) => [dep.name, dep]));
@@ -279,7 +308,14 @@ async function packageView(
     view.dependencies = graph === null ? [] : dependenciesOf(graph, identity, name, names);
     if (
       !hasRole(identity, "admin") &&
-      isDependencyOnly(listingGrants(identity), adapter.eco, name, names, adapter.satisfies)
+      isDependencyOnly(
+        listingGrants(identity),
+        adapter.eco,
+        name,
+        names,
+        adapter.satisfies,
+        (v) => view.versions.find((x) => x.version === v)?.channel ?? channelFromVersion(v),
+      )
     ) {
       view.dependency = true;
     }
@@ -362,6 +398,10 @@ export async function listPackageSummaries(
     const names = Object.keys(meta[adapter.eco])
       .filter((name) => mayList(identity, adapter.eco, name))
       .sort(byteOrder);
+    // An admin sees every channel, and an ecosystem without packages needs no lookup.
+    const overrides =
+      admin || names.length === 0 ? {} : await readChannelOverrides(env, adapter.eco);
+    const channelOfVersion = (name: string, version: string) => channelIn(overrides, name, version);
     const found = await Promise.all(
       names.map(async (name): Promise<PackageSummary | null> => {
         const entry = meta[adapter.eco][name];
@@ -372,7 +412,14 @@ export async function listPackageSummaries(
         const versions = admin
           ? [...all]
           : all.filter((version) =>
-              isAllowed(listingGrants(identity), adapter.eco, name, version, adapter.satisfies),
+              isAllowed(
+                listingGrants(identity),
+                adapter.eco,
+                name,
+                version,
+                adapter.satisfies,
+                channelOfVersion(name, version),
+              ),
             );
         const top = versions[versions.length - 1];
         if (top === undefined) return null;
@@ -389,13 +436,23 @@ export async function listPackageSummaries(
         const dependency =
           !admin &&
           hasRole(identity, "read") &&
-          isDependencyOnly(listingGrants(identity), adapter.eco, name, versions, adapter.satisfies);
+          isDependencyOnly(
+            listingGrants(identity),
+            adapter.eco,
+            name,
+            versions,
+            adapter.satisfies,
+            (v) => channelOfVersion(name, v),
+          );
         return {
           eco: adapter.eco,
           name: listed,
-          versions: versions
-            .reverse()
-            .map((version, i) => (i === 0 ? { version, yanked } : { version })),
+          versions: versions.reverse().map((version, i) => {
+            // Listed only when it is not the one the version number implies.
+            const channel = channelOfVersion(name, version);
+            const item = i === 0 ? { version, yanked } : { version };
+            return channel === channelFromVersion(version) ? item : { ...item, channel };
+          }),
           ...(dependency ? { dependency: true } : {}),
         };
       }),

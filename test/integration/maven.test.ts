@@ -94,10 +94,10 @@ async function versions(path: string, token = reader): Promise<string[] | number
 beforeAll(async () => {
   admin = await credential("maven-admin", "admin");
   ci = await credential("maven-ci", "publish", [
-    { eco: "maven", package: "com.acme:*", versions: "*" },
+    { eco: "maven", package: "com.acme:*", versions: "*", channels: ["*"] },
   ]);
   reader = await credential("maven-app", "read", [
-    { eco: "maven", package: "com.acme:sdk", versions: "[1.0,2.0)" },
+    { eco: "maven", package: "com.acme:sdk", versions: "[1.0,2.0)", channels: ["*"] },
   ]);
   const published: [string, string, Parameters<typeof publish>[3]][] = [
     ["http", "1.0.0", {}],
@@ -285,7 +285,7 @@ describe("maven vendor aar", () => {
 
   beforeAll(async () => {
     aarReader = await credential("maven-android", "read", [
-      { eco: "maven", package: "com.acme:scanner-sdk", versions: "*" },
+      { eco: "maven", package: "com.acme:scanner-sdk", versions: "*", channels: ["*"] },
     ]);
   });
 

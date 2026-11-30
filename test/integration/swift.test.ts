@@ -98,10 +98,10 @@ async function releases(path: string, token = reader): Promise<Record<string, un
 beforeAll(async () => {
   admin = await credential("swift-admin", "admin");
   ci = await credential("swift-ci", "publish", [
-    { eco: "swift", package: "acme.*", versions: "*" },
+    { eco: "swift", package: "acme.*", versions: "*", channels: ["*"] },
   ]);
   reader = await credential("swift-app", "read", [
-    { eco: "swift", package: "ACME.networking", versions: "*" },
+    { eco: "swift", package: "ACME.networking", versions: "*", channels: ["*"] },
   ]);
   narrow = await credential("swift-narrow", "read", [
     { eco: "swift", package: "acme.Networking", versions: "<1.1.0", transitive: false },
@@ -148,7 +148,7 @@ describe("swift publishing", () => {
   it("accepts @ in file names for swift only", async () => {
     const res = await call("POST", "/api/v1/publish/init", {
       token: await credential("swift-generic-ci", "publish", [
-        { eco: "generic", package: "*", versions: "*" },
+        { eco: "generic", package: "*", versions: "*", channels: ["*"] },
       ]),
       body: {
         eco: "generic",

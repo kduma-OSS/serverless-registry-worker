@@ -20,8 +20,20 @@ const sdk: PackageView = {
   eco: "composer",
   name: "acme/sdk",
   versions: [
-    { version: "1.2.0", published: "2026-10-28T10:12:00Z", yanked: false, files: [file] },
-    { version: "1.1.0", published: "2026-09-01T08:00:00Z", yanked: true, files: [file, file] },
+    {
+      version: "1.2.0",
+      published: "2026-10-28T10:12:00Z",
+      yanked: false,
+      channel: "stable",
+      files: [file],
+    },
+    {
+      version: "1.1.0",
+      published: "2026-09-01T08:00:00Z",
+      yanked: true,
+      channel: "stable",
+      files: [file, file],
+    },
   ],
   dependencies: [{ name: "acme/http", constraints: ["^1.1"], versions: ["1.4.0", "1.1.0"] }],
 };

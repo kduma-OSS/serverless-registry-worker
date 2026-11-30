@@ -106,11 +106,11 @@ async function age(name: string, version: string, published: string): Promise<vo
 beforeAll(async () => {
   admin = await credential("generic-admin", "admin");
   ci = await credential("generic-ci", "publish", [
-    { eco: "generic", package: "acme/*", versions: "*" },
-    { eco: "generic", package: "acme-tool", versions: "*" },
+    { eco: "generic", package: "acme/*", versions: "*", channels: ["*"] },
+    { eco: "generic", package: "acme-tool", versions: "*", channels: ["*"] },
   ]);
   reader = await credential("generic-app", "read", [
-    { eco: "generic", package: "acme/*", versions: "*" },
+    { eco: "generic", package: "acme/*", versions: "*", channels: ["*"] },
   ]);
   narrow = await credential("generic-narrow", "read", [
     { eco: "generic", package: "acme/plugin-foo", versions: "^1.0" },
@@ -421,10 +421,10 @@ describe("generic version constraints", () => {
 
   beforeAll(async () => {
     const toolsCi = await credential("tools-ci", "publish", [
-      { eco: "generic", package: "tools/*", versions: "*" },
+      { eco: "generic", package: "tools/*", versions: "*", channels: ["*"] },
     ]);
     toolsReader = await credential("tools-app", "read", [
-      { eco: "generic", package: "tools/*", versions: "*" },
+      { eco: "generic", package: "tools/*", versions: "*", channels: ["*"] },
     ]);
     toolsOld = await credential("tools-old", "read", [
       { eco: "generic", package: "tools/cli", versions: "<1.2.0" },
@@ -536,7 +536,7 @@ describe("generic version constraints", () => {
 
   it("downloads from a yanked version only when it is named with include=yanked", async () => {
     const toolsCi = await credential("tools-ci-yank", "publish", [
-      { eco: "generic", package: "tools/*", versions: "*" },
+      { eco: "generic", package: "tools/*", versions: "*", channels: ["*"] },
     ]);
     const res = await publish(toolsCi, "tools/yanked", "1.0.0", [
       { name: "y.bin", content: "y", labels: LINUX },

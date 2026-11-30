@@ -16,9 +16,11 @@ import {
 } from "../../src/core/closure";
 import type { Grant } from "../../src/core/grants";
 import {
+  channelsKey,
   depsGraphKey,
   rebuildDepsGraph,
   replacePackageDeps,
+  setVersionChannel,
   setVersionDeps,
   writeManifest,
 } from "../../src/core/storage";
@@ -215,7 +217,7 @@ describe("computeClosure", () => {
       cache: new MemoryCache(),
     });
     expect(plain(closure)[`${v}/b`]).toEqual(["1.1.0", "1.4.0"]);
-    expect(read).toEqual([depsGraphKey("composer")]);
+    expect(read.sort()).toEqual([channelsKey("composer"), depsGraphKey("composer")]);
   });
 });
 
@@ -373,5 +375,35 @@ describe("allowsVersion", () => {
     expect(cache.entries.size).toBe(1);
     expect(await allows(`${v}/b`, "2.0.0")).toBe(false);
     expect(await allows(`${v}/b`, "2.0.0", identity("root", [], "admin"))).toBe(true);
+  });
+});
+
+describe("channels in the closure", () => {
+  it("leaves out dependency versions of channels the transitive grants do not open", async () => {
+    const v = unique("chan");
+    await seed(`${v}/a`, [["1.0.0", { [`${v}/b`]: "^1.0" }]]);
+    await seed(`${v}/b`, [["1.0.0"], ["1.2.0-beta.1"], ["1.3.0"]]);
+    await setVersionChannel(env, "composer", `${v}/b`, "1.3.0", "lts");
+    const stable = identity(unique("chan-"), [grant(`${v}/a`)]);
+    expect(plain(await closureOf(stable))).toEqual({ [`${v}/b`]: ["1.0.0"] });
+    const more = identity(unique("chan-"), [
+      { ...grant(`${v}/a`), channels: ["stable", "beta", "lts"] },
+    ]);
+    expect(plain(await closureOf(more))).toEqual({
+      // Composer's `^1.0` never admits the beta: the adapter's own prerelease rule still applies.
+      [`${v}/b`]: ["1.0.0", "1.3.0"],
+    });
+  });
+
+  it("opens only the source versions of the grant's channels", async () => {
+    const v = unique("chan");
+    await seed(`${v}/a`, [
+      ["1.0.0", { [`${v}/b`]: "^1.0" }],
+      ["1.1.0-beta.1", { [`${v}/c`]: "*" }],
+    ]);
+    await seed(`${v}/b`, [["1.0.0"]]);
+    await seed(`${v}/c`, [["1.0.0"]]);
+    const stable = identity(unique("chan-"), [grant(`${v}/a`)]);
+    expect(plain(await closureOf(stable))).toEqual({ [`${v}/b`]: ["1.0.0"] });
   });
 });

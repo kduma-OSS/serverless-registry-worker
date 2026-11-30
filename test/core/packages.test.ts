@@ -88,6 +88,7 @@ describe("listPackages", () => {
       version: "0.1.0",
       published: "2026-10-01T00:00:00Z",
       yanked: false,
+      channel: "stable",
       files: [{ name: "a.zip", size: 3, sha256: "a".repeat(64), role: "archive" }],
     });
   });
@@ -508,8 +509,9 @@ describe("listPackageSummaries from the meta entries", () => {
       [`${v}/other`, [{ version: "1.0.0", yanked: true }]],
       [`${v}/sdk`, [{ version: "2.0.0", yanked: true }]],
     ]);
-    // `other`: the top visible version (1.0.0) is not the newest (2.0.0), so its manifest is read.
-    expect(spy.calls).toEqual({ get: 2 });
+    // `other`: the top visible version (1.0.0) is not the newest (2.0.0), so its manifest is read;
+    // one more read for the channel overrides of the ecosystem.
+    expect(spy.calls).toEqual({ get: 3 });
   });
 
   it("uses the listed name of the entry, and omits what a reader cannot see", async () => {

@@ -1,4 +1,5 @@
 import { isEco, type Eco } from "../adapters/types";
+import { ANY_CHANNEL, isValidChannel, MAX_GRANT_CHANNELS, STABLE_CHANNEL } from "./channels";
 import { ValidationError } from "./errors";
 
 /** What a credential may install (`read`) or release (`publish`); docs/api.md 5.1. */
@@ -15,6 +16,13 @@ export interface Grant {
    */
   transitive?: boolean;
   /**
+   * For `read` and the public grants: the release channels the grant opens (docs/api.md 5.1);
+   * `*` opens every channel. Absent means `["stable"]`. Accepted for every kind, meaningful
+   * only for `read`: a version of another channel is not covered by the grant, and so is not
+   * listed, downloaded or reached through its closure.
+   */
+  channels?: string[];
+  /**
    * For `read` and the public grants: the package is granted as a dependency of other packages
    * (docs/api.md 5.1). It opens exactly what it says, but the panel's package lists leave the
    * package out and show it under the dependencies of the packages that need it. Stored only
@@ -28,9 +36,28 @@ export function isTransitive(grant: Grant): boolean {
   return grant.transitive !== false;
 }
 
-/** A stored grant with `transitive` made explicit (`true` when it was absent). */
+/** The channels a grant opens (absent = `["stable"]`). */
+export function grantChannels(grant: Grant): readonly string[] {
+  return grant.channels ?? [STABLE_CHANNEL];
+}
+
+/** Whether a grant opens a channel. */
+export function allowsChannel(grant: Grant, channel: string): boolean {
+  const channels = grantChannels(grant);
+  return channels.includes(ANY_CHANNEL) || channels.includes(channel);
+}
+
+/**
+ * A stored grant with `transitive` made explicit (`true` when it was absent). `channels` stays
+ * as stored: an absent list reads as `["stable"]` through {@link grantChannels}.
+ */
 export function normalizeGrant(grant: Grant): Grant {
   return { ...grant, transitive: isTransitive(grant) };
+}
+
+/** The grants as they act in a listing of every channel (`yank` and `delete` grants). */
+export function inEveryChannel(grants: readonly Grant[]): Grant[] {
+  return grants.map((g) => ({ ...g, channels: [ANY_CHANNEL] }));
 }
 
 /** The ecosystem's `satisfies(version, constraint)`, looked up by the caller. */
@@ -76,7 +103,9 @@ function allVersions(versions: string): boolean {
 /**
  * Whether any grant of the ecosystem covers the package and version. A grant whose
  * `versions` is `*` covers every version, including prereleases, without consulting
- * `satisfies` (whose ranges exclude prereleases unless they name one).
+ * `satisfies` (whose ranges exclude prereleases unless they name one). With `channel`, the grant
+ * must also open the version's channel; without it channels are not considered (publish, yank
+ * and delete grants).
  */
 export function isAllowed(
   grants: readonly Grant[],
@@ -84,11 +113,13 @@ export function isAllowed(
   name: string,
   version: string,
   satisfies: Satisfies,
+  channel?: string,
 ): boolean {
   return grants.some(
     (g) =>
       g.eco === eco &&
       matchesPackage(g.package, name, eco) &&
+      (channel === undefined || allowsChannel(g, channel)) &&
       (allVersions(g.versions) || satisfies(version, g.versions)),
   );
 }
@@ -120,6 +151,23 @@ export function isValidPackagePattern(pattern: string): boolean {
   return star === -1 || star === pattern.length - 1;
 }
 
+/** Validates the `channels` of a grant: a non-empty list of distinct slugs or `*`. */
+function validateChannels(value: unknown): string[] {
+  const list = Array.isArray(value) ? (value as unknown[]) : null;
+  if (
+    list === null ||
+    list.length === 0 ||
+    list.length > MAX_GRANT_CHANNELS ||
+    !list.every((c) => c === ANY_CHANNEL || isValidChannel(c))
+  ) {
+    throw new ValidationError(
+      "invalid_request",
+      "Grant `channels` must be a non-empty list of channel names (lower-case slugs) or `*`.",
+    );
+  }
+  return [...new Set(list as string[])];
+}
+
 /**
  * Validates one grant from a request body; throws `400 invalid_request`. The version
  * constraint is checked with the ecosystem adapter's rules through `validateRange`.
@@ -134,6 +182,7 @@ export function validateGrant(value: unknown, validateRange: ValidateRange): Gra
     versions = "*",
     transitive = true,
     dependency = false,
+    channels,
   } = value as Record<string, unknown>;
   if (!isEco(eco)) {
     throw new ValidationError(
@@ -162,11 +211,13 @@ export function validateGrant(value: unknown, validateRange: ValidateRange): Gra
   if (typeof dependency !== "boolean") {
     throw new ValidationError("invalid_request", "Grant `dependency` must be a boolean.");
   }
+  const checkedChannels = channels === undefined ? undefined : validateChannels(channels);
   return {
     eco,
     package: pkg,
     versions: versions.trim() === "" ? "*" : versions.trim(),
     transitive,
+    ...(checkedChannels === undefined ? {} : { channels: checkedChannels }),
     ...(dependency ? { dependency: true } : {}),
   };
 }
@@ -181,9 +232,10 @@ export function isDependencyOnly(
   name: string,
   versions: readonly string[],
   satisfies: Satisfies,
+  channelOf?: (version: string) => string,
 ): boolean {
   const covering = grants.filter((g) =>
-    versions.some((version) => isAllowed([g], eco, name, version, satisfies)),
+    versions.some((version) => isAllowed([g], eco, name, version, satisfies, channelOf?.(version))),
   );
   return covering.length > 0 && covering.every((g) => g.dependency === true);
 }
@@ -197,7 +249,8 @@ export function validateGrants(value: unknown, validateRange: ValidateRange): Gr
 }
 
 /**
- * Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`, split at the first two `:`
+ * Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency][:channels=a,b]`
+ * (the `channels=` list is the last part; `*` opens every channel), split at the first two `:`
  * (for maven, whose names are `group:artifact`, at the first three; `versions` defaults to
  * `*`). When the rest after the second `:` ends with `:true` or
  * `:false`, that suffix is `transitive` (default `true`), so ranges containing `:` stay intact.
@@ -220,6 +273,12 @@ export function parseGrantShorthand(shorthand: string, validateRange: ValidateRa
   let versions = second === -1 ? "*" : shorthand.slice(second + 1);
   let transitive = true;
   let dependency = false;
+  let channels: string[] | undefined;
+  const channelMarker = /(?:^|:)channels=([^:]*)$/.exec(versions);
+  if (channelMarker !== null) {
+    channels = (channelMarker[1] ?? "").split(",");
+    versions = versions.slice(0, channelMarker.index);
+  }
   const marker = /(?:^|:)dependency$/.exec(versions);
   if (marker !== null) {
     dependency = true;
@@ -230,5 +289,8 @@ export function parseGrantShorthand(shorthand: string, validateRange: ValidateRa
     transitive = suffix[1] === "true";
     versions = versions.slice(0, suffix.index);
   }
-  return validateGrant({ eco, package: pkg, versions, transitive, dependency }, validateRange);
+  return validateGrant(
+    { eco, package: pkg, versions, transitive, dependency, channels },
+    validateRange,
+  );
 }

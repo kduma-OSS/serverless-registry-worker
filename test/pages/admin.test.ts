@@ -39,9 +39,16 @@ const npmSdk: PackageView = {
       version: "2.0.0",
       published: "2026-10-28T10:12:00Z",
       yanked: false,
+      channel: "stable",
       files: [{ name: "sdk-2.0.0.tgz", size: 2048, sha256: "a".repeat(64), role: "archive" }],
     },
-    { version: "1.0.0", published: "2026-01-01T00:00:00Z", yanked: true, files: [] },
+    {
+      version: "1.0.0",
+      published: "2026-01-01T00:00:00Z",
+      yanked: true,
+      channel: "stable",
+      files: [],
+    },
   ],
 };
 

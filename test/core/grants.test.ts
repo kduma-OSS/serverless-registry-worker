@@ -367,3 +367,57 @@ describe("dependency grants", () => {
     expect(isDependencyOnly([dep, old], "npm", "@a/b", ["1.0.0", "2.0.0"], real)).toBe(false);
   });
 });
+
+describe("channels", () => {
+  const ok: ValidateRange = () => true;
+  const sat: Satisfies = () => true;
+
+  it("read an absent list as stable only", () => {
+    const grants: Grant[] = [{ eco: "npm", package: "x", versions: "*" }];
+    expect(isAllowed(grants, "npm", "x", "1.0.0", sat, "stable")).toBe(true);
+    expect(isAllowed(grants, "npm", "x", "2.0.0-beta.1", sat, "beta")).toBe(false);
+    // Without a channel (publish, yank and delete grants) channels are not considered.
+    expect(isAllowed(grants, "npm", "x", "2.0.0-beta.1", sat)).toBe(true);
+  });
+
+  it("open the listed channels, and every channel with `*`", () => {
+    const beta: Grant[] = [
+      { eco: "npm", package: "x", versions: "*", channels: ["stable", "beta"] },
+    ];
+    expect(isAllowed(beta, "npm", "x", "2.0.0-beta.1", sat, "beta")).toBe(true);
+    expect(isAllowed(beta, "npm", "x", "2.0.0-rc.1", sat, "rc")).toBe(false);
+    const any: Grant[] = [{ eco: "npm", package: "x", versions: "*", channels: ["*"] }];
+    expect(isAllowed(any, "npm", "x", "2.0.0-rc.1", sat, "rc")).toBe(true);
+  });
+
+  it("validate the list and store it only when given", () => {
+    expect(validateGrant({ eco: "npm", package: "x" }, ok)).not.toHaveProperty("channels");
+    expect(
+      validateGrant({ eco: "npm", package: "x", channels: ["beta", "beta", "*"] }, ok).channels,
+    ).toEqual(["beta", "*"]);
+    for (const bad of [[], "beta", ["Beta"], [1], ["a b"]]) {
+      expect(() => validateGrant({ eco: "npm", package: "x", channels: bad }, ok)).toThrow(
+        ValidationError,
+      );
+    }
+  });
+
+  it("read the channels= suffix of the shorthand, last", () => {
+    expect(parseGrantShorthand("npm:@a/b:^1:false:channels=stable,beta", ok)).toEqual({
+      eco: "npm",
+      package: "@a/b",
+      versions: "^1",
+      transitive: false,
+      channels: ["stable", "beta"],
+    });
+    expect(parseGrantShorthand("npm:@a/b:channels=*", ok)).toMatchObject({
+      versions: "*",
+      channels: ["*"],
+    });
+    expect(parseGrantShorthand("npm:@a/b:*:true:dependency:channels=rc", ok)).toMatchObject({
+      dependency: true,
+      channels: ["rc"],
+    });
+    expect(() => parseGrantShorthand("npm:@a/b:*:channels=", ok)).toThrow(ValidationError);
+  });
+});

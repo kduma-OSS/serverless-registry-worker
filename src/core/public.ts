@@ -18,6 +18,7 @@ import {
   type VersionRef,
 } from "./closure";
 import { ValidationError } from "./errors";
+import { channelFromVersion } from "./channels";
 import { foldCase, isAllowed, validateGrant, type Grant } from "./grants";
 import { IsolateCache } from "./isolatecache";
 
@@ -469,7 +470,11 @@ export function parseRepositoryBody(
  * public grants cannot be read.
  */
 export async function markPublic<
-  T extends { eco: Eco; name: string; versions: readonly { version: string }[] },
+  T extends {
+    eco: Eco;
+    name: string;
+    versions: readonly { version: string; channel?: string }[];
+  },
 >(
   env: PublicEnv,
   packages: readonly T[],
@@ -492,7 +497,16 @@ export async function markPublic<
     const { satisfies } = ADAPTERS[p.eco];
     const publicIn = registries
       .filter((r) =>
-        p.versions.some((v) => isAllowed(r.grants, p.eco, p.name, v.version, satisfies)),
+        p.versions.some((v) =>
+          isAllowed(
+            r.grants,
+            p.eco,
+            p.name,
+            v.version,
+            satisfies,
+            v.channel ?? channelFromVersion(v.version),
+          ),
+        ),
       )
       .map((r) => r.label);
     return publicIn.length === 0 ? p : { ...p, public: true, publicIn };
@@ -521,7 +535,7 @@ function ecosystemDependencies(
   const eco = adapter.eco;
   const own = grants.filter((g) => g.eco === eco);
   const covered = (name: string, version: string) =>
-    isAllowed(own, eco, name, version, adapter.satisfies);
+    isAllowed(own, eco, name, version, adapter.satisfies, graph.channelOf(name, version));
   const sources: VersionRef[] = Object.keys(graph.graph).flatMap((name) =>
     graph
       .versions(name)

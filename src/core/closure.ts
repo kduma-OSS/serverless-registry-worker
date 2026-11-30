@@ -12,6 +12,15 @@ import type { Adapter, Dependency, Eco } from "../adapters/types";
 import type { Env } from "../env";
 import { hasRole, type Identity } from "./auth";
 import {
+  channelIn,
+  constraintList,
+  readChannelOverrides,
+  readDepsGraph,
+  type ChannelOverrides,
+  type DepsGraph,
+} from "./storage";
+import {
+  allowsChannel,
   foldCase,
   isAllowed,
   isPackageAllowed,
@@ -19,7 +28,6 @@ import {
   matchesPackage,
   type Grant,
 } from "./grants";
-import { constraintList, readDepsGraph, type DepsGraph } from "./storage";
 
 export type ClosureEnv = Pick<Env, "R2_BUCKET">;
 
@@ -77,13 +85,24 @@ export class DependencyGraph {
   constructor(
     readonly adapter: Adapter,
     readonly graph: DepsGraph,
+    /** Channel overrides (`_meta/channels/<eco>.json`); a version without one is derived. */
+    readonly channels: ChannelOverrides = {},
   ) {
     this.byFolded = new Map(Object.keys(graph).map((name) => [foldCase(adapter.eco, name), name]));
   }
 
   /** Reads `_meta/deps/<eco>.json` and returns the graph of one ecosystem. */
   static async load(env: ClosureEnv, adapter: Adapter): Promise<DependencyGraph> {
-    return new DependencyGraph(adapter, await readDepsGraph(env, adapter.eco));
+    const [graph, channels] = await Promise.all([
+      readDepsGraph(env, adapter.eco),
+      readChannelOverrides(env, adapter.eco),
+    ]);
+    return new DependencyGraph(adapter, graph, channels);
+  }
+
+  /** The release channel of a stored version (`name` as keyed in the graph). */
+  channelOf(name: string, version: string): string {
+    return channelIn(this.channels, name, version);
   }
 
   /** The registry's name of a dependency, or `null` when the package is not in the registry. */
@@ -128,11 +147,13 @@ function versionKey(v: VersionRef): string {
  * registry admits the versions that satisfy its constraint (an unparsable constraint admits
  * none), and the admitted versions are followed in turn. Yanked versions take part like any
  * other; each version is visited once, so cycles end. The sources themselves are only part of
- * the result when a dependency leads back to them.
+ * the result when a dependency leads back to them. `admit` narrows the versions a constraint
+ * may admit (the caller's channels); a version it refuses is neither reported nor followed.
  */
 export function walkDependencies(
   graph: DependencyGraph,
   sources: readonly VersionRef[],
+  admit: (name: string, version: string) => boolean = () => true,
 ): Map<string, Reached> {
   const { adapter } = graph;
   const reached = new Map<string, Reached>();
@@ -149,7 +170,7 @@ export function walkDependencies(
       }
       if (!entry.constraints.includes(dep.constraint)) entry.constraints.push(dep.constraint);
       for (const version of graph.versions(target)) {
-        if (!adapter.satisfies(version, dep.constraint)) continue;
+        if (!adapter.satisfies(version, dep.constraint) || !admit(target, version)) continue;
         entry.versions.add(version);
         const candidate = { name: target, version };
         const key = versionKey(candidate);
@@ -177,7 +198,16 @@ export function transitiveSources(
   if (!grants.some((g) => matchesPackage(g.package, name, eco))) return [];
   return graph
     .versions(name)
-    .filter((version) => isAllowed(grants, eco, name, version, graph.adapter.satisfies))
+    .filter((version) =>
+      isAllowed(
+        grants,
+        eco,
+        name,
+        version,
+        graph.adapter.satisfies,
+        graph.channelOf(name, version),
+      ),
+    )
     .map((version) => ({ name, version }));
 }
 
@@ -186,8 +216,12 @@ export function closureOf(graph: DependencyGraph, identity: AccessIdentity): Clo
   const sources = Object.keys(graph.graph).flatMap((name) =>
     transitiveSources(graph, identity, name),
   );
+  // Dependencies open in the channels any of the transitive grants opens.
+  const grants = transitiveGrants(identity, graph.adapter.eco);
+  const admit = (name: string, version: string) =>
+    grants.some((g) => allowsChannel(g, graph.channelOf(name, version)));
   const closure: Closure = new Map();
-  for (const [name, entry] of walkDependencies(graph, sources)) {
+  for (const [name, entry] of walkDependencies(graph, sources, admit)) {
     if (entry.versions.size > 0) closure.set(name, entry.versions);
   }
   return closure;
@@ -272,11 +306,21 @@ export async function accessFor(
   options: ClosureOptions = {},
 ): Promise<Access> {
   if (hasRole(identity, "admin")) return { allows: () => true, listable: () => true };
-  const closure = await computeClosure(env, identity, eco, adapter, options);
+  const [closure, overrides] = await Promise.all([
+    computeClosure(env, identity, eco, adapter, options),
+    readChannelOverrides(env, eco),
+  ]);
   const grants = identity.grants.read;
   return {
     allows: (name, version) =>
-      isAllowed(grants, eco, name, version, adapter.satisfies) ||
+      isAllowed(
+        grants,
+        eco,
+        name,
+        version,
+        adapter.satisfies,
+        channelIn(overrides, name, version),
+      ) ||
       (closure.get(name)?.has(version) ?? false),
     listable: (name) => isPackageAllowed(grants, eco, name) || closure.has(name),
   };
@@ -296,7 +340,8 @@ export async function allowsVersion(
   options: ClosureOptions = {},
 ): Promise<boolean> {
   if (hasRole(identity, "admin")) return true;
-  if (isAllowed(identity.grants.read, eco, name, version, adapter.satisfies)) return true;
+  const channel = channelIn(await readChannelOverrides(env, eco), name, version);
+  if (isAllowed(identity.grants.read, eco, name, version, adapter.satisfies, channel)) return true;
   const closure = await computeClosure(env, identity, eco, adapter, options);
   return closure.get(name)?.has(version) ?? false;
 }

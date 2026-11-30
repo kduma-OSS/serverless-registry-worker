@@ -19,6 +19,7 @@ import { isEco } from "../adapters/types";
 import type { Env } from "../env";
 import { requireRole, type Identity } from "./auth";
 import { appendWindowHours, maxUploadBytes, presignConfig } from "./config";
+import { channelFromVersion, channelOf, isValidChannel } from "./channels";
 import { ValidationError } from "./errors";
 import { foldCase, isAllowed } from "./grants";
 import { presignPut, sha256HexToBase64 } from "./presign";
@@ -36,6 +37,7 @@ import {
   readManifest,
   readStagingMeta,
   readStagingResult,
+  setVersionChannel,
   setVersionDeps,
   stagingKey,
   updateJson,
@@ -170,7 +172,7 @@ export function validateFiles(value: unknown, maxBytes: number, eco?: Eco): Mani
 
 /** Validates the kernel-level fields of an `init` body (docs/api.md 6.4). */
 export function parseInitBody(body: Record<string, unknown>, maxBytes: number): PublishInit {
-  const { eco, name, version, files, manifest, tag, append } = body;
+  const { eco, name, version, files, manifest, tag, channel, append } = body;
   if (!isEco(eco)) invalid("`eco` must name a supported ecosystem.");
   if (typeof name !== "string" || name === "") invalid("`name` must be a non-empty string.");
   if (typeof version !== "string" || version === "") {
@@ -180,6 +182,11 @@ export function parseInitBody(body: Record<string, unknown>, maxBytes: number): 
   const checkedFiles = validateFiles(files, maxBytes, eco);
   if (!isRecord(manifest)) invalid("`manifest` must be an object.");
   if (tag !== undefined && typeof tag !== "string") invalid("`tag` must be a string.");
+  if (channel !== undefined && !isValidChannel(channel)) {
+    invalid(
+      "`channel` must be a lower-case slug of up to 32 characters (a-z, 0-9, `.`, `_`, `-`).",
+    );
+  }
   if (append !== undefined && typeof append !== "boolean") invalid("`append` must be a boolean.");
   return {
     eco,
@@ -188,6 +195,7 @@ export function parseInitBody(body: Record<string, unknown>, maxBytes: number): 
     files: checkedFiles,
     manifest,
     ...(tag === undefined ? {} : { tag }),
+    ...(channel === undefined ? {} : { channel }),
     ...(append === true ? { append: true } : {}),
   };
 }
@@ -204,7 +212,8 @@ function parseWithAdapter(adapter: Adapter, input: PublishInit): Manifest {
     invalid(`Files cannot be appended to ${adapter.eco} versions.`);
   }
   if (!adapter.validateVersion(input.version)) invalid(`Invalid ${adapter.eco} version.`);
-  return adapter.parseManifest(input);
+  const manifest = adapter.parseManifest(input);
+  return { ...manifest, channel: input.channel ?? channelFromVersion(manifest.version) };
 }
 
 function requireGrant(identity: Identity, adapter: Adapter, m: Manifest): void {
@@ -319,6 +328,7 @@ export async function init(
     files: parsed.files,
     manifest: input.manifest,
     ...(input.tag === undefined ? {} : { tag: input.tag }),
+    ...(input.channel === undefined ? {} : { channel: input.channel }),
     ...(input.append ? { append: true } : {}),
     ...(adapter.digests !== undefined && adapter.digests.length > 0
       ? { digests: [...adapter.digests] }
@@ -465,6 +475,7 @@ export async function commit(
     files: meta.files,
     manifest: meta.manifest,
     ...(meta.tag === undefined ? {} : { tag: meta.tag }),
+    ...(meta.channel === undefined ? {} : { channel: meta.channel }),
     ...(meta.append ? { append: true } : {}),
   });
   requireGrant(identity, adapter, parsed);
@@ -533,6 +544,7 @@ export async function commit(
     manifest.version,
     adapter.dependencies(manifest),
   );
+  await setVersionChannel(env, manifest.eco, manifest.name, manifest.version, channelOf(manifest));
 
   const response: CommitResponse = {
     eco: manifest.eco,

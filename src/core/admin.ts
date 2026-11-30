@@ -4,6 +4,7 @@
  * check that the identity is an `admin`; these functions only validate input and act.
  */
 
+import { channelOf } from "./channels";
 import { getAdapter, validateRange } from "../adapters/index";
 import type { Adapter, Eco, Manifest, ManifestFile } from "../adapters/types";
 import type { Env } from "../env";
@@ -55,7 +56,9 @@ import {
   readManifest,
   readPackagesMeta,
   removePackageFromMeta,
+  removeVersionChannel,
   removeVersionDeps,
+  replacePackageChannels,
   replacePackageDeps,
   setVersionDeps,
   updateJson,
@@ -74,12 +77,20 @@ export interface PackageVersion {
   version: string;
   published: string;
   yanked: boolean;
+  /** Release channel (docs/api.md 5.1). */
+  channel: string;
   files: ManifestFile[];
 }
 
 /** The API view of a version manifest. */
 export function toPackageVersion(m: Manifest): PackageVersion {
-  return { version: m.version, published: m.published, yanked: m.yanked, files: m.files };
+  return {
+    version: m.version,
+    published: m.published,
+    yanked: m.yanked,
+    channel: channelOf(m),
+    files: m.files,
+  };
 }
 
 function notFound(message = "Not found."): ValidationError {
@@ -189,6 +200,7 @@ export async function deleteVersion(
     );
   }
   await removeVersionDeps(env, adapter.eco, name, version);
+  await removeVersionChannel(env, adapter.eco, name, version);
   await refreshMeta(env, adapter, name, manifests, now);
   return { eco: adapter.eco, name, version, deleted: true };
 }
@@ -214,6 +226,7 @@ export async function deletePackage(
   }
   await removePackageFromMeta(env, adapter.eco, name);
   await replacePackageDeps(env, adapter.eco, name, new Map());
+  await replacePackageChannels(env, adapter.eco, name, []);
   return {
     eco: adapter.eco,
     name,
@@ -242,6 +255,7 @@ export async function reindex(
     name,
     new Map(manifests.map((m) => [m.version, adapter.dependencies(m)])),
   );
+  await replacePackageChannels(env, adapter.eco, name, manifests);
   await refreshMeta(env, adapter, name, manifests, now);
   return { eco: adapter.eco, name, manifests: manifests.length };
 }

@@ -15,6 +15,7 @@ import type {
 } from "../adapters/types";
 import { DIGEST_ALGORITHMS, ECOS, isEco, isManifestFile } from "../adapters/types";
 import type { Env } from "../env";
+import { channelFromVersion, channelOf, isValidChannel } from "./channels";
 import { ValidationError } from "./errors";
 import { compareVersions, parseVersion } from "./semver";
 
@@ -208,6 +209,7 @@ export function isManifest(value: unknown): value is Manifest {
     typeof value.published === "string" &&
     typeof value.publishedBy === "string" &&
     typeof value.yanked === "boolean" &&
+    (value.channel === undefined || isValidChannel(value.channel)) &&
     isRecord(value.native)
   );
 }
@@ -882,6 +884,108 @@ export async function rebuildDepsGraph(
 }
 
 // ---------------------------------------------------------------------------------------------
+// _meta/channels/<eco>.json
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * `_meta/channels/<eco>.json`: `{ "<package>": { "<version>": "<channel>" } }` for the versions
+ * whose channel differs from the one {@link channelFromVersion} derives, so a registry that
+ * never sets a channel stores nothing and every version published before channels keeps its
+ * derived one. Derived data like the dependency graph: the manifests are the source.
+ */
+export type ChannelOverrides = Record<string, Record<string, string>>;
+
+/** Key of the channel overrides of one ecosystem. */
+export function channelsKey(eco: Eco): string {
+  return `_meta/channels/${eco}.json`;
+}
+
+function normaliseChannelOverrides(value: unknown): ChannelOverrides {
+  const overrides: ChannelOverrides = {};
+  if (!isRecord(value)) return overrides;
+  for (const [name, versions] of Object.entries(value)) {
+    if (!isRecord(versions)) continue;
+    const kept = Object.entries(versions).filter((e): e is [string, string] =>
+      isValidChannel(e[1]),
+    );
+    if (kept.length > 0) overrides[name] = sortedRecord(Object.fromEntries(kept));
+  }
+  return sortedRecord(overrides);
+}
+
+/** Reads the channel overrides of an ecosystem; empty when the file is missing. */
+export async function readChannelOverrides(env: StorageEnv, eco: Eco): Promise<ChannelOverrides> {
+  return normaliseChannelOverrides(await readJson(env, channelsKey(eco)));
+}
+
+function updateChannelOverrides(
+  env: StorageEnv,
+  eco: Eco,
+  change: (overrides: ChannelOverrides) => ChannelOverrides,
+): Promise<ChannelOverrides> {
+  return updateJson<ChannelOverrides>(env, channelsKey(eco), (current) =>
+    normaliseChannelOverrides(change(normaliseChannelOverrides(current))),
+  );
+}
+
+/** The channel of one version: its override, else the one derived from the version. */
+export function channelIn(overrides: ChannelOverrides, name: string, version: string): string {
+  return overrides[name]?.[version] ?? channelFromVersion(version);
+}
+
+/** Records the channel of one version (`commit`); the derived channel is stored as no entry. */
+export function setVersionChannel(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+  version: string,
+  channel: string,
+): Promise<ChannelOverrides> {
+  return updateChannelOverrides(env, eco, (overrides) => {
+    const rest = without(overrides[name] ?? {}, version);
+    const versions =
+      channel === channelFromVersion(version) ? rest : { ...rest, [version]: channel };
+    return Object.keys(versions).length > 0
+      ? { ...overrides, [name]: versions }
+      : without(overrides, name);
+  });
+}
+
+/** Removes the override of one version (a version delete). */
+export function removeVersionChannel(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+  version: string,
+): Promise<ChannelOverrides> {
+  return updateChannelOverrides(env, eco, (overrides) => {
+    const versions = without(overrides[name] ?? {}, version);
+    return Object.keys(versions).length > 0
+      ? { ...overrides, [name]: versions }
+      : without(overrides, name);
+  });
+}
+
+/** Replaces the overrides of one package from its manifests (`reindex`, package delete). */
+export function replacePackageChannels(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+  manifests: readonly Manifest[],
+): Promise<ChannelOverrides> {
+  return updateChannelOverrides(env, eco, (overrides) => {
+    const versions = Object.fromEntries(
+      manifests
+        .filter((m) => channelOf(m) !== channelFromVersion(m.version))
+        .map((m) => [m.version, channelOf(m)]),
+    );
+    return Object.keys(versions).length > 0
+      ? { ...overrides, [name]: versions }
+      : without(overrides, name);
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
 // Staging
 // ---------------------------------------------------------------------------------------------
 
@@ -894,6 +998,8 @@ export interface StagingMeta {
   /** Ecosystem-native metadata as sent to `init`. */
   manifest: Record<string, unknown>;
   tag?: string;
+  /** Release channel as sent to `init`. */
+  channel?: string;
   /** Files are added to an existing version. */
   append?: boolean;
   /** Extra digests the adapter declared at `init`, computed at `commit` (docs/api.md 6.5). */

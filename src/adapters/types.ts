@@ -89,6 +89,12 @@ export interface Manifest {
   /** `[<source>.]<project>` of the credential that published the version. */
   publishedBy: string;
   yanked: boolean;
+  /**
+   * Release channel (docs/api.md 5.1): set at `init`, otherwise derived from the version's
+   * prerelease part (`stable` when it has none). Absent in manifests stored before channels;
+   * read those with `channelOf`.
+   */
+  channel?: string;
   /** Whatever the adapter needs to reproduce the version's entry in the index. */
   native: Record<string, unknown>;
   /**
@@ -118,6 +124,8 @@ export interface PublishInit {
   manifest: Record<string, unknown>;
   /** npm only: dist-tag to point at this version. */
   tag?: string;
+  /** Release channel slug; default derived from the version (see `channelFromVersion`). */
+  channel?: string;
   /** Add files to an existing version instead of publishing a new one (adapters with
    * `supportsAppend` only). */
   append?: boolean;

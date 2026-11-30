@@ -20,6 +20,7 @@ const view = (eco: PackageView["eco"], name: string, versions: [string, boolean]
   versions: versions.map(([version, yanked]) => ({
     version,
     published: "2026-10-01T00:00:00Z",
+    channel: "stable",
     yanked,
     files: [],
   })),
@@ -29,8 +30,20 @@ const sdk: PackageView = {
   eco: "composer",
   name: "acme/sdk",
   versions: [
-    { version: "1.2.0", published: "2026-10-28T10:12:00Z", yanked: false, files: [] },
-    { version: "1.1.0", published: "2026-09-01T08:00:00Z", yanked: true, files: [] },
+    {
+      version: "1.2.0",
+      published: "2026-10-28T10:12:00Z",
+      yanked: false,
+      channel: "stable",
+      files: [],
+    },
+    {
+      version: "1.1.0",
+      published: "2026-09-01T08:00:00Z",
+      yanked: true,
+      channel: "stable",
+      files: [],
+    },
   ],
   dependencies: [{ name: "acme/http", constraints: ["^1.1"], versions: ["1.4.0", "1.1.0"] }],
 };

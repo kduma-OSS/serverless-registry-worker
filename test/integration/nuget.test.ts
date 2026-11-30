@@ -101,13 +101,13 @@ async function flat(id: string, token = reader): Promise<string[] | number> {
 beforeAll(async () => {
   admin = await credential("nuget-admin", "admin");
   ci = await credential("nuget-ci", "publish", [
-    { eco: "nuget", package: "acme.*", versions: "*" },
+    { eco: "nuget", package: "acme.*", versions: "*", channels: ["*"] },
   ]);
   reader = await credential("nuget-app", "read", [
-    { eco: "nuget", package: "Acme.Sdk", versions: "[1.0,2.0)" },
+    { eco: "nuget", package: "Acme.Sdk", versions: "[1.0,2.0)", channels: ["*"] },
   ]);
   searcher = await credential("nuget-search", "read", [
-    { eco: "nuget", package: "ACME.*", versions: "*", transitive: false },
+    { eco: "nuget", package: "ACME.*", versions: "*", channels: ["*"], transitive: false },
   ]);
   const versions: [string, string, Groups][] = [
     ["Acme.Sdk", "1.0.0", SDK_GROUPS],
