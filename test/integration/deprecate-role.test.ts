@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createCredential } from "../../src/core/admin";
 import type { Grant } from "../../src/core/grants";
 import { ORIGIN, call, credential, publishComposer, type ErrorBody } from "./helpers";
+import { callWithPublicUrl, githubJwt, installGithubKey } from "./oidc";
 
 // The `deprecate` role (docs/api.md 2.4, 6.8a): a credential may deprecate what its grants of
 // that role cover, without being an admin. The tests of this file run in order.
@@ -191,6 +192,38 @@ describe("browser login with the deprecate role", () => {
   });
 });
 
+describe("the _ login with a deprecate gh secret", () => {
+  it("deprecates within the grants from a GitHub Actions job", async () => {
+    await installGithubKey();
+    const res = await call("POST", "/api/v1/credentials", {
+      token: admin,
+      body: {
+        project: "gh-deprecator",
+        roles: ["deprecate"],
+        deprecate_grants: [{ eco: "composer", package: "acme/one", versions: "*" }],
+        secret: { type: "gh", repository: "acme/ghdep" },
+      },
+    });
+    expect(res.status).toBe(201);
+    const jwt = await githubJwt("acme/ghdep");
+    const callGh = (method: string, path: string) =>
+      callWithPublicUrl(
+        new Request(`${ORIGIN}${path}`, {
+          method,
+          headers: { authorization: `Bearer _:gh.${jwt}`, "content-type": "application/json" },
+          body: method === "GET" ? undefined : JSON.stringify({ message: "From CI" }),
+        }),
+      );
+    expect((await callGh("POST", deprecateUrl("acme/one", "1.1.0"))).status).toBe(200);
+    expect((await callGh("DELETE", deprecateUrl("acme/one", "1.1.0"))).status).toBe(200);
+    expect((await callGh("POST", deprecateUrl("other/lib", "1.0.0"))).status).toBe(403);
+    // Nothing of this repository holds `yank`, so the `_` login resolves to no credential.
+    expect((await callGh("POST", "/api/v1/packages/composer/acme%2Fone/1.1.0/yank")).status).toBe(
+      401,
+    );
+  });
+});
+
 describe("the panel for a deprecate account", () => {
   it("offers Deprecate on the covered versions and no yank or delete", async () => {
     await createCredential(
@@ -223,6 +256,7 @@ describe("the panel for a deprecate account", () => {
     );
     expect(res.status).toBe(200);
     const html = await res.text();
+    // The browser-login test above left 1.0.0 deprecated; 1.1.0 is not.
     expect(html).toContain("Remove the deprecation of acme/one 1.0.0");
     expect(html).toContain("Deprecate acme/one 1.1.0");
     expect(html).not.toContain("Yank acme/one");

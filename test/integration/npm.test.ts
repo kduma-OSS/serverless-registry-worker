@@ -277,12 +277,17 @@ describe("npm dist-tags", () => {
     expect((await call("POST", url, { token: ci, body: { message: "x" } })).status).toBe(403);
     expect((await call("POST", url, { token: admin, body: {} })).status).toBe(400);
     expect((await call("POST", url, { token: admin, body: { message: "  " } })).status).toBe(400);
+    expect((await call("POST", url, { token: admin, body: { message: 7 } })).status).toBe(400);
+    const tooLong = await call("POST", url, { token: admin, body: { message: "x".repeat(1001) } });
+    expect(tooLong.status).toBe(400);
+    const longest = await call("POST", url, { token: admin, body: { message: "x".repeat(1000) } });
+    expect(longest.status).toBe(200);
     const set = await call("POST", url, { token: admin, body: { message: "Use 1.1.0" } });
     expect(set.status).toBe(200);
     expect(await set.json()).toMatchObject({
       version: "1.0.0",
       yanked: false,
-      deprecated: { message: "Use 1.1.0", by: expect.any(String), at: expect.any(String) },
+      deprecated: { message: "Use 1.1.0", at: expect.any(String) },
     });
     let body = await packument("@acme/dep", admin);
     expect(body.versions["1.0.0"]?.deprecated).toBe("Use 1.1.0");

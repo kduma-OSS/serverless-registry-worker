@@ -68,7 +68,7 @@ const ROLE_TOGGLES: readonly Toggle[] = [
   {
     value: "admin",
     label: "admin",
-    hint: "Manages packages and credentials in this panel and through the API; sees every package and may yank and delete anything. It has no grants of its own.",
+    hint: "Manages packages and credentials in this panel and through the API; sees every package and may yank, delete and deprecate anything. It has no grants of its own.",
   },
 ];
 
@@ -543,9 +543,9 @@ ${FORM_ERROR}
 </form>`,
   );
   const note = isAdminOnly(credential)
-    ? markup`<div class="box"><p class="hint">This credential only administers: it sees and manages everything and has no grants. Give it the read, publish, yank or delete role below to let a secret use grants.</p></div>`
+    ? markup`<div class="box"><p class="hint">This credential only administers: it sees and manages everything and has no grants. Give it the read, publish, yank, delete or deprecate role below to let a secret use grants.</p></div>`
     : credential.roles.includes("admin")
-      ? markup`<p class="hint">A secret with the admin role sees every package whatever the grants below say; the grants apply to its read, publish, yank and delete secrets.</p>`
+      ? markup`<p class="hint">A secret with the admin role sees every package whatever the grants below say; the grants apply to its read, publish, yank, delete and deprecate secrets.</p>`
       : "";
   return markup`<section class="section" aria-labelledby="grants">
 <h2 id="grants">Grants</h2>

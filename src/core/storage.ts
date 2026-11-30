@@ -214,12 +214,7 @@ export function isManifest(value: unknown): value is Manifest {
 }
 
 function isDeprecation(value: unknown): boolean {
-  return (
-    isRecord(value) &&
-    typeof value.message === "string" &&
-    typeof value.at === "string" &&
-    typeof value.by === "string"
-  );
+  return isRecord(value) && typeof value.message === "string" && typeof value.at === "string";
 }
 
 /** Reads a version manifest; `null` when missing or not a manifest. */

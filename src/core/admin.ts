@@ -188,7 +188,6 @@ export async function deprecate(
   rawName: string,
   rawVersion: string,
   message: string | null,
-  by: string,
   now: Date,
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
@@ -206,7 +205,7 @@ export async function deprecate(
       if (current === null) throw notFound("Version not found.");
       const { deprecated: _previous, ...rest } = current;
       if (text === null) return _previous === undefined ? current : rest;
-      const deprecated: Deprecation = { message: text, at: rfc3339(now), by };
+      const deprecated: Deprecation = { message: text, at: rfc3339(now) };
       return { ...rest, deprecated };
     },
     { isValid: isManifest },

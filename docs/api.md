@@ -288,13 +288,14 @@ With the reserved login, `_:gh.<jwt>`, the Worker resolves the project from the 
 4. Keep only the credentials that hold the role the request needs, through a matching entry
    whose `scope` includes it: `publish` for `/api/v1/publish/*`, `admin` for the routes that
    need the `admin` role alone (reindex of packages, credentials and their secrets, the GitHub
-   repository lookup and bucket accept), `admin` or `yank` for a yank and `admin` or `delete`
-   for a delete (the credential's `yank` / `delete` grants are then checked as for a key),
+   repository lookup and bucket accept), `admin` or `yank` for a yank, `admin` or `delete`
+   for a delete and `admin` or `deprecate` for a deprecation (the credential's `yank` / `delete` /
+   `deprecate` grants are then checked as for a key),
    `read` for every other
    authenticated route (including `whoami`, the package listing, the generic and NuGet feeds
-   and a panel login). So `sreg yank --oidc` and `sreg delete --oidc` need no `--project`
-   when exactly one credential with the `admin` (or `yank` / `delete`) role has a matching `gh`
-   entry; `<project>:gh.<jwt>` works for an `admin`-, `yank`- or `delete`-scoped `gh` entry on
+   and a panel login). So `sreg yank --oidc`, `sreg deprecate --oidc` and `sreg delete --oidc` need no `--project`
+   when exactly one credential with the `admin` (or `yank` / `delete` / `deprecate`) role has a matching `gh`
+   entry; `<project>:gh.<jwt>` works for an `admin`-, `yank`-, `delete`- or `deprecate`-scoped `gh` entry on
    the same routes.
 5. Exactly one left → that is the identity. None → `401 unauthorized`. More than one →
    `401 unauthorized` with the message
@@ -318,20 +319,20 @@ token** (`type` `st`, 2.1) for the credential the entry belongs to. The token ca
 role and the grants of that role: a pull login issues a `read` token and a publish login a
 `publish` token, and the credential must hold that role with the `login`'s `scope` including it
 (a credential with both roles can issue both kinds; a `login` scoped to `read` only issues pull
-tokens). A yank or delete login issues a token limited to the operations it names: an `admin`
+tokens). A yank, delete or deprecate login issues a token limited to the operations it names: an `admin`
 token (a credential with the `admin` role and a `login` whose scope includes `admin`) or, for
-a credential without `admin`, a `yank` / `delete` token (the credential holds that role, the
+a credential without `admin`, a `yank` / `delete` / `deprecate` token (the credential holds that role, the
 `login`'s scope includes it, and its grants of that role cover **every** operation, 5.1). A
-`login` whose scope has no `read` or `publish` (an `admin`, `yank` or `delete` login) approves
-yank and delete logins; it never issues a pull, a publish or a general administration token
-(the approval page of those does not accept it). A `yank` or `delete` only `login` signs in
+`login` whose scope has no `read` or `publish` (an `admin`, `yank`, `delete` or `deprecate` login) approves
+yank, delete and deprecate logins; it never issues a pull, a publish or a general administration token
+(the approval page of those does not accept it). A `yank`, `delete` or `deprecate` only `login` signs in
 to the panel (2.4).
 
 The flow (the CLI does it for `sreg login`, `sreg auth <ecosystem> --login`, `sreg generic get
---login`, `sreg <ecosystem> publish --login`, `sreg yank --login` and `sreg delete --login`):
+--login`, `sreg <ecosystem> publish --login`, `sreg yank --login`, `sreg deprecate --login` and `sreg delete --login`):
 
 1. The client calls `POST /api/v1/auth/sessions` (6.20) with what it needs: a pull, a
-   publish of named package versions, or a yank or delete of named versions or packages. It receives a signed session id, the page to open and a
+   publish of named package versions, or a yank, deprecate or delete of named versions or packages. It receives a signed session id, the page to open and a
    poll token. **Nothing is stored**, so anonymous callers cannot use up KV writes.
 2. The person opens `<PUBLIC_URL>/authorize/<session>`. The page shows the request. Without a
    login session the person signs in in up to two steps. **Step 1** is the project name and the
@@ -353,28 +354,29 @@ exp }`, valid 5 minutes, `HttpOnly; Secure; SameSite=Lax`, limited to the path o
    allowed and offers no approval. The same checks run again on the approval request. When
    the entry has a one-time code, a publish also needs one verified within the last 15
    minutes in this browser session; if not, the page asks for a new one first. A **pull** has
-   a checkbox "extended validity". A **yank** or **delete** is shown with every package
+   a checkbox "extended validity". A **yank**, **deprecate** or **delete** is shown with every package
    version (a delete may be a whole package, shown as such, with a warning that deleting
    cannot be undone) and is approved only when the credential has the `admin` role (within the
-   login's scope), or the `yank` (for a yank) / `delete` (for a delete) role and grants of that
+   login's scope), or the `yank` (for a yank) / `deprecate` (for a deprecation) / `delete` (for a delete) role and grants of that
    role that cover **each** version (a whole package needs a grant with `versions: *`);
    otherwise the page offers no approval. The same checks run again on the approval request.
    It needs the same fresh one-time code as a publish. The sign-in on this page accepts a login
-   with only `admin`, `yank` or `delete` for a yank or delete, and not for a pull or a publish.
+   with only `admin`, `yank`, `delete` or `deprecate` for a yank, deprecate or delete, and not for a pull or a publish.
 4. On approval the Worker issues the token and stores it at `login-session:<nonce>` for the
    rest of the session's life (at most 10 minutes). The client polls `POST
 /api/v1/auth/sessions/poll` (6.21) until it receives the token, which is then deleted.
 
 A pull token lasts 1 hour, or `LOGIN_TOKEN_EXTENDED_TTL_HOURS` (default 24) when extended
-validity was ticked; a publish token and an admin token (yank, delete) last 15 minutes. A publish token carries `scopes`, the
+validity was ticked; a publish token and an admin token (yank, delete, deprecate) last 15 minutes. A publish token carries `scopes`, the
 approved `{ eco, package, version }` list (at most `MAX_PUBLISH_SCOPES`, default 20): `publish/init` and `publish/commit`
 answer `403 forbidden` for anything else, and `whoami` (6.3) returns the scopes.
 
 An admin token carries `ops`, the approved operations, `{ "op": "yank" | "delete" | "deprecate", "eco",
 "package", "version"? }` (at most `MAX_PUBLISH_SCOPES`); `version` is absent for the deletion
-of a whole package. It carries the `admin` role (for a credential without it: the `yank` and/or
-`delete` role its operations need) and may call only:
+of a whole package. It carries the `admin` role (for a credential without it: the `yank`, `delete`
+and/or `deprecate` role its operations need) and may call only:
 `POST /api/v1/packages/<eco>/<name>/<version>/yank` for a version in a `yank` operation,
+`POST` and `DELETE /api/v1/packages/<eco>/<name>/<version>/deprecate` for a version in a `deprecate` operation,
 `DELETE /api/v1/packages/<eco>/<name>/<version>` for a version in a `delete` operation,
 `DELETE /api/v1/packages/<eco>/<name>` for a `delete` operation without `version`, and `GET
 /api/v1/whoami`. Names and versions are compared in their stored form (1.3). An operation
@@ -537,7 +539,7 @@ interface PackageVersion {
   version: string;
   published: string; // RFC 3339, the first publish of the version (appends do not change it)
   yanked: boolean;
-  deprecated?: { message: string; at: string; by: string }; // present while deprecated (6.8a)
+  deprecated?: { message: string; at: string }; // present while deprecated (6.8a)
   files: PackageFile[]; // in upload order; appended files come last
 }
 
@@ -550,7 +552,7 @@ interface Manifest {
   published: string; // RFC 3339
   publishedBy: string; // [<source>.]<project> of the credential that published it
   yanked: boolean;
-  deprecated?: { message: string; at: string; by: string }; // 6.8a; absent when not deprecated
+  deprecated?: { message: string; at: string }; // 6.8a; absent when not deprecated
   native: Record<string, unknown>; // the init `manifest` as normalised by the adapter (generic: `meta`)
 }
 
@@ -558,6 +560,7 @@ interface Package {
   eco: Eco;
   name: string; // decoded, e.g. "@acme/sdk"
   versions: PackageVersion[]; // sorted by version precedence, highest first
+  abandoned?: true; // composer: every non-yanked version is deprecated (6.8a)
   dependencies?: PackageDependency[]; // kind "read" only, see 6.6
 }
 
@@ -763,7 +766,7 @@ token may administer, otherwise `read` and its grants when it may read, otherwis
 `yank`, `delete` or `deprecate` (in that order) and its grants.
 
 A publish login token (2.6) adds `"scopes": [{ "eco", "package", "version" }]`, the only
-versions it may publish. A yank or delete login token adds `"ops": [{ "op", "eco", "package",
+versions it may publish. A yank, delete or deprecate login token adds `"ops": [{ "op", "eco", "package",
 "version"? }]`, the only operations it may perform; its `roles` are `["admin"]` (or the `yank` /
 `delete` roles of a credential without `admin`), `access` is `{}` and the legacy `kind` is
 `admin` with `grants` `[]`.
@@ -1177,9 +1180,9 @@ to `commit` can therefore simply retry it.
 
 ### 6.6 `GET /api/v1/packages`
 
-Role `read`, `yank`, `delete`, `deprecate` or `admin`. Lists packages with their versions. A `yank` or `delete`
+Role `read`, `yank`, `delete`, `deprecate` or `admin`. Lists packages with their versions. A `yank`, `delete` or `deprecate`
 credential sees the versions its own grants cover (never `dependencies`, and its `read` grants do
-not count); it needs this to find what to yank or delete. For `read`, the top-level entries
+not count); it needs this to find what to yank, delete or deprecate. For `read`, the top-level entries
 are the packages of the credential's explicit grants with the versions those grants cover;
 packages with no such version are omitted. Packages reachable only transitively (5.3) are not
 top-level entries: instead every `read` entry carries `dependencies`, the packages and
@@ -1314,18 +1317,20 @@ Errors: `404 not_found` (package or version).
 Role `deprecate` (within its `deprecate` grants, 5.1) or `admin`; a `deprecate` credential outside its
 grants gets `403 forbidden`. `POST` takes `{ "message": "<text>" }` (1 to 1000 characters after trimming)
 and marks the version as deprecated, or replaces the message of a deprecated one; the manifest
-gets `deprecated: { message, at, by }` (`by` is the project of the caller). `DELETE` takes no
+gets `deprecated: { message, at }`. `DELETE` takes no
 body and clears the deprecation; clearing a version that is not deprecated succeeds. A
 deprecation is independent of `yanked`: the version stays in the indexes, selectable and
 downloadable. Clients are warned where the ecosystem has a concept for it: npm gets the
 `deprecated` string on the version entry of the packument, NuGet a `deprecation` object
 (`reasons: ["Other"]`, `message`) on the registration's catalog entry, and the generic feed a
-`deprecated` object on the version. Cargo, Composer, Swift and Maven have no native concept and
-show nothing; the panel marks deprecated versions in every ecosystem.
+`deprecated` object on the version (`{ message, at }`, section 8.5). Cargo, Swift and Maven have no
+native concept and show nothing, and the panel marks deprecated versions in every ecosystem.
 
-A Composer package whose every non-yanked version is deprecated is `abandoned: true` in its `p2`
-metadata (the only deprecation Composer knows); there is no separate setting, and clearing the
-deprecation of any version removes it again.
+Composer has only a per-package `abandoned`: a package whose every non-yanked version is deprecated
+gets `abandoned: true` on each entry of its `p2` metadata, with no separate setting. A value the
+published `composer.json` sets itself (`true` or a replacement package) is kept, and the derived
+`true` is added only where there is none; clearing the deprecation of any version removes the
+derived flag again.
 
 Response `200`: the `PackageVersion` (with `deprecated` while set) plus `eco` and `name`.
 
@@ -1770,7 +1775,7 @@ one returned with the session (`401 unauthorized` otherwise). Responses:
   }
   ```
 
-  `kind` is `read` for a pull, `publish` for a publish and `admin` for a yank or delete.
+  `kind` is `read` for a pull, `publish` for a publish and `admin` for a yank, deprecate or delete.
   `token` includes `TOKEN_PREFIX` when it is set.
 
 - `403 forbidden`: the person refused. `404 not_found`: the session has expired.
@@ -2137,7 +2142,8 @@ qualifies.
 
 One version in the shape of 8.4; `?label=` filters its files. Errors: `404 not_found` when the
 version does not exist, is not covered by the grants, or is yanked and `?include=yanked` is
-not given.
+not given. A deprecated version (6.8a) carries `"deprecated": { "message", "at" }` in this shape,
+in the list of 8.4 and in the stored feed; it stays selectable and `latest` may point at it.
 
 ### 8.6 `GET /generic/<name>/<version>/<file>`
 

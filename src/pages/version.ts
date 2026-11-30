@@ -44,7 +44,7 @@ export interface VersionPageData {
   published: string;
   yanked: boolean;
   /** The deprecation warning, absent for a version that is not deprecated. */
-  deprecated?: { message: string; at: string; by: string };
+  deprecated?: { message: string; at: string };
   files: VersionFile[];
   /** Generic: the version's free-form `meta` (the manifest's `native`). */
   meta?: Record<string, unknown>;

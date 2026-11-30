@@ -261,10 +261,7 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
     : "";
   const top = view.versions[0];
   // Composer reads a package whose versions are all deprecated as abandoned.
-  const abandoned =
-    view.eco === "composer" &&
-    view.versions.length > 0 &&
-    view.versions.every((v) => v.deprecated !== undefined);
+  const abandoned = view.abandoned === true;
   const latest =
     top === undefined
       ? ""

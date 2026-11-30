@@ -159,7 +159,7 @@ export interface FeedVersion {
   published: string;
   yanked: boolean;
   /** The deprecation warning, absent for a version that is not deprecated. */
-  deprecated?: { message: string; at: string; by: string };
+  deprecated?: { message: string; at: string };
   meta: Json;
   files: FeedFile[];
 }

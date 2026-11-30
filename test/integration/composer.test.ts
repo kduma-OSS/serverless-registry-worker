@@ -229,6 +229,31 @@ describe("composer native reads", () => {
 });
 
 describe("composer administration", () => {
+  it("ignores yanked versions for abandoned and keeps a publisher's own value", async () => {
+    await publishComposer(ci, "acme/mixed", "1.0.0");
+    await publishComposer(ci, "acme/mixed", "2.0.0");
+    const marks = async () => {
+      const res = await call("GET", "/composer/p2/acme/mixed.json", { token: admin });
+      const body = await res.json<P2>();
+      return expand(body.packages["acme/mixed"] ?? []).map((v) => v.abandoned);
+    };
+    const dep = (v: string) =>
+      call("POST", `/api/v1/packages/composer/acme%2Fmixed/${v}/deprecate`, {
+        token: admin,
+        body: { message: "old" },
+      });
+    expect((await dep("2.0.0")).status).toBe(200);
+    expect(await marks()).toEqual([undefined, undefined]);
+    // 1.0.0 is yanked, so the only live version is deprecated: the package is abandoned.
+    expect(
+      (await call("POST", "/api/v1/packages/composer/acme%2Fmixed/1.0.0/yank", { token: admin }))
+        .status,
+    ).toBe(200);
+    expect(await marks()).toEqual([true]);
+    const view = await call("GET", "/api/v1/packages/composer/acme%2Fmixed", { token: admin });
+    expect(await view.json()).toMatchObject({ abandoned: true });
+  });
+
   it("marks a package abandoned while every one of its versions is deprecated", async () => {
     await publishComposer(ci, "acme/old", "1.0.0");
     await publishComposer(ci, "acme/old", "1.1.0");

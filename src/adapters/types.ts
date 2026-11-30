@@ -73,13 +73,11 @@ export function isManifestFile(value: unknown): value is ManifestFile {
   );
 }
 
-/** Why a version is deprecated: the warning shown to clients, when and by whom it was set. */
+/** Why a version is deprecated: the warning shown to clients and when it was set. */
 export interface Deprecation {
   message: string;
   /** RFC 3339 timestamp. */
   at: string;
-  /** `[<source>.]<project>` of the credential that deprecated the version. */
-  by: string;
 }
 
 /**

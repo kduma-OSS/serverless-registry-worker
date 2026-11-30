@@ -42,6 +42,8 @@ export interface PackageView {
    */
   name: string;
   versions: PackageVersion[];
+  /** Composer: every non-yanked version is deprecated, so `p2` marks the package abandoned. */
+  abandoned?: true;
   /** `read` only: what the package's grant opens transitively, sorted by name. */
   dependencies?: PackageDependency[];
 }
@@ -167,6 +169,11 @@ async function packageView(
     name: listedName(adapter, name, visible),
     versions: visible.map(toPackageVersion).reverse(),
   };
+  // The rule of the Composer `p2` index, over every version and not only the visible ones.
+  const live = manifests.filter((m) => !m.yanked);
+  if (adapter.eco === "composer" && live.length > 0 && live.every((m) => m.deprecated)) {
+    view.abandoned = true;
+  }
   if (hasRole(identity, "read") && view.versions.length > 0) {
     view.dependencies = graph === null ? [] : dependenciesOf(graph, identity, name);
   }

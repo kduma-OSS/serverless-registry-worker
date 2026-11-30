@@ -198,7 +198,8 @@ function indexEntry(m: Manifest, publicUrl: string, abandoned = false): Json {
     url: distUrl(publicUrl, m.name, m.version),
     ...(archive === null ? {} : { reference: archive.sha256 }),
   };
-  if (abandoned) entry.abandoned = true;
+  // A value the published composer.json sets itself (a replacement package) wins.
+  if (abandoned && entry.abandoned === undefined) entry.abandoned = true;
   return entry;
 }
 
