@@ -7,7 +7,7 @@
  * post back under `/authorize/<session>/`.
  */
 
-import type { LoginSession, ScopeCheck } from "../core/login";
+import { isAdminPurpose, type LoginSession, type ScopeCheck } from "../core/login";
 import { errorMessage } from "./components";
 import { markup, type SafeHtml } from "./html";
 import { centredLayout, type PageContext } from "./layout";
@@ -21,7 +21,7 @@ function operation(session: LoginSession, checks: readonly ScopeCheck[]): SafeHt
     const eco = session.eco === undefined ? "" : ` ${session.eco}`;
     return markup`<p class="sub">A command-line client asks to <strong>download${eco} packages</strong> with a short-lived token.</p>`;
   }
-  if (session.purpose === "yank" || session.purpose === "delete") return adminOperation(session);
+  if (isAdminPurpose(session.purpose)) return adminOperation(session);
   const rows = checks.map(
     (c) =>
       markup`<li><code>${c.scope.eco}</code> <strong>${c.scope.package}</strong> <code>${c.scope.version}</code>${c.allowed ? "" : markup` <span class="badge warn">not allowed</span>`}</li>`,
@@ -46,6 +46,10 @@ function adminOperation(session: LoginSession): SafeHtml {
     return markup`<p class="sub">A command-line client asks to <strong>permanently delete</strong> ${versions} with a token valid for 15 minutes:</p>
 <ul class="plain">${rows}</ul>
 <p class="error">Deleting removes the files and cannot be undone.</p>`;
+  }
+  if (session.purpose === "deprecate") {
+    return markup`<p class="sub">A command-line client asks to <strong>deprecate</strong>, or to remove the deprecation of, ${versions} with a token valid for 15 minutes; a deprecated version stays installable:</p>
+<ul class="plain">${rows}</ul>`;
   }
   return markup`<p class="sub">A command-line client asks to <strong>yank</strong> ${versions} with a token valid for 15 minutes; a yanked version is no longer offered for new installs:</p>
 <ul class="plain">${rows}</ul>`;

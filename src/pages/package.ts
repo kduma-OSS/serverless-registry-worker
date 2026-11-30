@@ -69,6 +69,8 @@ export interface PackageActions {
   yank: readonly string[];
   /** The versions that may be deleted. */
   delete: readonly string[];
+  /** The versions whose deprecation may be set or removed. */
+  deprecate: readonly string[];
   /** Whether the whole package may be deleted. */
   deletePackage: boolean;
 }
@@ -76,7 +78,7 @@ export interface PackageActions {
 /** An admin may do everything with every version. */
 export function allActions(view: PackageView): PackageActions {
   const versions = view.versions.map((v) => v.version);
-  return { yank: versions, delete: versions, deletePackage: true };
+  return { yank: versions, delete: versions, deprecate: versions, deletePackage: true };
 }
 
 /**
@@ -102,6 +104,23 @@ function versionActions(
           { message: `Yank ${label}? It disappears from the indexes; lockfiles keep working.` },
           { ariaLabel: `Yank ${label}` },
         );
+  const deprecate = actions.deprecate.includes(v.version)
+    ? v.deprecated === undefined
+      ? apiButton(
+          "Deprecate",
+          "POST",
+          `${url}/deprecate`,
+          { message: `Deprecate ${label}?` },
+          { ariaLabel: `Deprecate ${label}`, prompt: "Message shown to clients that install it:" },
+        )
+      : apiButton(
+          "Undeprecate",
+          "DELETE",
+          `${url}/deprecate`,
+          { message: `Remove the deprecation of ${label}?` },
+          { ariaLabel: `Remove the deprecation of ${label}` },
+        )
+    : "";
   const last = view.versions.length === 1 ? { next: home } : {};
   const remove = actions.delete.includes(v.version)
     ? apiButton(
@@ -112,7 +131,7 @@ function versionActions(
         { style: "danger small", ariaLabel: `Delete ${label}`, ...last },
       )
     : markup`<span class="button danger small action-placeholder" aria-hidden="true">Delete</span>`;
-  return markup`\n<span class="row-actions version-actions" role="group" aria-label="Actions">${yank}${remove}</span>`;
+  return markup`\n<span class="row-actions version-actions" role="group" aria-label="Actions">${deprecate}${yank}${remove}</span>`;
 }
 
 function versionList(
@@ -121,7 +140,8 @@ function versionList(
   canRead: boolean,
   home: string,
 ): SafeHtml {
-  const manage = actions.yank.length > 0 || actions.delete.length > 0;
+  const manage =
+    actions.yank.length > 0 || actions.delete.length > 0 || actions.deprecate.length > 0;
   const items = view.versions.map(
     (v) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
@@ -228,7 +248,8 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
   const admin = data.admin === true;
   const canRead = data.canRead !== false;
   const actions =
-    data.actions ?? (admin ? allActions(view) : { yank: [], delete: [], deletePackage: false });
+    data.actions ??
+    (admin ? allActions(view) : { yank: [], delete: [], deprecate: [], deletePackage: false });
   const home = homeHref(ctx);
   const reindex = admin
     ? markup`<div class="pkg-header-actions">${apiButton(
@@ -239,10 +260,15 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
       )}</div>`
     : "";
   const top = view.versions[0];
+  // Composer reads a package whose versions are all deprecated as abandoned.
+  const abandoned =
+    view.eco === "composer" &&
+    view.versions.length > 0 &&
+    view.versions.every((v) => v.deprecated !== undefined);
   const latest =
     top === undefined
       ? ""
-      : markup` · latest <span class="version">${top.version}</span>${top.yanked ? markup` <span class="badge warn">yanked</span>` : ""}`;
+      : markup` · latest <span class="version">${top.version}</span>${top.yanked ? markup` <span class="badge warn">yanked</span>` : ""}${abandoned ? markup` <span class="badge warn">abandoned</span>` : ""}`;
   const group =
     admin && data.groups !== undefined
       ? packageGroupSwitcher(data.groups.state, data.groups.key, data.groups.current)

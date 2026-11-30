@@ -199,32 +199,33 @@ do not need that header. The CLI never uses cookies.
 ### 2.4 Credential roles
 
 A credential has one or more roles: any non-empty combination of `read`, `publish`, `yank`,
-`delete` and `admin`. `read`, `publish`, `yank` and `delete` each have their own list of grants;
+`delete`, `deprecate` and `admin`. `read`, `publish`, `yank`, `delete` and `deprecate` each have their own list of grants;
 `admin` has none of its own. Every secret (an auth entry) has a `scope`, the roles it may use,
 a non-empty subset of the credential's roles. A request uses the roles of the credential
 within the scope of the secret that authenticated it:
 
-| Role      | May call                                                                                                                                                                            |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`    | `whoami`, package listing and generic feed (filtered by its `read` grants)                                                                                                          |
-| `publish` | `whoami`, `publish/init`, `publish/commit` (within its `publish` grants)                                                                                                            |
-| `yank`    | `whoami`, package listing (filtered by its `yank` grants), `yank` of the versions its `yank` grants cover                                                                           |
-| `delete`  | `whoami`, package listing (filtered by its `delete` grants), `delete` of the versions its `delete` grants cover; a whole package only with a grant for all versions (`versions: *`) |
-| `admin`   | `whoami`, package listing and generic feed (unfiltered), package administration (yank and delete anywhere, reindex), credentials                                                    |
+| Role        | May call                                                                                                                                                                            |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`      | `whoami`, package listing and generic feed (filtered by its `read` grants)                                                                                                          |
+| `publish`   | `whoami`, `publish/init`, `publish/commit` (within its `publish` grants)                                                                                                            |
+| `yank`      | `whoami`, package listing (filtered by its `yank` grants), `yank` of the versions its `yank` grants cover                                                                           |
+| `delete`    | `whoami`, package listing (filtered by its `delete` grants), `delete` of the versions its `delete` grants cover; a whole package only with a grant for all versions (`versions: *`) |
+| `deprecate` | `whoami`, package listing (filtered by its `deprecate` grants), setting and clearing the deprecation (6.8a) of the versions its `deprecate` grants cover                            |
+| `admin`     | `whoami`, package listing and generic feed (unfiltered), package administration (yank, delete and deprecate anywhere, reindex), credentials                                         |
 
-`yank` and `delete` let an account clean up packages without being an administrator: they
+`yank`, `delete` and `deprecate` let an account manage packages without being an administrator: they
 reach none of the credential, reindex or bucket routes, cannot install or publish, and their
-package listing never has `dependencies`. An `admin` may yank and delete anywhere, whatever the
-grants say. A `yank`/`delete` secret is a `key`, a `gh` entry (for a job that yanks, see 2.5) or a
-`login` (2.6). A `login` that has a `yank` or `delete` role in its scope signs in to the panel: a
+package listing never has `dependencies`. An `admin` may yank, delete and deprecate anywhere, whatever the
+grants say. A `yank`/`delete`/`deprecate` secret is a `key`, a `gh` entry (for a job that yanks, see 2.5) or a
+`login` (2.6). A `login` that has a `yank`, `delete` or `deprecate` role in its scope signs in to the panel: a
 session started with it carries those roles (never `publish`), so the panel's "Yank" and
-"Delete" buttons, which call this API, work within the grants. Without `read` the panel shows
+"Delete" and "Deprecate" buttons, which call this API, work within the grants. Without `read` the panel shows
 only the packages the grants cover, their versions with those buttons and "Delete package"
 (with a grant for all versions), and no version pages, downloads, configuration or `/admin/*`.
 
-A login token approved for a yank or delete (2.6) carries the `admin` role, or for a credential
-that holds `yank` and/or `delete` instead of it, those roles, but only the operations it
-names: it may call `whoami` and those yank and delete routes and nothing else (the table above
+A login token approved for a yank, delete or deprecate (2.6) carries the `admin` role, or for a
+credential that holds `yank`, `delete` and/or `deprecate` instead of it, those roles, but only the
+operations it names: it may call `whoami` and those routes and nothing else (the table above
 does not apply to it).
 
 Any role may hold `key` and `gh` entries; a `publish` credential usually has `gh` entries and
@@ -369,7 +370,7 @@ validity was ticked; a publish token and an admin token (yank, delete) last 15 m
 approved `{ eco, package, version }` list (at most `MAX_PUBLISH_SCOPES`, default 20): `publish/init` and `publish/commit`
 answer `403 forbidden` for anything else, and `whoami` (6.3) returns the scopes.
 
-An admin token carries `ops`, the approved operations, `{ "op": "yank" | "delete", "eco",
+An admin token carries `ops`, the approved operations, `{ "op": "yank" | "delete" | "deprecate", "eco",
 "package", "version"? }` (at most `MAX_PUBLISH_SCOPES`); `version` is absent for the deletion
 of a whole package. It carries the `admin` role (for a credential without it: the `yank` and/or
 `delete` role its operations need) and may call only:
@@ -462,8 +463,8 @@ always present but may be `null`.
 
 ```ts
 type Eco = "composer" | "npm" | "cargo" | "generic" | "nuget" | "swift" | "maven";
-type Kind = "read" | "publish" | "yank" | "delete" | "admin"; // a role of a credential
-type Role = "read" | "publish" | "yank" | "delete"; // the roles that carry grants
+type Kind = "read" | "publish" | "yank" | "delete" | "deprecate" | "admin"; // a role of a credential
+type Role = "read" | "publish" | "yank" | "delete" | "deprecate"; // the roles that carry grants
 
 interface Grant {
   eco: Eco;
@@ -510,12 +511,13 @@ type AuthEntry = KeyAuthEntry | GhAuthEntry | LoginAuthEntry;
 
 interface Credential {
   project: string; // local slug
-  roles: Kind[]; // a non-empty subset of ["read", "publish", "yank", "delete", "admin"]
+  roles: Kind[]; // a non-empty subset of ["read", "publish", "yank", "delete", "deprecate", "admin"]
   auth: AuthEntry[]; // includes expired entries until the hourly cron removes them
   read_grants: Grant[]; // [] without the "read" role
   publish_grants: Grant[]; // [] without the "publish" role
   yank_grants: Grant[]; // [] without the "yank" role
   delete_grants: Grant[]; // [] without the "delete" role
+  deprecate_grants: Grant[]; // [] without the "deprecate" role
   /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank" or "delete" (in that order). */
   kind: Kind;
   /** Deprecated: the grants of `kind` ([] for "admin"). */
@@ -686,32 +688,32 @@ packages depend on, as long as they are in this registry:
 
 ## 6. Endpoints
 
-| Method | Path                                                  | Role                              | Section |
-| ------ | ----------------------------------------------------- | --------------------------------- | ------- |
-| GET    | `/api/v1/version`                                     | none                              | 6.2     |
-| GET    | `/api/v1/whoami`                                      | any                               | 6.3     |
-| POST   | `/api/v1/publish/init`                                | `publish`                         | 6.4     |
-| POST   | `/api/v1/publish/commit`                              | `publish`                         | 6.5     |
-| GET    | `/api/v1/packages`                                    | `read`, `yank`, `delete`, `admin` | 6.6     |
-| GET    | `/api/v1/packages/<eco>/<name>`                       | `read`, `yank`, `delete`, `admin` | 6.7     |
-| POST   | `/api/v1/packages/<eco>/<name>/<version>/yank`        | `yank`, `admin`                   | 6.8     |
-| POST   | `/api/v1/packages/<eco>/<name>/<version>/deprecate`   | `admin`                           | 6.8a    |
-| DELETE | `/api/v1/packages/<eco>/<name>/<version>/deprecate`   | `admin`                           | 6.8a    |
-| DELETE | `/api/v1/packages/<eco>/<name>/<version>`             | `delete`, `admin`                 | 6.9     |
-| DELETE | `/api/v1/packages/<eco>/<name>`                       | `delete`, `admin`                 | 6.10    |
-| POST   | `/api/v1/packages/<eco>/<name>/reindex`               | `admin`                           | 6.11    |
-| GET    | `/api/v1/credentials`                                 | `admin`                           | 6.12    |
-| POST   | `/api/v1/credentials`                                 | `admin`                           | 6.13    |
-| GET    | `/api/v1/credentials/<project>`                       | `admin`                           | 6.14    |
-| PATCH  | `/api/v1/credentials/<project>`                       | `admin`                           | 6.15    |
-| DELETE | `/api/v1/credentials/<project>`                       | `admin`                           | 6.16    |
-| POST   | `/api/v1/auth/sessions`                               | none                              | 6.20    |
-| POST   | `/api/v1/auth/sessions/poll`                          | none                              | 6.21    |
-| POST   | `/api/v1/credentials/<project>/secrets`               | `admin`                           | 6.17    |
-| PATCH  | `/api/v1/credentials/<project>/secrets/<hash-prefix>` | `admin`                           | 6.22    |
-| DELETE | `/api/v1/credentials/<project>/secrets/<hash-prefix>` | `admin`                           | 6.18    |
-| GET    | `/api/v1/github/repository?name=<owner/repo>`         | `admin`                           | 6.19    |
-| POST   | `/api/v1/bucket/accept`                               | `admin`                           | 6.23    |
+| Method | Path                                                  | Role                                           | Section |
+| ------ | ----------------------------------------------------- | ---------------------------------------------- | ------- |
+| GET    | `/api/v1/version`                                     | none                                           | 6.2     |
+| GET    | `/api/v1/whoami`                                      | any                                            | 6.3     |
+| POST   | `/api/v1/publish/init`                                | `publish`                                      | 6.4     |
+| POST   | `/api/v1/publish/commit`                              | `publish`                                      | 6.5     |
+| GET    | `/api/v1/packages`                                    | `read`, `yank`, `delete`, `deprecate`, `admin` | 6.6     |
+| GET    | `/api/v1/packages/<eco>/<name>`                       | `read`, `yank`, `delete`, `deprecate`, `admin` | 6.7     |
+| POST   | `/api/v1/packages/<eco>/<name>/<version>/yank`        | `yank`, `admin`                                | 6.8     |
+| POST   | `/api/v1/packages/<eco>/<name>/<version>/deprecate`   | `deprecate`, `admin`                           | 6.8a    |
+| DELETE | `/api/v1/packages/<eco>/<name>/<version>/deprecate`   | `deprecate`, `admin`                           | 6.8a    |
+| DELETE | `/api/v1/packages/<eco>/<name>/<version>`             | `delete`, `admin`                              | 6.9     |
+| DELETE | `/api/v1/packages/<eco>/<name>`                       | `delete`, `admin`                              | 6.10    |
+| POST   | `/api/v1/packages/<eco>/<name>/reindex`               | `admin`                                        | 6.11    |
+| GET    | `/api/v1/credentials`                                 | `admin`                                        | 6.12    |
+| POST   | `/api/v1/credentials`                                 | `admin`                                        | 6.13    |
+| GET    | `/api/v1/credentials/<project>`                       | `admin`                                        | 6.14    |
+| PATCH  | `/api/v1/credentials/<project>`                       | `admin`                                        | 6.15    |
+| DELETE | `/api/v1/credentials/<project>`                       | `admin`                                        | 6.16    |
+| POST   | `/api/v1/auth/sessions`                               | none                                           | 6.20    |
+| POST   | `/api/v1/auth/sessions/poll`                          | none                                           | 6.21    |
+| POST   | `/api/v1/credentials/<project>/secrets`               | `admin`                                        | 6.17    |
+| PATCH  | `/api/v1/credentials/<project>/secrets/<hash-prefix>` | `admin`                                        | 6.22    |
+| DELETE | `/api/v1/credentials/<project>/secrets/<hash-prefix>` | `admin`                                        | 6.18    |
+| GET    | `/api/v1/github/repository?name=<owner/repo>`         | `admin`                                        | 6.19    |
+| POST   | `/api/v1/bucket/accept`                               | `admin`                                        | 6.23    |
 
 ### 6.1 Auth entry identifiers
 
@@ -755,10 +757,10 @@ Any role. Response `200`:
 
 `roles` are the roles this token may use: the credential's roles within the scope of the secret
 that authenticated the request. `access` has one list of grants per such role (`read`,
-`publish`, `yank`, `delete`); it has no key for a role the token may not use, and is `{}` for a
+`publish`, `yank`, `delete`, `deprecate`); it has no key for a role the token may not use, and is `{}` for a
 token that has only `admin`. `kind` and `grants` are the legacy view: `admin` and `[]` when the
 token may administer, otherwise `read` and its grants when it may read, otherwise `publish`,
-`yank` or `delete` (in that order) and its grants.
+`yank`, `delete` or `deprecate` (in that order) and its grants.
 
 A publish login token (2.6) adds `"scopes": [{ "eco", "package", "version" }]`, the only
 versions it may publish. A yank or delete login token adds `"ops": [{ "op", "eco", "package",
@@ -1175,7 +1177,7 @@ to `commit` can therefore simply retry it.
 
 ### 6.6 `GET /api/v1/packages`
 
-Role `read`, `yank`, `delete` or `admin`. Lists packages with their versions. A `yank` or `delete`
+Role `read`, `yank`, `delete`, `deprecate` or `admin`. Lists packages with their versions. A `yank` or `delete`
 credential sees the versions its own grants cover (never `dependencies`, and its `read` grants do
 not count); it needs this to find what to yank or delete. For `read`, the top-level entries
 are the packages of the credential's explicit grants with the versions those grants cover;
@@ -1257,7 +1259,7 @@ is the stored (lower-case) name.
 
 ### 6.7 `GET /api/v1/packages/<eco>/<name>`
 
-Role `read`, `yank`, `delete` or `admin`. Response `200`: one `Package` object (same filtering and
+Role `read`, `yank`, `delete`, `deprecate` or `admin`. Response `200`: one `Package` object (same filtering and
 `dependencies` as 6.6), e.g.
 `GET /api/v1/packages/npm/%40acme%2Fsdk`:
 
@@ -1309,7 +1311,8 @@ Errors: `404 not_found` (package or version).
 
 ### 6.8a `POST` and `DELETE /api/v1/packages/<eco>/<name>/<version>/deprecate`
 
-Role `admin` only. `POST` takes `{ "message": "<text>" }` (1 to 1000 characters after trimming)
+Role `deprecate` (within its `deprecate` grants, 5.1) or `admin`; a `deprecate` credential outside its
+grants gets `403 forbidden`. `POST` takes `{ "message": "<text>" }` (1 to 1000 characters after trimming)
 and marks the version as deprecated, or replaces the message of a deprecated one; the manifest
 gets `deprecated: { message, at, by }` (`by` is the project of the caller). `DELETE` takes no
 body and clears the deprecation; clearing a version that is not deprecated succeeds. A
@@ -1319,6 +1322,10 @@ downloadable. Clients are warned where the ecosystem has a concept for it: npm g
 (`reasons: ["Other"]`, `message`) on the registration's catalog entry, and the generic feed a
 `deprecated` object on the version. Cargo, Composer, Swift and Maven have no native concept and
 show nothing; the panel marks deprecated versions in every ecosystem.
+
+A Composer package whose every non-yanked version is deprecated is `abandoned: true` in its `p2`
+metadata (the only deprecation Composer knows); there is no separate setting, and clearing the
+deprecation of any version removes it again.
 
 Response `200`: the `PackageVersion` (with `deprecated` while set) plus `eco` and `name`.
 
@@ -1424,14 +1431,15 @@ Response `200`:
       ],
       "publish_grants": [],
       "yank_grants": [],
-      "delete_grants": []
+      "delete_grants": [],
+      "deprecate_grants": []
     }
   ]
 }
 ```
 
 `kind` and `grants` are the legacy view (2.4, section 5): `roles`, `read_grants`,
-`publish_grants`, `yank_grants`, `delete_grants` and each entry's `scope` are authoritative.
+`publish_grants`, `yank_grants`, `delete_grants`, `deprecate_grants` and each entry's `scope` are authoritative.
 
 ### 6.13 `POST /api/v1/credentials`
 
@@ -1439,17 +1447,18 @@ Role `admin`. Creates a credential and, by default, its first `key` secret.
 
 Request:
 
-| Field            | Type     | Required | Description                                                                                                                                                                                                                                       |
-| ---------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `project`        | string   | yes      | slug `[a-z0-9][a-z0-9-]{1,62}`                                                                                                                                                                                                                    |
-| `roles`          | string[] | yes\*    | a non-empty list of `read`, `publish`, `yank`, `delete` and `admin`                                                                                                                                                                               |
-| `kind`           | string   | yes\*    | legacy form of `roles` with one role: `read`, `publish`, `yank`, `delete` or `admin`; not together with `roles`                                                                                                                                   |
-| `read_grants`    | Grant[]  | no       | default `[]`; must be empty or absent without the `read` role                                                                                                                                                                                     |
-| `yank_grants`    | Grant[]  | no       | default `[]`; must be empty or absent without the `yank` role                                                                                                                                                                                     |
-| `delete_grants`  | Grant[]  | no       | default `[]`; must be empty or absent without the `delete` role                                                                                                                                                                                   |
-| `publish_grants` | Grant[]  | no       | default `[]`; must be empty or absent without the `publish` role                                                                                                                                                                                  |
-| `grants`         | Grant[]  | no       | legacy form: the grants of a credential with one role; `400` for two roles, and not together with any of the `<role>_grants`; empty or absent for `admin`                                                                                         |
-| `secret`         | object   | no       | the first auth entry, same shape as the body of 6.17 (`scope` required with several roles); default `{ "type": "key" }`; `null` creates the credential **without** a secret (not for a credential that holds `admin`, which needs one to sign in) |
+| Field              | Type     | Required | Description                                                                                                                                                                                                                                       |
+| ------------------ | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project`          | string   | yes      | slug `[a-z0-9][a-z0-9-]{1,62}`                                                                                                                                                                                                                    |
+| `roles`            | string[] | yes\*    | a non-empty list of `read`, `publish`, `yank`, `delete`, `deprecate` and `admin`                                                                                                                                                                  |
+| `kind`             | string   | yes\*    | legacy form of `roles` with one role: `read`, `publish`, `yank`, `delete`, `deprecate` or `admin`; not together with `roles`                                                                                                                      |
+| `read_grants`      | Grant[]  | no       | default `[]`; must be empty or absent without the `read` role                                                                                                                                                                                     |
+| `yank_grants`      | Grant[]  | no       | default `[]`; must be empty or absent without the `yank` role                                                                                                                                                                                     |
+| `deprecate_grants` | Grant[]  | no       | default `[]`; must be empty or absent without the `deprecate` role                                                                                                                                                                                |
+| `delete_grants`    | Grant[]  | no       | default `[]`; must be empty or absent without the `delete` role                                                                                                                                                                                   |
+| `publish_grants`   | Grant[]  | no       | default `[]`; must be empty or absent without the `publish` role                                                                                                                                                                                  |
+| `grants`           | Grant[]  | no       | legacy form: the grants of a credential with one role; `400` for two roles, and not together with any of the `<role>_grants`; empty or absent for `admin`                                                                                         |
+| `secret`           | object   | no       | the first auth entry, same shape as the body of 6.17 (`scope` required with several roles); default `{ "type": "key" }`; `null` creates the credential **without** a secret (not for a credential that holds `admin`, which needs one to sign in) |
 
 \* One of `roles` and `kind`.
 
@@ -1492,7 +1501,8 @@ Response `201`:
     ],
     "publish_grants": [],
     "yank_grants": [],
-    "delete_grants": []
+    "delete_grants": [],
+    "deprecate_grants": []
   },
   "token": "shop-frontend:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e"
 }
@@ -1520,7 +1530,7 @@ Request (at least one of the fields):
 }
 ```
 
-`read_grants`, `publish_grants`, `yank_grants` and `delete_grants` each replace that role's whole list (`[]` removes all
+`read_grants`, `publish_grants`, `yank_grants`, `delete_grants` and `deprecate_grants` each replace that role's whole list (`[]` removes all
 access); a list for a role the credential does not hold (after `roles` is applied) must be
 empty. The legacy `grants` replaces the list of a credential with one role, and is
 `400 invalid_request` for two roles or together with any of the `<role>_grants`.
@@ -1707,7 +1717,8 @@ publish names every version to approve:
 }
 ```
 
-A yank or delete names what to approve the same way, with the purpose in `purpose`:
+A yank, delete or deprecate names what to approve the same way, with the purpose in `purpose`
+(`deprecate` covers setting and clearing the deprecation of the exact versions it names):
 
 ```json
 {
@@ -1716,7 +1727,7 @@ A yank or delete names what to approve the same way, with the purpose in `purpos
 }
 ```
 
-Every scope of a `yank` needs a `version`. A scope of a `delete` may leave `version` out (or
+Every scope of a `yank` or `deprecate` needs a `version`. A scope of a `delete` may leave `version` out (or
 send `null`) to mean the whole package with every version; a version and the whole package of
 the same package may both be listed. `eco` is not allowed for them. The session is approved
 by a credential with the `admin` role (2.6), and the poll (6.21) then returns a token with

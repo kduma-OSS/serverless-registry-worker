@@ -149,17 +149,17 @@ export function parseAuthorization(header: string | null, prefix = ""): ParsedTo
  * A role of a credential. A credential holds one or more of them; each secret is limited to some
  * of them with its `scope` (docs/spec.md "Credentials").
  */
-export type Kind = "read" | "publish" | "yank" | "delete" | "admin";
+export type Kind = "read" | "publish" | "yank" | "delete" | "deprecate" | "admin";
 
-export const KINDS: readonly Kind[] = ["read", "publish", "yank", "delete", "admin"];
+export const KINDS: readonly Kind[] = ["read", "publish", "yank", "delete", "deprecate", "admin"];
 
 /** The roles a secret can be limited to: any role of its credential. */
 export const SCOPE_ROLES: readonly Kind[] = KINDS;
 
 /** The roles that carry their own list of grants (`admin` has none). */
-export type GrantRole = "read" | "publish" | "yank" | "delete";
+export type GrantRole = "read" | "publish" | "yank" | "delete" | "deprecate";
 
-export const GRANT_ROLES: readonly GrantRole[] = ["read", "publish", "yank", "delete"];
+export const GRANT_ROLES: readonly GrantRole[] = ["read", "publish", "yank", "delete", "deprecate"];
 
 /** The grants of a credential, one list per role (always `[]` for a role it does not hold). */
 export interface RoleGrants {
@@ -167,11 +167,12 @@ export interface RoleGrants {
   publish: Grant[];
   yank: Grant[];
   delete: Grant[];
+  deprecate: Grant[];
 }
 
 /** Grants lists of a credential that holds no grants at all. */
 export function emptyGrants(): RoleGrants {
-  return { read: [], publish: [], yank: [], delete: [] };
+  return { read: [], publish: [], yank: [], delete: [], deprecate: [] };
 }
 
 /** A static secret, stored as its SHA-256. */
@@ -291,17 +292,19 @@ export interface Credential {
   publish_grants: Grant[];
   yank_grants: Grant[];
   delete_grants: Grant[];
+  deprecate_grants: Grant[];
 }
 
 /**
  * The role the legacy `kind` field reports for a set of roles: `admin` first, then `read`,
- * `publish`, `yank` and `delete`.
+ * `publish`, `yank`, `delete` and `deprecate`.
  */
 export function primaryKind(roles: readonly Kind[]): Kind {
   if (roles.includes("admin")) return "admin";
   if (roles.includes("read")) return "read";
   if (roles.includes("publish")) return "publish";
-  return roles.includes("yank") ? "yank" : "delete";
+  if (roles.includes("yank")) return "yank";
+  return roles.includes("delete") ? "delete" : "deprecate";
 }
 
 /** The grants the legacy flat `grants` field reports for a set of roles. */
@@ -366,16 +369,17 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
   const { project, auth } = value;
   const entries = auth as unknown as AuthRecordEntry[];
   if (isRoleSet(value.roles) && isRecord(value.grants) && !Array.isArray(value.grants)) {
-    const { read, publish, yank = [], delete: del = [] } = value.grants;
+    const { read, publish, yank = [], delete: del = [], deprecate = [] } = value.grants;
     if (
       !Array.isArray(read) ||
       !Array.isArray(publish) ||
       !Array.isArray(yank) ||
-      !Array.isArray(del)
+      !Array.isArray(del) ||
+      !Array.isArray(deprecate)
     ) {
       return null;
     }
-    // Records written before the `yank` and `delete` roles have no such lists: they read as `[]`.
+    // Records written before the `yank`, `delete` and `deprecate` roles have no such lists: they read as `[]`.
     return {
       project,
       roles: value.roles,
@@ -385,6 +389,7 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
         publish: publish as Grant[],
         yank: yank as Grant[],
         delete: del as Grant[],
+        deprecate: deprecate as Grant[],
       },
     };
   }
@@ -400,6 +405,7 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
       publish: kind === "publish" ? grants : [],
       yank: [],
       delete: [],
+      deprecate: [],
     },
   };
 }
@@ -426,6 +432,7 @@ function toCredentialRecord(value: unknown, project: string): CredentialRecord |
     publish: normalize(record.grants.publish),
     yank: normalize(record.grants.yank),
     delete: normalize(record.grants.delete),
+    deprecate: normalize(record.grants.deprecate),
   };
   return { ...record, grants };
 }
@@ -605,6 +612,7 @@ export async function toCredential(record: CredentialRecord): Promise<Credential
     publish_grants: grantsFor(record.roles, record.grants, "publish"),
     yank_grants: grantsFor(record.roles, record.grants, "yank"),
     delete_grants: grantsFor(record.roles, record.grants, "delete"),
+    deprecate_grants: grantsFor(record.roles, record.grants, "deprecate"),
   };
 }
 
@@ -772,11 +780,11 @@ export interface PublishScope {
 }
 
 /**
- * One operation an admin login token allows (docs/api.md 2.6): yanking an exact package
- * version, deleting one, or (`delete` without `version`) deleting a whole package.
+ * One operation an admin login token allows (docs/api.md 2.6): yanking or deprecating an exact
+ * package version, deleting one, or (`delete` without `version`) deleting a whole package.
  */
 export interface AdminOp {
-  op: "yank" | "delete";
+  op: "yank" | "delete" | "deprecate";
   eco: Eco;
   package: string;
   /** Absent for a `delete` of the whole package. */
@@ -861,12 +869,16 @@ function toAdminOps(value: unknown): AdminOp[] | null {
   for (const item of value) {
     if (!isRecord(item)) return null;
     const { op, eco, package: name, version } = item;
-    if ((op !== "yank" && op !== "delete") || typeof eco !== "string" || typeof name !== "string") {
+    if (
+      (op !== "yank" && op !== "delete" && op !== "deprecate") ||
+      typeof eco !== "string" ||
+      typeof name !== "string"
+    ) {
       return null;
     }
     if (version !== undefined && typeof version !== "string") return null;
     // Only a delete may name a whole package.
-    if (op === "yank" && version === undefined) return null;
+    if (op !== "delete" && version === undefined) return null;
     ops.push({
       op,
       eco: eco as Eco,

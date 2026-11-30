@@ -229,6 +229,26 @@ describe("composer native reads", () => {
 });
 
 describe("composer administration", () => {
+  it("marks a package abandoned while every one of its versions is deprecated", async () => {
+    await publishComposer(ci, "acme/old", "1.0.0");
+    await publishComposer(ci, "acme/old", "1.1.0");
+    const url = (version: string) => `/api/v1/packages/composer/acme%2Fold/${version}/deprecate`;
+    const abandoned = async () => {
+      const res = await call("GET", "/composer/p2/acme/old.json", { token: admin });
+      const body = await res.json<P2>();
+      return expand(body.packages["acme/old"] ?? []).map((v) => v.abandoned);
+    };
+    expect(await abandoned()).toEqual([undefined, undefined]);
+    const first = await call("POST", url("1.0.0"), { token: admin, body: { message: "Moved" } });
+    expect(first.status).toBe(200);
+    expect(await abandoned()).toEqual([undefined, undefined]);
+    const second = await call("POST", url("1.1.0"), { token: admin, body: { message: "Moved" } });
+    expect(second.status).toBe(200);
+    expect(await abandoned()).toEqual([true, true]);
+    expect((await call("DELETE", url("1.0.0"), { token: admin })).status).toBe(200);
+    expect(await abandoned()).toEqual([undefined, undefined]);
+  });
+
   it("hides a yanked version from p2 but keeps its dist downloadable", async () => {
     await publishComposer(ci, "acme/yanked", "1.0.0");
     await publishComposer(ci, "acme/yanked", "1.1.0");

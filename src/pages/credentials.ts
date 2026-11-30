@@ -61,6 +61,11 @@ const ROLE_TOGGLES: readonly Toggle[] = [
     hint: "Permanently deletes versions of the packages of its delete grants; deleting a whole package needs a grant for all versions. It cannot undo a delete.",
   },
   {
+    value: "deprecate",
+    label: "deprecate",
+    hint: "Deprecates versions of the packages of its deprecate grants, and removes a deprecation, with a key, a GitHub Actions secret or a login. The versions stay installable.",
+  },
+  {
     value: "admin",
     label: "admin",
     hint: "Manages packages and credentials in this panel and through the API; sees every package and may yank and delete anything. It has no grants of its own.",
@@ -180,6 +185,7 @@ const SCOPE_HINTS: Readonly<Record<Kind, string>> = {
   publish: "May publish new versions within the credential's publish grants.",
   yank: "May yank versions within the credential's yank grants.",
   delete: "May delete versions within the credential's delete grants.",
+  deprecate: "May deprecate versions within the credential's deprecate grants.",
   admin:
     "May administer the registry: packages, credentials and secrets, in the panel and through the API. Keep it off for tokens committed to a repository or used in CI.",
 };

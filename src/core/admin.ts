@@ -555,14 +555,14 @@ function parseRoles(body: Record<string, unknown>): Kind[] {
     }
     return roles;
   }
-  if (!isKind(kind)) invalid("`kind` must be read, publish, yank, delete or admin.");
+  if (!isKind(kind)) invalid("`kind` must be read, publish, yank, delete, deprecate or admin.");
   return [kind];
 }
 
 /**
  * The grants a request body sets for a credential holding `roles`, on top of `base`: the legacy
- * flat `grants` (only with one role) and/or `read_grants`, `publish_grants`, `yank_grants` and
- * `delete_grants`. A role the credential does not hold takes none, and `admin` has no grants of
+ * flat `grants` (only with one role) and/or `read_grants`, `publish_grants`, `yank_grants`,
+ * `delete_grants` and `deprecate_grants`. A role the credential does not hold takes none, and `admin` has no grants of
  * its own.
  */
 function parseRoleGrants(
@@ -575,6 +575,7 @@ function parseRoleGrants(
     publish: [...base.publish],
     yank: [...base.yank],
     delete: [...base.delete],
+    deprecate: [...base.deprecate],
   };
   const check = (value: unknown) => validateGrants(value, validateRange);
   if (roles.length === 1 && roles[0] === "admin") {
@@ -593,7 +594,7 @@ function parseRoleGrants(
     if (only === undefined || more.length > 0) {
       invalid(
         "`grants` needs a credential with one role: use `read_grants`, `publish_grants`, " +
-          "`yank_grants` and `delete_grants`.",
+          "`yank_grants`, `delete_grants` and `deprecate_grants`.",
       );
     }
     next[only as GrantRole] = check(body.grants);
@@ -699,7 +700,7 @@ export async function updateGrants(
   const fields = ["grants", ...GRANT_ROLES.map((role) => `${role}_grants`), "roles"];
   if (!fields.some((field) => field in body)) {
     invalid(
-      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants` or `roles` is required.",
+      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants`, `deprecate_grants` or `roles` is required.",
     );
   }
   let roles = record.roles;

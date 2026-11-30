@@ -73,6 +73,7 @@ export function credentialForm(form: URLSearchParams): {
     publish: formGrants(form, "publish_"),
     yank: formGrants(form, "yank_"),
     delete: formGrants(form, "delete_"),
+    deprecate: formGrants(form, "deprecate_"),
   };
   const scope = formScope(form);
   const project = field(form, "project");

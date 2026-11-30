@@ -371,6 +371,7 @@ describe("auth entries", () => {
         publish: [],
         yank: [],
         delete: [],
+        deprecate: [],
       },
     });
     expect(credential.grants).toEqual([]);
@@ -511,7 +512,13 @@ describe("authenticate with key secrets", () => {
     await putCredential(env, recordOf(project, "admin", record.auth));
     const result = await authenticate(request(`Bearer ${project}:${secret}`), authEnv(), deps);
     expect(result?.identity.roles).toEqual(["admin"]);
-    expect(result?.identity.grants).toEqual({ read: [], publish: [], yank: [], delete: [] });
+    expect(result?.identity.grants).toEqual({
+      read: [],
+      publish: [],
+      yank: [],
+      delete: [],
+      deprecate: [],
+    });
   });
 });
 

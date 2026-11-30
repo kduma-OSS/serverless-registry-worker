@@ -303,7 +303,7 @@ async function renderHome(r: PanelRequest, identity: Identity): Promise<Response
     ]);
     return htmlResponse(consumerPage(ctx, packages, groups));
   }
-  if (hasRole(identity, "yank", "delete")) {
+  if (hasRole(identity, "yank", "delete", "deprecate")) {
     return htmlResponse(managePage(ctx, await listPackageSummaries(r.env, identity)));
   }
   return htmlResponse(publishPage(ctx));
@@ -363,7 +363,7 @@ function packageRoute(
     const ctx = await signedInContext(r, identity);
     if (!hasRole(identity, ...allowed)) {
       // A credential that only yanks or deletes sees its packages but cannot read their files.
-      if (hasRole(identity, "yank", "delete")) {
+      if (hasRole(identity, "yank", "delete", "deprecate")) {
         const text = "This page is only for credentials that can read packages.";
         return htmlResponse(messagePage(ctx, "Forbidden", text), 403);
       }
@@ -374,12 +374,12 @@ function packageRoute(
 }
 
 /**
- * The versions of a package the identity may yank and delete, and whether it may delete the
+ * The versions of a package the identity may yank, delete and deprecate, and whether it may delete the
  * whole package: the same rule as the API (`mayModify`), so a button is shown only where the
  * request would be allowed.
  */
 function packageActions(env: Env, identity: Identity, view: PackageView): PackageActions {
-  const allowed = (op: "yank" | "delete", version?: string) =>
+  const allowed = (op: "yank" | "delete" | "deprecate", version?: string) =>
     mayModify(env, identity.roles, identity.grants, {
       op,
       eco: view.eco,
@@ -390,6 +390,7 @@ function packageActions(env: Env, identity: Identity, view: PackageView): Packag
   return {
     yank: versions.filter((version) => allowed("yank", version)),
     delete: versions.filter((version) => allowed("delete", version)),
+    deprecate: versions.filter((version) => allowed("deprecate", version)),
     deletePackage: allowed("delete"),
   };
 }
@@ -428,7 +429,7 @@ const packageView = packageRoute(
       }),
     );
   },
-  ["read", "admin", "yank", "delete"],
+  ["read", "admin", "yank", "delete", "deprecate"],
 );
 
 const versionView = packageRoute(async (r, identity, ctx) => {
@@ -672,6 +673,7 @@ function handoverFor(
       publish: credential.publish_grants,
       yank: credential.yank_grants,
       delete: credential.delete_grants,
+      deprecate: credential.deprecate_grants,
     },
     expires: entry?.expires ?? null,
     adapterOf: (eco) => getAdapter(r.env, eco),

@@ -71,11 +71,11 @@ export type LoginEnv = Pick<
 >;
 
 /** The purposes that ask for an admin token limited to named operations. */
-export type AdminPurpose = "yank" | "delete";
+export type AdminPurpose = "yank" | "delete" | "deprecate";
 
-/** Whether a purpose is a yank or a delete. */
-export function isAdminPurpose(purpose: LoginSession["purpose"]): purpose is AdminPurpose {
-  return purpose === "yank" || purpose === "delete";
+/** Whether a purpose is a yank, a delete or a deprecate. */
+export function isAdminPurpose(purpose: unknown): purpose is AdminPurpose {
+  return purpose === "yank" || purpose === "delete" || purpose === "deprecate";
 }
 
 /** What a login session asks for. */
@@ -211,14 +211,14 @@ export async function createLoginSession(
   } else if (purpose === "publish") {
     if (eco !== undefined) invalid("`eco` only applies to a pull login.");
     payload.scopes = parseScopes(env, scopes);
-  } else if (purpose === "yank" || purpose === "delete") {
+  } else if (isAdminPurpose(purpose)) {
     if (eco !== undefined) invalid("`eco` only applies to a pull login.");
     payload.ops = parseTargets(env, scopes, purpose).map((target): AdminOp => ({
       op: purpose,
       ...target,
     }));
   } else {
-    invalid("`purpose` must be `pull`, `publish`, `yank` or `delete`.");
+    invalid("`purpose` must be `pull`, `publish`, `yank`, `delete` or `deprecate`.");
   }
   const exp = Math.floor(now.getTime() / 1000) + LOGIN_SESSION_TTL;
   const nonce = crypto.randomUUID();
@@ -254,7 +254,7 @@ export async function readLoginSession(
   if (payload === null) return null;
   const { purpose, nonce, exp, eco, scopes, ops } = payload;
   if (
-    (purpose !== "pull" && purpose !== "publish" && purpose !== "yank" && purpose !== "delete") ||
+    (purpose !== "pull" && purpose !== "publish" && !isAdminPurpose(purpose)) ||
     typeof nonce !== "string"
   ) {
     return null;
@@ -266,7 +266,7 @@ export async function readLoginSession(
     if (!Array.isArray(scopes)) return null;
     session.scopes = scopes as PublishScope[];
   }
-  if (purpose === "yank" || purpose === "delete") {
+  if (isAdminPurpose(purpose)) {
     if (!Array.isArray(ops)) return null;
     session.ops = ops as AdminOp[];
   }
@@ -340,8 +340,8 @@ export function approvalProblem(
 ): string | null {
   // A pull login carries the `read` role and a publish login the `publish` role: the credential
   // must hold it and, when the `login` secret has a scope, the scope must include it. A yank or
-  // delete login is approved by an `admin` credential, or by one that holds the `yank` or
-  // `delete` role and whose grants of that role cover every operation.
+  // delete login is approved by an `admin` credential, or by one that holds the `yank`,
+  // `delete` or `deprecate` role and whose grants of that role cover every operation.
   if (isAdminPurpose(session.purpose)) return adminApprovalProblem(env, session, record, entry);
   const role: Kind = session.purpose === "pull" ? "read" : "publish";
   const verb = role === "read" ? "download" : "publish";

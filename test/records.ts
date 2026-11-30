@@ -14,6 +14,7 @@ export function roleGrants(kind: Kind, grants: Grant[] = []): RoleGrants {
     publish: kind === "publish" ? grants : [],
     yank: kind === "yank" ? grants : [],
     delete: kind === "delete" ? grants : [],
+    deprecate: kind === "deprecate" ? grants : [],
   };
 }
 

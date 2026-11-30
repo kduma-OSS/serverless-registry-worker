@@ -279,6 +279,7 @@ describe("credentials", () => {
       publish_grants: [],
       yank_grants: [],
       delete_grants: [],
+      deprecate_grants: [],
     });
     expect(JSON.stringify(res)).not.toContain("sha256:");
     const parsed = parseToken(res.token ?? "");

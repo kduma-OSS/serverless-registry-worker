@@ -36,7 +36,7 @@ function input(overrides: Partial<HandoverInput> = {}): HandoverInput {
     login: "acme-ci",
     secret: { kind: "key", token: TOKEN },
     roles: ["read"],
-    grants: { read, publish, yank: [], delete: [] },
+    grants: { read, publish, yank: [], delete: [], deprecate: [] },
     expires: null,
     adapterOf: (eco) => ADAPTERS[eco],
     ...overrides,
@@ -89,15 +89,15 @@ describe("the message for a key secret", () => {
 
   it("leaves out the note about dependencies when no grant opens them", () => {
     const message = text({
-      grants: { read: [read[1] as Grant], publish: [], yank: [], delete: [] },
+      grants: { read: [read[1] as Grant], publish: [], yank: [], delete: [], deprecate: [] },
     });
     expect(message).not.toContain("depend on");
   });
 
   it("says when nothing is granted yet", () => {
-    expect(text({ grants: { read: [], publish: [], yank: [], delete: [] } })).toContain(
-      "No packages are granted to this login yet.",
-    );
+    expect(
+      text({ grants: { read: [], publish: [], yank: [], delete: [], deprecate: [] } }),
+    ).toContain("No packages are granted to this login yet.");
   });
 
   it("explains publish access and how to publish with sreg", () => {
@@ -133,7 +133,7 @@ describe("the message for a key secret", () => {
 
   it("only mentions the roles the secret may use", () => {
     const blocks = handoverBlocks(
-      input({ roles: ["read"], grants: { read, publish, yank: [], delete: [] } }),
+      input({ roles: ["read"], grants: { read, publish, yank: [], delete: [], deprecate: [] } }),
     );
     expect(handoverText(blocks)).not.toContain("acme/sdk");
   });
@@ -184,7 +184,7 @@ describe("every ecosystem", () => {
       versions: "*",
     }));
     const blocks = handoverBlocks(
-      input({ grants: { read: grants, publish: [], yank: [], delete: [] } }),
+      input({ grants: { read: grants, publish: [], yank: [], delete: [], deprecate: [] } }),
     );
     const found = headings(blocks).filter((h) => h.startsWith("Using "));
     expect(found).toHaveLength(ECOS.length);
@@ -208,6 +208,7 @@ describe("the renderings", () => {
         publish: [],
         yank: [],
         delete: [],
+        deprecate: [],
       },
     }),
   );
@@ -287,6 +288,7 @@ describe("the section of a page", () => {
           publish: [],
           yank: [],
           delete: [],
+          deprecate: [],
         },
       }),
     ).value;

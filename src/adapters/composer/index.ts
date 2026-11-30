@@ -184,7 +184,7 @@ function p2Key(name: string, dev: boolean): string {
 }
 
 /** One expanded metadata entry: `composer.json` plus the fields the registry computes. */
-function indexEntry(m: Manifest, publicUrl: string): Json {
+function indexEntry(m: Manifest, publicUrl: string, abandoned = false): Json {
   const entry: Json = {};
   for (const [key, value] of Object.entries(m.native)) {
     if (!COMPUTED_FIELDS.has(key)) entry[key] = value;
@@ -198,6 +198,7 @@ function indexEntry(m: Manifest, publicUrl: string): Json {
     url: distUrl(publicUrl, m.name, m.version),
     ...(archive === null ? {} : { reference: archive.sha256 }),
   };
+  if (abandoned) entry.abandoned = true;
   return entry;
 }
 
@@ -243,10 +244,13 @@ function parseManifest(input: PublishInit): Manifest {
 }
 
 function buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): IndexFile[] {
-  const entries = manifests
-    .filter((m) => !m.yanked && m.name === name)
+  const visible = manifests.filter((m) => !m.yanked && m.name === name);
+  // Composer has no per-version deprecation, only a package that is `abandoned`: a package is
+  // marked so when every one of its versions is deprecated.
+  const abandoned = visible.length > 0 && visible.every((m) => m.deprecated !== undefined);
+  const entries = visible
     .sort((a, b) => compareComposerVersions(b.version, a.version))
-    .map((m) => indexEntry(m, ctx.publicUrl));
+    .map((m) => indexEntry(m, ctx.publicUrl, abandoned));
   return [
     {
       key: p2Key(name, false),

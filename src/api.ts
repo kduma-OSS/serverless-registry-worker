@@ -89,7 +89,7 @@ interface ApiRoute {
    * route answers `403`. `"any"`: the route is open to it. Otherwise the operation the token
    * must have approved for the `eco`, `name` (and, with `version`, `version`) of the path.
    */
-  ops?: "any" | { op: "yank" | "delete"; version: boolean };
+  ops?: "any" | { op: "yank" | "delete" | "deprecate"; version: boolean };
   handler: (c: ApiContext) => Promise<ApiResult> | ApiResult;
 }
 
@@ -97,9 +97,10 @@ const ok = (body: unknown): ApiResult => ({ status: 200, body });
 const created = (body: unknown): ApiResult => ({ status: 201, body });
 
 const ADMIN: readonly Kind[] = ["admin"];
-const READERS: readonly Kind[] = ["read", "admin", "yank", "delete"];
+const READERS: readonly Kind[] = ["read", "admin", "yank", "delete", "deprecate"];
 const YANKERS: readonly Kind[] = ["admin", "yank"];
 const DELETERS: readonly Kind[] = ["admin", "delete"];
+const DEPRECATORS: readonly Kind[] = ["admin", "deprecate"];
 const PUBLISHERS: readonly Kind[] = ["publish"];
 
 const p = (c: ApiContext, name: string): string => c.params[name] ?? "";
@@ -112,7 +113,7 @@ const p = (c: ApiContext, name: string): string => c.params[name] ?? "";
 function kindHintFor(auth: ApiRoute["auth"]): KindHint {
   if (auth === "none" || auth === "any") return "read";
   if (auth.includes("publish")) return "publish";
-  if (auth === YANKERS || auth === DELETERS) return auth;
+  if (auth === YANKERS || auth === DELETERS || auth === DEPRECATORS) return auth;
   return auth.length > 0 && auth.every((kind) => kind === "admin") ? "admin" : "read";
 }
 
@@ -123,7 +124,7 @@ function kindHintFor(auth: ApiRoute["auth"]): KindHint {
  */
 function requireMayModify(
   c: ApiContext,
-  op: "yank" | "delete",
+  op: "yank" | "delete" | "deprecate",
   eco: string,
   name: string,
   version?: string,
@@ -163,6 +164,7 @@ const routes = new Router<ApiRoute>()
           ...(roles.includes("publish") ? { publish: grants.publish } : {}),
           ...(roles.includes("yank") ? { yank: grants.yank } : {}),
           ...(roles.includes("delete") ? { delete: grants.delete } : {}),
+          ...(roles.includes("deprecate") ? { deprecate: grants.deprecate } : {}),
         },
         ...(scopes === undefined ? {} : { scopes }),
         ...(ops === undefined ? {} : { ops }),
@@ -214,8 +216,10 @@ const routes = new Router<ApiRoute>()
     },
   })
   .add("POST", "/api/v1/packages/:eco/:name/:version/deprecate", {
-    auth: ADMIN,
+    auth: DEPRECATORS,
+    ops: { op: "deprecate", version: true },
     handler: async (c) => {
+      requireMayModify(c, "deprecate", p(c, "eco"), p(c, "name"), p(c, "version"));
       const message = c.body.message;
       if (typeof message !== "string") {
         throw new ValidationError("invalid_request", "`message` must be a string.");
@@ -235,9 +239,11 @@ const routes = new Router<ApiRoute>()
     },
   })
   .add("DELETE", "/api/v1/packages/:eco/:name/:version/deprecate", {
-    auth: ADMIN,
-    handler: async (c) =>
-      ok(
+    auth: DEPRECATORS,
+    ops: { op: "deprecate", version: true },
+    handler: async (c) => {
+      requireMayModify(c, "deprecate", p(c, "eco"), p(c, "name"), p(c, "version"));
+      return ok(
         await deprecate(
           c.env,
           p(c, "eco"),
@@ -248,7 +254,8 @@ const routes = new Router<ApiRoute>()
           c.now,
           c.publicUrl,
         ),
-      ),
+      );
+    },
   })
   .add("DELETE", "/api/v1/packages/:eco/:name/:version", {
     auth: DELETERS,
@@ -370,8 +377,8 @@ async function identify(
 }
 
 /**
- * An admin login token (docs/api.md 2.6) carries the `admin` role but may only perform the yank
- * and delete operations it was approved for, and `whoami`: every other route answers `403`.
+ * An admin login token (docs/api.md 2.6) carries the `admin` role but may only perform the yank,
+ * delete and deprecate operations it was approved for, and `whoami`: every other route answers `403`.
  */
 function checkOps(
   env: Env,
