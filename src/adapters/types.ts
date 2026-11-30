@@ -307,8 +307,16 @@ export interface Snippet {
 
 /** Context passed to {@link Adapter.buildIndex}. */
 export interface IndexContext {
-  /** `PUBLIC_URL` without a trailing slash. */
+  /**
+   * `PUBLIC_URL` without a trailing slash; for a request under `/public` (docs/api.md 13), the
+   * base of the anonymous entry point, `<PUBLIC_URL>/public`.
+   */
   publicUrl: string;
+  /**
+   * The request is served under `/public`, to the anonymous identity: documents that tell the
+   * client whether to authenticate (cargo's `auth-required`) say that it need not.
+   */
+  public?: boolean;
   /** Ecosystem-specific package metadata kept outside the manifests (e.g. npm dist-tags). */
   meta?: Record<string, unknown>;
 }
@@ -408,13 +416,40 @@ export interface Adapter {
     allowed: (name: string, version: string) => boolean,
     route?: IndexRoute,
   ): unknown;
-  /** Configuration snippets for the home page. */
-  clientConfig(baseUrl: string, token: string, packages: string[]): Snippet[];
+  /**
+   * Points the URLs of the registry in a stored index file (the parsed JSON, otherwise its
+   * text; `key` is its R2 key) at `base`, the anonymous entry point `<PUBLIC_URL>/public`,
+   * before it is filtered or read for a listing of a request under `/public` (docs/api.md
+   * 13). Stored indexes keep the private URLs, built from whatever `PUBLIC_URL` was at publish
+   * time; {@link rebaseUrl} keeps the path and replaces the origin. Adapters whose indexes hold
+   * no URLs (cargo, maven) need not implement it.
+   */
+  rebaseIndex?(body: unknown, base: string, key: string): unknown;
+  /**
+   * Configuration snippets for the panel. `baseUrl` is `PUBLIC_URL`; with a `token` they set up
+   * the private routes with it, with `null` they set up the anonymous entry point
+   * `<baseUrl><publicPrefix>` (default `/public`, docs/api.md 13) without any credential, for
+   * the public package pages; on a public repository's host `baseUrl` is the host and
+   * `publicPrefix` is `""` (docs/api.md 13.3).
+   */
+  clientConfig(
+    baseUrl: string,
+    token: string | null,
+    packages: string[],
+    publicPrefix?: string,
+  ): Snippet[];
   /**
    * Snippets that get exactly one version of a package (`name` as published), for the panel's
-   * version page: an install command or a pinned dependency. They need no token. Optional.
+   * version page: an install command or a pinned dependency. They need no token; `anonymous`
+   * asks for the variant of the public entry point. Optional.
    */
-  versionSnippets?(baseUrl: string, name: string, version: string): Snippet[];
+  versionSnippets?(
+    baseUrl: string,
+    name: string,
+    version: string,
+    anonymous?: boolean,
+    publicPrefix?: string,
+  ): Snippet[];
   /** Whether a version satisfies a constraint in the ecosystem's syntax. */
   satisfies(version: string, constraint: string): boolean;
   /**
@@ -435,6 +470,56 @@ export interface Adapter {
    * names that exist in this registry; `[]` when the ecosystem has no dependencies.
    */
   dependencies(m: Manifest): Dependency[];
+}
+
+/** Path prefix of the anonymous entry point of the read protocols (docs/api.md 13). */
+export const PUBLIC_PREFIX = "/public";
+
+/**
+ * A URL of the registry moved under `base` (docs/api.md 13): `https://old.example/npm/x` with
+ * the base `https://registry.example/public` becomes `https://registry.example/public/npm/x`.
+ * The path, query and fragment are kept; a value that is not an absolute URL is returned as it
+ * is. The registry is served from the root of its origin, so the stored path is the route
+ * itself (a `PUBLIC_URL` with a path is not supported: its path would be kept twice).
+ */
+export function rebaseUrl(url: string, base: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  return `${base}${parsed.pathname}${parsed.search}${parsed.hash}`;
+}
+
+/**
+ * A shallow copy of `value` with each named field that is a string moved under `base` by
+ * {@link rebaseUrl}; `value` itself is never changed. Anything that is not a JSON object is
+ * returned as it is. For the adapters' {@link Adapter.rebaseIndex}.
+ */
+export function rebaseFields(value: unknown, fields: readonly string[], base: string): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...record };
+  for (const field of fields) {
+    const url = record[field];
+    if (typeof url === "string") out[field] = rebaseUrl(url, base);
+  }
+  return out;
+}
+
+/**
+ * The path of a base URL without a trailing slash, for root-relative URLs: `""` for
+ * `https://registry.example`, `/public` for `https://registry.example/public`.
+ */
+export function basePath(base: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    return "";
+  }
+  return parsed.pathname.replace(/\/+$/, "");
 }
 
 /**

@@ -51,6 +51,18 @@ describe("configure-wrangler", () => {
     assert.deepEqual(written.routes, [{ pattern: "packages.example.com", custom_domain: true }]);
   });
 
+  it("adds and removes custom domains with --domains", () => {
+    const root = fresh();
+    run(["--root", root, "--domains", "a.example.com, b.example.com"]);
+    assert.deepEqual(
+      config(root).routes.map((r) => r.pattern),
+      ["a.example.com", "b.example.com"],
+    );
+    const result = run(["--root", root, "--domains", "b.example.com", "--domains-mode", "remove"]);
+    assert.deepEqual(result.changes, ["routes -= b.example.com"]);
+    assert.deepEqual(config(root).routes, [{ pattern: "a.example.com", custom_domain: true }]);
+  });
+
   it("writes the jurisdiction of the bucket", () => {
     const root = fresh();
     const result = run(["--root", root, "--r2-bucket", "my-bucket", "--r2-jurisdiction", "eu"]);

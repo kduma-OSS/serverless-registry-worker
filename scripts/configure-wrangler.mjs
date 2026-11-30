@@ -4,9 +4,14 @@
 //
 //   node scripts/configure-wrangler.mjs [--worker-name <name>] [--r2-bucket <bucket>]
 //                                       [--r2-jurisdiction eu|fedramp|none]
-//                                       [--kv-namespace-id <id>] [--route <host>]
+//                                       [--kv-namespace-id <id>] [--domains <hosts>]
+//                                       [--domains-mode add|replace|remove]
+//                                       [--route <host>]
 //                                       [--dry-run] [--root <dir>]
 //
+// --domains takes host names separated by commas and/or spaces (custom domains); the mode
+// (default add) adds them to, replaces or removes them from the routes. --route is the old
+// single-domain form: it replaces the routes with that one host.
 // Settings that are empty or left out stay as they are. It prints JSON with the changes made
 // (or, with --dry-run, that would be made). See docs/deployment.md ("Configure bindings").
 // No dependencies: only Node's standard library.
@@ -23,6 +28,8 @@ const OPTIONS = {
   "r2-bucket": "r2Bucket",
   "r2-jurisdiction": "r2Jurisdiction",
   "kv-namespace-id": "kvNamespaceId",
+  domains: "domains",
+  "domains-mode": "domainsMode",
   route: "route",
 };
 

@@ -21,6 +21,7 @@
 import { ValidationError } from "../../core/errors";
 import { fileKey, indexKey } from "../../core/storage";
 import {
+  PUBLIC_PREFIX,
   RawIndexBody,
   type Adapter,
   type Dependency,
@@ -556,7 +557,69 @@ function settingsXml(username: string, password: string): string {
   );
 }
 
-function clientConfig(baseUrl: string, token: string, packages: string[]): Snippet[] {
+/**
+ * The anonymous configuration (docs/api.md 13.2): the `/public/maven` repository without
+ * credentials, for Maven and Gradle.
+ */
+function publicConfig(baseUrl: string, packages: string[], prefix: string): Snippet[] {
+  const repository = `${baseUrl.replace(/\/+$/, "")}${prefix}/maven`;
+  const coords = splitCoordinates([...packages].sort()[0] ?? "") ?? {
+    groupId: "com.acme",
+    artifactId: "sdk",
+  };
+  return [
+    {
+      title: "Maven repository",
+      description:
+        "Add the registry's public entry point and the dependency to pom.xml; no credentials are needed.",
+      group: "Build tool",
+      variant: "Maven",
+      filename: "pom.xml",
+      language: "xml",
+      body:
+        `<repositories>\n` +
+        `  <repository>\n` +
+        `    <id>sreg-public</id>\n` +
+        `    <url>${xmlText(repository)}</url>\n` +
+        `  </repository>\n` +
+        `</repositories>\n\n` +
+        `<dependencies>\n` +
+        `  <dependency>\n` +
+        `    <groupId>${coords.groupId}</groupId>\n` +
+        `    <artifactId>${coords.artifactId}</artifactId>\n` +
+        `    <version>1.0.0</version>\n` +
+        `  </dependency>\n` +
+        `</dependencies>\n`,
+    },
+    {
+      title: "Gradle (Kotlin DSL)",
+      description:
+        "With Gradle, add the public entry point and the dependency to build.gradle.kts; limiting the repository to the group keeps Gradle from asking it for other packages.",
+      group: "Build tool",
+      variant: "Gradle",
+      filename: "build.gradle.kts",
+      language: "kotlin",
+      body:
+        `repositories {\n` +
+        `    maven {\n` +
+        `        url = uri("${repository}")\n` +
+        `        content { includeGroup("${coords.groupId}") }\n` +
+        `    }\n` +
+        `}\n\n` +
+        `dependencies {\n` +
+        `    implementation("${coords.groupId}:${coords.artifactId}:1.0.0")\n` +
+        `}\n`,
+    },
+  ];
+}
+
+function clientConfig(
+  baseUrl: string,
+  token: string | null,
+  packages: string[],
+  publicPrefix: string = PUBLIC_PREFIX,
+): Snippet[] {
+  if (token === null) return publicConfig(baseUrl, packages, publicPrefix);
   const repository = `${baseUrl.replace(/\/+$/, "")}/maven`;
   const colon = token.indexOf(":");
   const login = colon === -1 ? token : token.slice(0, colon);

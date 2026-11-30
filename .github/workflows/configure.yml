@@ -1,9 +1,9 @@
 # Writes the bindings of this installation (the R2 bucket and its jurisdiction, the KV namespace,
-# the Worker's name and a custom domain) into wrangler.jsonc, commits the change to the default branch and
-# deploys it, so the bindings live in the repository and survive updates (the "Update from
-# upstream" workflow keeps them). Settings left empty stay as they are. The variables and
-# secrets of the Worker are not touched: they live in the Cloudflare dashboard. In the upstream
-# repository it skips itself. See docs/deployment.md ("Configure bindings").
+# the Worker's name and its custom domains) into wrangler.jsonc, commits the change to the
+# default branch and deploys it, so the bindings live in the repository and survive updates (the
+# "Update from upstream" workflow keeps them). Settings left empty stay as they are. The
+# variables and secrets of the Worker are not touched: they live in the Cloudflare dashboard. In
+# the upstream repository it skips itself. See docs/deployment.md ("Configure bindings").
 name: Configure bindings
 
 on:
@@ -28,10 +28,19 @@ on:
         description: ID of the KV namespace of the credentials (binding AUTH); empty lets Wrangler find or create it
         type: string
         default: ""
-      route:
-        description: Custom domain of the registry, such as packages.example.com (no path)
+      domains:
+        description: >
+          Custom domains of the registry, comma- or space-separated, such as
+          packages.example.com, repo.example.org (no path)
         type: string
         default: ""
+      domains_mode:
+        description: >
+          add keeps the domains already in wrangler.jsonc and adds these, replace writes exactly
+          this list, remove takes these out
+        type: choice
+        options: [add, replace, remove]
+        default: add
       dry_run:
         description: Only show what would change; nothing is committed or pushed
         type: boolean
@@ -57,7 +66,8 @@ jobs:
       R2_BUCKET_INPUT: ${{ inputs.r2_bucket }}
       R2_JURISDICTION: ${{ inputs.r2_jurisdiction }}
       KV_NAMESPACE_ID: ${{ inputs.kv_namespace_id }}
-      ROUTE: ${{ inputs.route }}
+      DOMAINS: ${{ inputs.domains }}
+      DOMAINS_MODE: ${{ inputs.domains_mode }}
       DRY_RUN: ${{ inputs.dry_run }}
     steps:
       - name: Refuse branches other than the default one
@@ -81,7 +91,7 @@ jobs:
           if [ -n "$R2_BUCKET_INPUT" ]; then args+=(--r2-bucket "$R2_BUCKET_INPUT"); fi
           if [ -n "$R2_JURISDICTION" ] && [ "$R2_JURISDICTION" != unchanged ]; then args+=(--r2-jurisdiction "$R2_JURISDICTION"); fi
           if [ -n "$KV_NAMESPACE_ID" ]; then args+=(--kv-namespace-id "$KV_NAMESPACE_ID"); fi
-          if [ -n "$ROUTE" ]; then args+=(--route "$ROUTE"); fi
+          if [ -n "$DOMAINS" ]; then args+=(--domains "$DOMAINS" --domains-mode "$DOMAINS_MODE"); fi
           node scripts/configure-wrangler.mjs "${args[@]}" > "$RUNNER_TEMP/configure.json"
           cat "$RUNNER_TEMP/configure.json"
           echo "changed=$(jq -r .changed "$RUNNER_TEMP/configure.json")" >> "$GITHUB_OUTPUT"
@@ -133,5 +143,8 @@ jobs:
             fi
             if [ -n "$R2_BUCKET_INPUT" ]; then
               echo "- The variable \`R2_BUCKET_NAME\` in the Cloudflare dashboard must be \`$R2_BUCKET_INPUT\` too: presigned URLs address the bucket by that name."
+            fi
+            if [ -n "$DOMAINS" ]; then
+              echo "- Every custom domain of the Worker, including the hosts of public repositories, must be in \`routes\`: a deploy manages the custom domains from that list, so a domain added only in the Cloudflare dashboard clashes with it. Add new ones with this workflow (\`domains_mode: add\`)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

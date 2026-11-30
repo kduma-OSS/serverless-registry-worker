@@ -85,6 +85,8 @@ export interface CredentialFormValues {
   /** `login` only: whether a one-time code is required. */
   totp: boolean;
   description: string;
+  /** With the `read` role: whether it reads with the public grants too (`include_public`). */
+  includePublic: boolean;
 }
 
 /** The values of the "add a secret" form, kept when it is shown again after an error. */
@@ -112,7 +114,7 @@ export interface SecretFormValues {
 const NEW_GRANT: Grant = { eco: "composer", package: "", versions: "*", transitive: true };
 
 /** The script of the text view of the grants (`public/grants.js`), loaded where grants are edited. */
-const GRANTS_SCRIPT = "/grants.js";
+export const GRANTS_SCRIPT = "/grants.js";
 
 const FORM_ERROR = markup`<p class="error" role="alert" data-form-error hidden></p>`;
 
@@ -133,18 +135,21 @@ export function grantRow(
   grant?: Grant,
   key = "",
   prefix = "",
+  opens = true,
 ): SafeHtml {
   const options = ecosystems.map(
     (eco) =>
       markup`<option value="${eco}"${attr("selected", grant?.eco === eco)}>${ECO_NAMES[eco]}</option>`,
   );
-  const transitive = grant === undefined || grant.transitive !== false;
+  // A new row opens dependencies like the list's default (off for the public grants).
+  const transitive = grant === undefined ? opens : grant.transitive !== false;
   return markup`<div class="grant-row" data-grant-row>
 <input type="hidden" name="${prefix}grant" value="${key}" data-grant-key>
 <select name="${prefix}grant_eco" data-field="eco" aria-label="Ecosystem">${options}</select>
 <input type="text" name="${prefix}grant_package" data-field="package" aria-label="Package" placeholder="acme/* or a package name" spellcheck="false" value="${grant?.package ?? ""}">
 <input type="text" name="${prefix}grant_versions" data-field="versions" aria-label="Versions" placeholder="*" spellcheck="false" value="${grant?.versions ?? "*"}">
 <label class="inline" data-transitive><input type="checkbox" name="${prefix}grant_transitive" value="${key}" data-field="transitive"${attr("checked", transitive)}> transitive</label>
+<label class="inline" data-dependency><input type="checkbox" name="${prefix}grant_dependency" value="${key}" data-field="dependency"${attr("checked", grant?.dependency === true)}> dependency</label>
 <button type="button" class="danger small" data-remove-grant>Remove</button>
 </div>`;
 }
@@ -156,16 +161,23 @@ export function grantRow(
  * which `app.js` and `grants.js` also give to the rows they add. The fieldset is named by the
  * heading `headingId` of the page or of the form.
  */
-function grantsFieldset(
+export function grantsFieldset(
   ecosystems: readonly Eco[],
   grants: readonly Grant[],
   role: GrantRole,
   headingId: string,
   hidden = false,
+  options: { transitiveDefault?: boolean; prefix?: string } = {},
 ): SafeHtml {
-  const rows = grants.map((g, i) => grantRow(ecosystems, g, String(i), `${role}_`));
-  return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}" aria-labelledby="${headingId}"${attr("hidden", hidden)}>
-<p class="hint">Package: an exact name or a pattern ending in <code>*</code>. Versions: a constraint in the ecosystem's syntax, <code>*</code> for all.<span data-transitive> Transitive: also open the package's dependencies in this registry.</span></p>
+  // The public grants open no dependencies unless told to (docs/api.md 6.25).
+  const opens = options.transitiveDefault ?? true;
+  const prefix = options.prefix ?? `${role}_`;
+  const rows = grants.map((g, i) => grantRow(ecosystems, g, String(i), prefix, opens));
+  const suffixHint = opens
+    ? markup`<span data-transitive> Add <code>:false</code> to leave the dependencies closed.</span>`
+    : markup`<span data-transitive> Add <code>:true</code> to open the dependencies too.</span>`;
+  return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}"${opens ? "" : markup` data-transitive-default="false"`} aria-labelledby="${headingId}"${attr("hidden", hidden)}>
+<p class="hint">Package: an exact name or a pattern ending in <code>*</code>. Versions: a constraint in the ecosystem's syntax, <code>*</code> for all.<span data-transitive> Transitive: also open the package's dependencies in this registry${opens ? "" : " (off by default)"}. Dependency: the package is granted for the packages that need it, so the lists leave it out and show it under their dependencies.</span></p>
 <div class="grants-tools"><button type="button" class="secondary small" data-grants-toggle hidden>Edit as text</button></div>
 <div data-grants-rows-pane>
 <div data-grant-rows>${rows}</div>
@@ -174,7 +186,7 @@ function grantsFieldset(
 <div data-grants-text-pane hidden>
 <p class="error" role="alert" data-grants-text-error hidden></p>
 <textarea class="grants-text" data-grants-text rows="8" aria-label="Grants as text" spellcheck="false" placeholder="npm:@acme/sdk:^2.0"></textarea>
-<p class="hint">One grant per line: <code>eco:package[:versions[:transitive]]</code>, as in <code>sreg</code>. Versions default to <code>*</code>.<span data-transitive> Add <code>:false</code> to leave the dependencies closed.</span> Empty lines and lines starting with <code>#</code> are ignored.</p>
+<p class="hint">One grant per line: <code>eco:package[:versions[:transitive]][:dependency]</code>, as in <code>sreg</code>. Versions default to <code>*</code>.${suffixHint} Empty lines and lines starting with <code>#</code> are ignored.</p>
 </div>
 </fieldset>`;
 }
@@ -214,8 +226,8 @@ function roleToggles(label: string, selected: readonly Kind[], idPrefix: string)
   return toggles("roles", label, ROLE_TOGGLES, selected, { idPrefix });
 }
 
-function grantTemplate(ecosystems: readonly Eco[]): SafeHtml {
-  return markup`<template id="grant-row">${grantRow(ecosystems)}</template>`;
+export function grantTemplate(ecosystems: readonly Eco[], opens = true): SafeHtml {
+  return markup`<template id="grant-row">${grantRow(ecosystems, undefined, "", "", opens)}</template>`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -338,6 +350,7 @@ export function newCredentialPage(ctx: PageContext, data: NewCredentialData): st
     firstSecret: "none",
     totp: false,
     description: "",
+    includePublic: true,
   };
   const grantsOf = (role: GrantRole) => {
     const list = values.grants[role];
@@ -352,7 +365,7 @@ export function newCredentialPage(ctx: PageContext, data: NewCredentialData): st
   const sections = GRANT_ROLES.map((role) => {
     const shown = roles.includes(role);
     return markup`<h2 class="form-heading" id="new-${role}-grants"${attr("hidden", !shown)} data-grants-heading data-role="${role}">${grantsHeading(role)}</h2>
-${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown)}`;
+${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown)}${role === "read" ? includePublicToggle(values.includePublic, !shown) : ""}`;
   });
   return layout(
     ctx,
@@ -531,13 +544,24 @@ ${links.map(([to, title, text]) => markup`<li><a href="${to}"><strong>${title}</
 </section>`;
 }
 
+/**
+ * The "Include public packages" switch (`include_public`, docs/api.md 2.4) under the read
+ * grants; hidden with them while the read role is off.
+ */
+function includePublicToggle(checked: boolean, hidden = false): SafeHtml {
+  return markup`<div class="include-public" data-grants-heading data-role="read"${attr("hidden", hidden)}>
+<label class="inline"><input type="checkbox" name="include_public" value="1"${attr("checked", checked)}> Include public packages</label>
+<p class="hint">The packages an admin opened to anyone (Public) count as read grants of this credential too, so its token installs them from the same URLs as its other packages.</p>
+</div>`;
+}
+
 function grantsSection(credential: Credential, ecosystems: readonly Eco[]): SafeHtml {
   const { project } = credential;
   const url = apiPath("credentials", project);
   const forms = GRANT_ROLES.filter((role) => credential.roles.includes(role)).map(
     (role) => markup`<h3 id="${role}-grants">${grantsHeading(role)}</h3>
 <form class="box" data-api-form="grants" data-api-method="PATCH" data-api-url="${url}" data-grants-field="${role}_grants">
-${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`)}
+${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`)}${role === "read" ? includePublicToggle(credential.include_public) : ""}
 ${FORM_ERROR}
 <div class="form-actions"><button type="submit">Save ${role} grants</button></div>
 </form>`,

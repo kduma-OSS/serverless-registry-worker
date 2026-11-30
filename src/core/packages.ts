@@ -6,23 +6,31 @@
  * credentials may not list packages.
  */
 
-import { enabledAdapters, getAdapter } from "../adapters/index";
+import { ADAPTERS, enabledAdapters, getAdapter } from "../adapters/index";
 import type { Adapter, Eco, Manifest } from "../adapters/types";
 import type { Env } from "../env";
 import { toPackageVersion, type PackageVersion } from "./admin";
-import { hasRole, requireRole, type Identity } from "./auth";
+import { hasRole, requireRole } from "./auth";
 import {
   DependencyGraph,
+  type AccessIdentity,
   needsClosure,
   transitiveSources,
   walkDependencies,
   type VersionRef,
 } from "./closure";
 import { ValidationError } from "./errors";
-import { isAllowed, isPackageAllowed, type Grant } from "./grants";
-import { listManifests, listVersionNames, readManifest, readPackagesMeta } from "./storage";
+import { isAllowed, isDependencyOnly, isPackageAllowed, type Grant } from "./grants";
+import { withPublicGrants } from "./public";
+import {
+  listManifests,
+  listVersionNames,
+  readManifest,
+  readPackagesMeta,
+  type DepsGraph,
+} from "./storage";
 
-export type PackagesEnv = Pick<Env, "R2_BUCKET" | "ECOSYSTEMS">;
+export type PackagesEnv = Pick<Env, "R2_BUCKET" | "ECOSYSTEMS" | "AUTH">;
 
 /** A package that a grant opens transitively (docs/api.md 5.3 and 6.6). */
 export interface PackageDependency {
@@ -44,8 +52,13 @@ export interface PackageView {
   versions: PackageVersion[];
   /** Composer: every non-yanked version is deprecated, so `p2` marks the package abandoned. */
   abandoned?: true;
-  /** `read` only: what the package's grant opens transitively, sorted by name. */
+  /**
+   * `read` only: what the package's grant opens transitively, and the packages its versions
+   * depend on that the caller's dependency grants open, sorted by name.
+   */
   dependencies?: PackageDependency[];
+  /** `read` only: the caller's grants open it only as a dependency (docs/api.md 5.1, 6.6). */
+  dependency?: boolean;
 }
 
 /** A package as the admin's list shows it: the versions, highest first, and whether the top one is yanked. */
@@ -53,6 +66,37 @@ export interface PackageSummary {
   eco: Eco;
   name: string;
   versions: { version: string; yanked?: boolean }[];
+  /** Whether a public grant covers one of the listed versions: the "public" badge of the lists. */
+  public?: boolean;
+  /** The public registries whose grants do: "default", or a repository's name. */
+  publicIn?: string[];
+  /**
+   * The caller's grants open it only as a dependency (docs/api.md 5.1): the lists show it on
+   * request, and it appears under the dependencies of the packages that need it.
+   */
+  dependency?: boolean;
+  /**
+   * A consumer sees it only through the public grants (`include_public`), not through a grant
+   * of its own: the consumer's list shows it apart, under "Public packages".
+   */
+  publicOnly?: boolean;
+}
+
+/**
+ * The summaries of a consumer's list with `publicOnly` set on each public package (`public`,
+ * see `markPublic`) that none of the identity's own `read` grants covers in a listed version.
+ */
+export function markPublicOnly<T extends PackageSummary>(
+  identity: AccessIdentity,
+  packages: readonly T[],
+): T[] {
+  const own = hasRole(identity, "read") ? identity.grants.read : [];
+  return packages.map((p) => {
+    if (p.public !== true) return p;
+    const { satisfies } = ADAPTERS[p.eco];
+    const mine = p.versions.some((v) => isAllowed(own, p.eco, p.name, v.version, satisfies));
+    return mine ? p : { ...p, publicOnly: true };
+  });
 }
 
 function byteOrder(a: string, b: string): number {
@@ -64,20 +108,20 @@ function byteOrder(a: string, b: string): number {
  * `delete` and `deprecate` roles their own grants, so that they see what they may clean up (no dependencies).
  * Only roles the caller may use count: a secret scoped to `yank` does not see by `read` grants.
  */
-function listingGrants(identity: Identity): Grant[] {
+function listingGrants(identity: AccessIdentity): Grant[] {
   return (["read", "yank", "delete", "deprecate"] as const).flatMap((role) =>
     hasRole(identity, role) ? identity.grants[role] : [],
   );
 }
 
 /** Whether the caller may see the package at all (any version). */
-function mayList(identity: Identity, eco: Eco, name: string): boolean {
+function mayList(identity: AccessIdentity, eco: Eco, name: string): boolean {
   return hasRole(identity, "admin") || isPackageAllowed(listingGrants(identity), eco, name);
 }
 
 /** The manifests of a package the caller may see, lowest version first; yanked ones included. */
 function visibleManifests(
-  identity: Identity,
+  identity: AccessIdentity,
   adapter: Adapter,
   manifests: readonly Manifest[],
 ): Manifest[] {
@@ -121,13 +165,74 @@ function reachedFrom(
     }));
 }
 
-/** The packages and versions that the transitive grants covering a package open from it. */
+/**
+ * The dependency graph restricted to the versions `readable` admits: a walk over it never
+ * passes through, nor reports the constraints of, a version the caller cannot read.
+ */
+function readableGraph(
+  graph: DependencyGraph,
+  readable: (name: string, version: string) => boolean,
+): DependencyGraph {
+  const kept: DepsGraph = {};
+  for (const [name, versions] of Object.entries(graph.graph)) {
+    const entries = Object.entries(versions).filter(([version]) => readable(name, version));
+    if (entries.length > 0) kept[name] = Object.fromEntries(entries);
+  }
+  return new DependencyGraph(graph.adapter, kept);
+}
+
+/** The caller's `read` grants that are dependency grants (docs/api.md 5.1) of the ecosystem. */
+function dependencyGrants(identity: AccessIdentity, eco: Eco): Grant[] {
+  if (!hasRole(identity, "read")) return [];
+  return identity.grants.read.filter((g) => g.eco === eco && g.dependency === true);
+}
+
+/**
+ * What a package's dependencies list shows (docs/api.md 6.6): the packages and versions that
+ * the transitive grants covering the package open from it, and the packages its visible
+ * versions depend on, directly or not, in the versions the caller's dependency grants open.
+ */
 function dependenciesOf(
   graph: DependencyGraph,
-  identity: Identity,
+  identity: AccessIdentity,
   name: string,
+  visible: readonly string[],
 ): PackageDependency[] {
-  return reachedFrom(graph, name, transitiveSources(graph, identity, name));
+  const sources = transitiveSources(graph, identity, name);
+  const opened = reachedFrom(graph, name, sources);
+  const grants = dependencyGrants(identity, graph.adapter.eco);
+  if (grants.length === 0) return opened;
+  // The transitive grants already followed every visible version: nothing more to add.
+  if (visible.every((v) => sources.some((s) => s.version === v))) return opened;
+  const { eco, satisfies } = graph.adapter;
+  const stored = graph.resolve(name) ?? name;
+  // Follow only versions the caller may read, so that nothing is learnt through a package it
+  // cannot see; keep the versions its dependency grants open.
+  const readable = (pkg: string, version: string) =>
+    isAllowed(identity.grants.read, eco, pkg, version, satisfies);
+  const reached = reachedFrom(
+    readableGraph(graph, readable),
+    stored,
+    visible.map((version) => ({ name: stored, version })),
+  ).flatMap((dep) => {
+    const versions = dep.versions.filter((v) => isAllowed(grants, eco, dep.name, v, satisfies));
+    return versions.length === 0 ? [] : [{ ...dep, versions }];
+  });
+  const byName = new Map(opened.map((dep) => [dep.name, dep]));
+  for (const dep of reached) {
+    const known = byName.get(dep.name);
+    if (known === undefined) {
+      byName.set(dep.name, dep);
+      continue;
+    }
+    const compare = graph.adapter.compareVersions;
+    byName.set(dep.name, {
+      name: dep.name,
+      constraints: [...new Set([...known.constraints, ...dep.constraints])],
+      versions: [...new Set([...known.versions, ...dep.versions])].sort((a, b) => compare(b, a)),
+    });
+  }
+  return [...byName.values()].sort((a, b) => byteOrder(a.name, b.name));
 }
 
 /**
@@ -149,17 +254,19 @@ export async function allDependencies(
 /** The dependency graph when the identity has transitive grants in the ecosystem, else `null`. */
 async function graphFor(
   env: PackagesEnv,
-  identity: Identity,
+  identity: AccessIdentity,
   adapter: Adapter,
 ): Promise<DependencyGraph | null> {
-  return needsClosure(identity, adapter.eco) ? DependencyGraph.load(env, adapter) : null;
+  return needsClosure(identity, adapter.eco) || dependencyGrants(identity, adapter.eco).length > 0
+    ? DependencyGraph.load(env, adapter)
+    : null;
 }
 
 async function packageView(
   env: PackagesEnv,
   adapter: Adapter,
   graph: DependencyGraph | null,
-  identity: Identity,
+  identity: AccessIdentity,
   name: string,
 ): Promise<PackageView> {
   const manifests = await listManifests(env, adapter.eco, name, adapter.compareVersions);
@@ -175,7 +282,14 @@ async function packageView(
     view.abandoned = true;
   }
   if (hasRole(identity, "read") && view.versions.length > 0) {
-    view.dependencies = graph === null ? [] : dependenciesOf(graph, identity, name);
+    const names = view.versions.map((v) => v.version);
+    view.dependencies = graph === null ? [] : dependenciesOf(graph, identity, name, names);
+    if (
+      !hasRole(identity, "admin") &&
+      isDependencyOnly(listingGrants(identity), adapter.eco, name, names, adapter.satisfies)
+    ) {
+      view.dependency = true;
+    }
   }
   return view;
 }
@@ -186,9 +300,10 @@ async function packageView(
  */
 export async function listPackages(
   env: PackagesEnv,
-  identity: Identity,
+  caller: AccessIdentity,
 ): Promise<{ packages: PackageView[] }> {
-  requireRole(identity, "read", "admin", "yank", "delete", "deprecate");
+  requireRole(caller, "read", "admin", "yank", "delete", "deprecate");
+  const identity = await withPublicGrants(env, caller);
   const meta = await readPackagesMeta(env);
   const adapters = enabledAdapters(env).sort((a, b) => byteOrder(a.eco, b.eco));
   const packages: PackageView[] = [];
@@ -213,11 +328,12 @@ export async function listPackages(
  */
 export async function getPackage(
   env: PackagesEnv,
-  identity: Identity,
+  caller: AccessIdentity,
   eco: string,
   name: string,
 ): Promise<PackageView> {
-  requireRole(identity, "read", "admin", "yank", "delete", "deprecate");
+  requireRole(caller, "read", "admin", "yank", "delete", "deprecate");
+  const identity = await withPublicGrants(env, caller);
   const notFound = new ValidationError("not_found", "Package not found.");
   const adapter = getAdapter(env, eco);
   if (adapter === null) throw notFound;
@@ -242,9 +358,10 @@ export async function getPackage(
  */
 export async function listPackageSummaries(
   env: PackagesEnv,
-  identity: Identity,
+  caller: AccessIdentity,
 ): Promise<PackageSummary[]> {
-  requireRole(identity, "read", "admin", "yank", "delete", "deprecate");
+  requireRole(caller, "read", "admin", "yank", "delete", "deprecate");
+  const identity = await withPublicGrants(env, caller);
   const meta = await readPackagesMeta(env);
   const admin = hasRole(identity, "admin");
   const summaries: PackageSummary[] = [];
@@ -276,12 +393,17 @@ export async function listPackageSummaries(
           if (manifest !== null) listed = listedName(adapter, name, [manifest]);
           yanked = manifest?.yanked ?? false;
         }
+        const dependency =
+          !admin &&
+          hasRole(identity, "read") &&
+          isDependencyOnly(listingGrants(identity), adapter.eco, name, versions, adapter.satisfies);
         return {
           eco: adapter.eco,
           name: listed,
           versions: versions
             .reverse()
             .map((version, i) => (i === 0 ? { version, yanked } : { version })),
+          ...(dependency ? { dependency: true } : {}),
         };
       }),
     );

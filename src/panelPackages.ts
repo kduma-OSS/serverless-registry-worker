@@ -11,12 +11,13 @@
 import { getAdapter } from "./adapters/index";
 import type { Adapter, Manifest } from "./adapters/types";
 import { toPackageVersion } from "./core/admin";
-import { hasRole, type Identity } from "./core/auth";
-import { accessFor, allowsVersion } from "./core/closure";
+import { hasRole } from "./core/auth";
+import { accessFor, allowsVersion, type AccessIdentity } from "./core/closure";
 import { presignConfig } from "./core/config";
 import { ValidationError } from "./core/errors";
 import { foldCase } from "./core/grants";
 import { allDependencies, getPackage, type PackageView } from "./core/packages";
+import { withPublicGrants } from "./core/public";
 import { presignGet } from "./core/presign";
 import { fileKey, listManifests, readManifest } from "./core/storage";
 import type { Env } from "./env";
@@ -80,7 +81,7 @@ async function packageDetails(
  */
 export async function visiblePackage(
   env: Env,
-  identity: Identity,
+  identity: AccessIdentity,
   eco: string,
   name: string,
 ): Promise<VisiblePackage | null> {
@@ -100,7 +101,7 @@ export async function visiblePackage(
     if (!isNotFound(err)) throw err;
   }
   if (!hasRole(identity, "read")) return null;
-  const access = await accessFor(env, identity, adapter.eco, adapter);
+  const access = await accessFor(env, await withPublicGrants(env, identity), adapter.eco, adapter);
   if (!access.listable(stored)) return null;
   const manifests = await listManifests(env, adapter.eco, stored, adapter.compareVersions);
   const visible = manifests.filter((m) => access.allows(m.name, m.version));
@@ -134,16 +135,19 @@ function nativeUrl(
 /** One version the identity may see, with its files; `null` otherwise. */
 export async function visibleVersion(
   env: Env,
-  identity: Identity,
+  identity: AccessIdentity,
   eco: string,
   name: string,
   version: string,
   publicUrl: string,
+  anonymous = false,
+  publicPrefix?: string,
 ): Promise<VersionPageData | null> {
   const adapter = getAdapter(env, eco);
   if (adapter === null || !hasRole(identity, "read", "admin") || version.includes("/")) return null;
   const stored = storedName(adapter, name);
-  if (!(await allowsVersion(env, identity, adapter.eco, adapter, stored, version))) return null;
+  const reader = await withPublicGrants(env, identity);
+  if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
   const manifest = await readManifest(env, adapter.eco, stored, version);
   if (manifest === null) return null;
   const files: VersionFile[] = manifest.files.map((file) => {
@@ -160,7 +164,8 @@ export async function visibleVersion(
     ...(manifest.deprecated === undefined ? {} : { deprecated: manifest.deprecated }),
     files,
     ...(manifest.eco === "generic" ? { meta: manifest.native } : {}),
-    snippets: adapter.versionSnippets?.(publicUrl, shown, manifest.version) ?? [],
+    snippets:
+      adapter.versionSnippets?.(publicUrl, shown, manifest.version, anonymous, publicPrefix) ?? [],
   };
 }
 
@@ -176,7 +181,7 @@ function attachment(file: string): string {
  */
 export async function downloadUrl(
   env: Env,
-  identity: Identity,
+  identity: AccessIdentity,
   eco: string,
   name: string,
   version: string,
@@ -186,7 +191,8 @@ export async function downloadUrl(
   const adapter = getAdapter(env, eco);
   if (adapter === null || !hasRole(identity, "read", "admin") || version.includes("/")) return null;
   const stored = storedName(adapter, name);
-  if (!(await allowsVersion(env, identity, adapter.eco, adapter, stored, version))) return null;
+  const reader = await withPublicGrants(env, identity);
+  if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
   const manifest = await readManifest(env, adapter.eco, stored, version);
   const entry = manifest?.files.find((f) => f.name === file);
   if (manifest === null || entry === undefined) return null;

@@ -335,6 +335,28 @@ describe("buildIndex", () => {
     expect(entry).not.toHaveProperty("dist.shasum");
   });
 
+  it("emits computed SHA-1 and preserves mixed legacy metadata through filtering", () => {
+    expect(adapter.digests).toEqual(["sha1"]);
+    const versions = ["3.0.0", "2.0.0", "1.0.0"].map((v) =>
+      manifest(v, { ...fixture, dist: { shasum: "forged" } }),
+    );
+    const sha1 = "b".repeat(40);
+    for (const i of [0, 2]) {
+      const file = versions[i]?.files[0];
+      if (file !== undefined) file.digests = { sha1 };
+    }
+    const [p2] = adapter.buildIndex("acme/x", versions, { publicUrl: BASE });
+    const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
+    const entries = expand(body.packages["acme/x"] ?? []);
+    expect(entries.map((e) => (e.dist as Record<string, unknown>).shasum)).toEqual([
+      sha1,
+      undefined,
+      sha1,
+    ]);
+    const filtered = adapter.filterIndex(body, (_n, v) => v !== "3.0.0") as typeof body;
+    expect(expand(filtered.packages["acme/x"] ?? [])).toEqual(entries.slice(1));
+  });
+
   it("writes an empty list when every version is yanked", () => {
     const [p2] = adapter.buildIndex("acme/x", [manifest("1.0.0", native("a"), true)], {
       publicUrl: BASE,
@@ -442,6 +464,76 @@ describe("buildListing", () => {
       "metadata-url": "/composer/p2/%package%.json",
       "available-packages": ["acme/a", "acme/b"],
       packages: [],
+    });
+  });
+});
+
+describe("public access", () => {
+  const PUBLIC = "https://registry.example/public";
+
+  it("names the anonymous p2 files in the metadata URL under /public", () => {
+    const ctx = {
+      publicUrl: PUBLIC,
+      public: true,
+      route: { kind: "listing" as const },
+      allowed: () => true,
+      readIndex: () => Promise.resolve(null),
+    };
+    expect(adapter.buildListing?.(["acme/a"], ctx)).toMatchObject({
+      "metadata-url": "/public/composer/p2/%package%.json",
+    });
+  });
+
+  it("moves every dist URL of a stored p2 file under the base, whatever its origin", () => {
+    const versions = ["2.0.0", "1.0.0"].map((v) => manifest(v, fixture));
+    const [p2] = adapter.buildIndex("acme/x", versions, { publicUrl: "https://old.example" });
+    const body: unknown = JSON.parse(p2?.body ?? "");
+    const rebased = adapter.rebaseIndex?.(body, PUBLIC, p2?.key ?? "") as {
+      packages: Record<string, Record<string, unknown>[]>;
+    };
+    const urls = expand(rebased.packages["acme/x"] ?? []).map(
+      (e) => (e.dist as Record<string, unknown>).url,
+    );
+    expect(urls).toEqual([
+      `${PUBLIC}/composer/dist/acme/x/2.0.0.zip`,
+      `${PUBLIC}/composer/dist/acme/x/1.0.0.zip`,
+    ]);
+    // The stored body is not changed in place.
+    expect(JSON.stringify(body)).toContain("https://old.example/composer/dist/");
+  });
+
+  it("keeps /public dist URLs once a partial view is filtered and minified again", () => {
+    const versions = ["3.0.0", "2.0.0", "1.0.0"].map((v) => manifest(v, fixture));
+    const [p2] = adapter.buildIndex("acme/x", versions, { publicUrl: BASE });
+    const rebased = adapter.rebaseIndex?.(JSON.parse(p2?.body ?? ""), PUBLIC, "k");
+    const filtered = adapter.filterIndex(rebased, (_n, v) => v !== "2.0.0") as {
+      packages: Record<string, Record<string, unknown>[]>;
+    };
+    const urls = expand(filtered.packages["acme/x"] ?? []).map(
+      (e) => (e.dist as Record<string, unknown>).url,
+    );
+    expect(urls).toEqual([
+      `${PUBLIC}/composer/dist/acme/x/3.0.0.zip`,
+      `${PUBLIC}/composer/dist/acme/x/1.0.0.zip`,
+    ]);
+  });
+
+  it("keeps the private metadata URL root-relative whatever the base", () => {
+    const ctx = {
+      publicUrl: "https://registry.example/some/path",
+      route: { kind: "listing" as const },
+      allowed: () => true,
+      readIndex: () => Promise.resolve(null),
+    };
+    expect(adapter.buildListing?.([], ctx)).toMatchObject({
+      "metadata-url": "/composer/p2/%package%.json",
+    });
+  });
+
+  it("leaves bodies it does not know alone", () => {
+    expect(adapter.rebaseIndex?.("text", PUBLIC, "k")).toBe("text");
+    expect(adapter.rebaseIndex?.({ packages: { "acme/x": "?" } }, PUBLIC, "k")).toEqual({
+      packages: { "acme/x": "?" },
     });
   });
 });

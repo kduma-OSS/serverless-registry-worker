@@ -1,7 +1,13 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { stagingKey } from "../../src/core/storage";
-import { SDK_DEPENDENCIES, SDK_POM, pomFor, type PomDependency } from "../fixtures/maven/pom";
+import {
+  SDK_DEPENDENCIES,
+  SDK_POM,
+  VENDOR_AAR_POM,
+  pomFor,
+  type PomDependency,
+} from "../fixtures/maven/pom";
 import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
 
 interface ListedFile {
@@ -31,7 +37,7 @@ async function publish(
   token: string,
   artifactId: string,
   version: string,
-  options: { files?: string[]; deps?: PomDependency[]; pom?: string } = {},
+  options: { files?: string[]; deps?: PomDependency[]; pom?: string; packaging?: string } = {},
 ): Promise<Response> {
   const names = options.files ?? [`${artifactId}-${version}.pom`, `${artifactId}-${version}.jar`];
   const declared = await Promise.all(
@@ -51,7 +57,7 @@ async function publish(
         groupId: "com.acme",
         artifactId,
         version,
-        packaging: "jar",
+        packaging: options.packaging ?? "jar",
         pom: options.pom ?? pomFor("com.acme", artifactId, version),
         dependencies: options.deps ?? [],
       },
@@ -269,5 +275,64 @@ describe("maven repository", () => {
     );
     // Yanked versions keep opening their dependencies, so lockfiles keep resolving.
     expect(await versions("/maven/com/acme/logging/maven-metadata.xml")).toEqual(["0.3.2"]);
+  });
+});
+
+describe("maven vendor aar", () => {
+  const files = ["scanner-sdk-1.1.12.pom", "scanner-sdk-1.1.12.aar"];
+  const base = "/maven/com/acme/scanner-sdk";
+  let aarReader: string;
+
+  beforeAll(async () => {
+    aarReader = await credential("maven-android", "read", [
+      { eco: "maven", package: "com.acme:scanner-sdk", versions: "*" },
+    ]);
+  });
+
+  it("publishes an artifact-only aar without a module file", async () => {
+    const res = await publish(ci, "scanner-sdk", "1.1.12", {
+      files,
+      packaging: "aar",
+      pom: VENDOR_AAR_POM,
+      deps: [],
+    });
+    expect(res.status).toBe(201);
+    expect((await res.json<{ url: string }>()).url).toBe(
+      `${REPO}/scanner-sdk/1.1.12/scanner-sdk-1.1.12.aar`,
+    );
+    const listed = await call("GET", "/api/v1/packages/maven/com.acme%3Ascanner-sdk", {
+      token: admin,
+    });
+    const body = await listed.json<{ versions: { version: string; files: ListedFile[] }[] }>();
+    expect(body.versions[0]?.files.map((f) => [f.name, f.role])).toEqual([
+      ["scanner-sdk-1.1.12.pom", "pom"],
+      ["scanner-sdk-1.1.12.aar", "archive"],
+    ]);
+  });
+
+  it("serves the aar from the repository and rejects a republish", async () => {
+    expect(await versions(`${base}/maven-metadata.xml`, aarReader)).toEqual(["1.1.12"]);
+    for (const name of files) {
+      const res = await get(`${base}/1.1.12/${name}`, aarReader);
+      expect(res.status).toBe(302);
+      expect(new URL(res.headers.get("location") ?? "").pathname).toBe(
+        `/serverless-registry/maven/pkg/com.acme%3Ascanner-sdk/1.1.12/${name}`,
+      );
+    }
+    const aar = content("scanner-sdk-1.1.12.aar");
+    expect(await text(`${base}/1.1.12/scanner-sdk-1.1.12.aar.sha1`, aarReader)).toBe(
+      await hex("SHA-1", aar),
+    );
+    expect(await text(`${base}/1.1.12/scanner-sdk-1.1.12.aar.sha256`, aarReader)).toBe(
+      await sha256Hex(aar),
+    );
+    expect(await text(`${base}/1.1.12/scanner-sdk-1.1.12.module`, aarReader)).toBe(404);
+    // `sreg --skip-existing` turns this conflict into a successful exit.
+    const again = await publish(ci, "scanner-sdk", "1.1.12", {
+      files,
+      packaging: "aar",
+      pom: VENDOR_AAR_POM,
+    });
+    expect(again.status).toBe(409);
   });
 });

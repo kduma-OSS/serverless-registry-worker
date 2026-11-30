@@ -11,10 +11,24 @@
 import type { Adapter, Dependency, Eco } from "../adapters/types";
 import type { Env } from "../env";
 import { hasRole, type Identity } from "./auth";
-import { isAllowed, isPackageAllowed, isTransitive, matchesPackage, type Grant } from "./grants";
+import {
+  foldCase,
+  isAllowed,
+  isPackageAllowed,
+  isTransitive,
+  matchesPackage,
+  type Grant,
+} from "./grants";
 import { constraintList, readDepsGraph, type DepsGraph } from "./storage";
 
 export type ClosureEnv = Pick<Env, "R2_BUCKET">;
+
+/**
+ * What access is computed from: the project (the closure cache key), the roles and the grants.
+ * A credential's {@link Identity} is one; so is the anonymous identity of public access, which
+ * has no credential record (docs/spec.md, Public access).
+ */
+export type AccessIdentity = Pick<Identity, "project" | "roles" | "grants">;
 
 /** Versions reachable transitively, by package name (as keyed in the dependency graph). */
 export type Closure = Map<string, Set<string>>;
@@ -46,18 +60,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Package names that compare case-insensitively (docs/api.md 5.1 and 5.3). */
-function foldName(eco: Eco, name: string): string {
-  return eco === "composer" || eco === "npm" || eco === "nuget" ? name.toLowerCase() : name;
-}
-
 /** The grants of an ecosystem that open dependencies. */
-function transitiveGrants(identity: Identity, eco: Eco): Grant[] {
+function transitiveGrants(identity: AccessIdentity, eco: Eco): Grant[] {
   return identity.grants.read.filter((g) => g.eco === eco && isTransitive(g));
 }
 
 /** Whether a closure is ever computed for the identity in the ecosystem. */
-export function needsClosure(identity: Identity, eco: Eco): boolean {
+export function needsClosure(identity: AccessIdentity, eco: Eco): boolean {
   return hasRole(identity, "read") && transitiveGrants(identity, eco).length > 0;
 }
 
@@ -69,7 +78,7 @@ export class DependencyGraph {
     readonly adapter: Adapter,
     readonly graph: DepsGraph,
   ) {
-    this.byFolded = new Map(Object.keys(graph).map((name) => [foldName(adapter.eco, name), name]));
+    this.byFolded = new Map(Object.keys(graph).map((name) => [foldCase(adapter.eco, name), name]));
   }
 
   /** Reads `_meta/deps/<eco>.json` and returns the graph of one ecosystem. */
@@ -79,7 +88,7 @@ export class DependencyGraph {
 
   /** The registry's name of a dependency, or `null` when the package is not in the registry. */
   resolve(name: string): string | null {
-    return this.byFolded.get(foldName(this.adapter.eco, name)) ?? null;
+    return this.byFolded.get(foldCase(this.adapter.eco, name)) ?? null;
   }
 
   /** Every stored version of a package (yanked included); `[]` for an unknown package. */
@@ -160,7 +169,7 @@ export function walkDependencies(
  */
 export function transitiveSources(
   graph: DependencyGraph,
-  identity: Identity,
+  identity: AccessIdentity,
   name: string,
 ): VersionRef[] {
   const eco = graph.adapter.eco;
@@ -172,7 +181,8 @@ export function transitiveSources(
     .map((version) => ({ name, version }));
 }
 
-function computeFresh(graph: DependencyGraph, identity: Identity): Closure {
+/** The closure of the identity's transitive grants over a loaded graph, without any cache. */
+export function closureOf(graph: DependencyGraph, identity: AccessIdentity): Closure {
   const sources = Object.keys(graph.graph).flatMap((name) =>
     transitiveSources(graph, identity, name),
   );
@@ -228,7 +238,7 @@ async function writeCached(cache: ClosureCache, url: string, closure: Closure): 
  */
 export async function computeClosure(
   env: ClosureEnv,
-  identity: Identity,
+  identity: AccessIdentity,
   eco: Eco,
   adapter: Adapter,
   options: ClosureOptions = {},
@@ -240,7 +250,7 @@ export async function computeClosure(
     const cached = await readCached(cache, url);
     if (cached !== null) return cached;
   }
-  const closure = computeFresh(await DependencyGraph.load(env, adapter), identity);
+  const closure = closureOf(await DependencyGraph.load(env, adapter), identity);
   await writeCached(cache, url, closure);
   return closure;
 }
@@ -256,7 +266,7 @@ export interface Access {
 /** {@link Access} of an identity in an ecosystem; `admin` sees everything. */
 export async function accessFor(
   env: ClosureEnv,
-  identity: Identity,
+  identity: AccessIdentity,
   eco: Eco,
   adapter: Adapter,
   options: ClosureOptions = {},
@@ -278,7 +288,7 @@ export async function accessFor(
  */
 export async function allowsVersion(
   env: ClosureEnv,
-  identity: Identity,
+  identity: AccessIdentity,
   eco: Eco,
   adapter: Adapter,
   name: string,
@@ -294,7 +304,7 @@ export async function allowsVersion(
 /** Whether the identity may see a version of `eco`: explicit grants first, the closure second. */
 export async function allowedFor(
   env: ClosureEnv,
-  identity: Identity,
+  identity: AccessIdentity,
   eco: Eco,
   adapter: Adapter,
   options: ClosureOptions = {},

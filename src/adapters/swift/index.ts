@@ -26,6 +26,8 @@ import { compareVersionStrings, fileKey, indexKey } from "../../core/storage";
 import {
   RawIndexBody,
   archiveFileOf,
+  PUBLIC_PREFIX,
+  rebaseFields,
   type Adapter,
   type ArchiveRoute,
   type Dependency,
@@ -392,6 +394,21 @@ function parseStored(body: unknown): StoredReleases | null {
   return body as unknown as StoredReleases;
 }
 
+/**
+ * A stored release list with every release `url` moved under `base`, for requests under
+ * `/public` (docs/api.md 13); the `Link` headers of the metadata are built from those URLs.
+ */
+function rebaseIndex(body: unknown, base: string): unknown {
+  if (!isRecord(body) || !isRecord(body.releases)) return body;
+  const releases = Object.fromEntries(
+    Object.entries(body.releases).map(([version, release]) => [
+      version,
+      rebaseFields(release, ["url"], base),
+    ]),
+  );
+  return { ...body, releases };
+}
+
 /** The releases of a stored index the caller may see, highest first. */
 function visibleReleases(
   index: StoredReleases,
@@ -656,7 +673,56 @@ async function finalizeResponse(response: Response): Promise<Response> {
 // Client configuration
 // ---------------------------------------------------------------------------------------------
 
-function clientConfig(baseUrl: string, token: string, packages: string[]): Snippet[] {
+/** The `Package.swift` lines that depend on a package of the registry. */
+function packageSwiftSnippet(id: string, product: string): Snippet {
+  return {
+    title: "Package.swift",
+    description: "Depend on the package by its registry identity in Package.swift.",
+    filename: "Package.swift",
+    language: "swift",
+    body:
+      `dependencies: [\n` +
+      `    .package(id: "${id}", from: "1.0.0"),\n` +
+      `],\n` +
+      `targets: [\n` +
+      `    .target(\n` +
+      `        name: "App",\n` +
+      `        dependencies: [.product(name: "${product}", package: "${id}")]\n` +
+      `    ),\n` +
+      `],\n`,
+  };
+}
+
+/**
+ * The anonymous configuration (docs/api.md 13.2): the scope set to `/public/swift`, without a
+ * login.
+ */
+function publicConfig(baseUrl: string, packages: string[], prefix: string): Snippet[] {
+  const registry = `${baseUrl.replace(/\/+$/, "")}${prefix}/swift`;
+  const id = [...packages].sort()[0] ?? "acme.networking";
+  const parts = splitIdentity(id);
+  return [
+    {
+      title: "Configure the registry",
+      description:
+        "Use the registry's public entry point for the package's scope; no login is needed.",
+      group: "Set up the registry",
+      variant: "Command",
+      filename: "terminal",
+      language: "shell",
+      body: `swift package-registry set ${registry} --scope ${parts?.scope ?? "acme"}\n`,
+    },
+    packageSwiftSnippet(id, parts?.name ?? "Networking"),
+  ];
+}
+
+function clientConfig(
+  baseUrl: string,
+  token: string | null,
+  packages: string[],
+  publicPrefix: string = PUBLIC_PREFIX,
+): Snippet[] {
+  if (token === null) return publicConfig(baseUrl, packages, publicPrefix);
   const registry = `${baseUrl.replace(/\/+$/, "")}/swift`;
   const colon = token.indexOf(":");
   const login = colon === -1 ? token : token.slice(0, colon);
@@ -732,6 +798,7 @@ export const swiftAdapter: Adapter = {
   storedName: (name) => name.toLowerCase(),
   displayName: idOf,
   buildIndex,
+  rebaseIndex,
   route,
   buildListing,
   filterIndex,

@@ -1,7 +1,9 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { createCredential, expireSecret } from "../../src/core/admin";
+import { handlePanel } from "../../src/panel";
 import { totpCode, totpStep } from "../../src/core/totp";
+import { VERSION } from "../../src/version";
 import { ORIGIN, call, publishComposer, type ErrorBody } from "./helpers";
 
 const PASSWORD = "correct-horse-battery";
@@ -775,5 +777,46 @@ describe("login endpoints", () => {
     );
     expect(res.status).toBe(201);
     expect(totpStep(0)).toBe(0);
+  });
+});
+
+describe("footer version on the authorize pages with SHOW_VERSION=false", () => {
+  const hidden = { ...env, SHOW_VERSION: "false" };
+  const withVersion = `Serverless Registry ${VERSION} ·`;
+  const withoutVersion = "Serverless Registry · ";
+
+  async function html(created: Created, action: string, cookie?: string, form?: boolean) {
+    const path = new URL(created.url).pathname + (action === "" ? "" : `/${action}`);
+    const headers: Record<string, string> = {};
+    if (cookie !== undefined) headers.cookie = cookie;
+    if (form) {
+      headers["content-type"] = "application/x-www-form-urlencoded";
+      headers.origin = ORIGIN;
+    }
+    const request = new Request(`${ORIGIN}${path}`, {
+      method: form ? "POST" : "GET",
+      headers,
+      body: form ? "" : undefined,
+      redirect: "manual",
+    });
+    const res = await handlePanel(request, hidden, new URL(request.url));
+    expect(res?.status).toBe(200);
+    return (await res?.text()) ?? "";
+  }
+
+  it("hides the version anonymously and shows it once signed in", async () => {
+    const who = await account("read");
+    const created = await createSession({ purpose: "pull" });
+
+    const anonymous = await html(created, "");
+    expect(anonymous).toContain(withoutVersion);
+    expect(anonymous).not.toContain(withVersion);
+
+    const cookie = await signIn(created, who);
+    const approve = await html(created, "", cookie);
+    expect(approve).toContain(withVersion);
+
+    const done = await html(created, "approve", cookie, true);
+    expect(done).toContain(withVersion);
   });
 });

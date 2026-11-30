@@ -15,6 +15,8 @@ import { fileKey, indexKey } from "../../core/storage";
 import {
   RawIndexBody,
   archiveFileOf,
+  PUBLIC_PREFIX,
+  rebaseFields,
   type Adapter,
   type Dependency,
   type IndexContext,
@@ -265,6 +267,8 @@ function dependencies(m: Manifest): Dependency[] {
 interface StoredFlat {
   name: string;
   versions: string[];
+  /** Raw archive SHA-512 digests, lower-case hex; absent in older indexes. */
+  sha512?: Record<string, string>;
 }
 
 /** The stored `.nuspec` files: `{ name, nuspecs: { <version>: <xml> } }`. */
@@ -334,7 +338,17 @@ function buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): Ind
   const sorted = manifests
     .filter((m) => m.name.toLowerCase() === id)
     .sort((a, b) => compareNuGetVersions(a.version, b.version));
-  const flat: StoredFlat = { name: id, versions: sorted.map((m) => m.version) };
+  const hashes = Object.fromEntries(
+    sorted.flatMap((m) => {
+      const digest = archiveFileOf(m.files)?.digests?.sha512;
+      return digest === undefined ? [] : [[m.version, digest]];
+    }),
+  );
+  const flat: StoredFlat = {
+    name: id,
+    versions: sorted.map((m) => m.version),
+    ...(Object.keys(hashes).length === 0 ? {} : { sha512: hashes }),
+  };
   const nuspecs: StoredNuspecs = {
     name: id,
     nuspecs: Object.fromEntries(sorted.map((m) => [m.version, nativeOf(m).nuspec])),
@@ -354,6 +368,31 @@ function buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): Ind
       contentType: JSON_TYPE,
     },
   ];
+}
+
+/** The URL fields of registration pages, leaves and catalog entries. */
+const REGISTRATION_URLS = ["@id", "packageContent"] as const;
+
+/**
+ * A stored registration index with every URL moved under `base`, for requests under `/public`
+ * (docs/api.md 13): the pages' `@id`, the leaves' `@id` and `packageContent` and those of their
+ * catalog entries. The flat container and `.nuspec` files hold no URLs.
+ */
+function rebaseIndex(body: unknown, base: string, key: string): unknown {
+  if (!key.endsWith("/registration.json") || !isRecord(body) || !Array.isArray(body.items)) {
+    return body;
+  }
+  const rebase = (value: unknown): unknown => rebaseFields(value, REGISTRATION_URLS, base);
+  const rebaseLeaf = (leaf: unknown): unknown =>
+    isRecord(leaf) && isRecord(leaf.catalogEntry)
+      ? { ...(rebase(leaf) as Json), catalogEntry: rebase(leaf.catalogEntry) }
+      : rebase(leaf);
+  const items = body.items.map((page: unknown) =>
+    isRecord(page) && Array.isArray(page.items)
+      ? { ...(rebase(page) as Json), items: page.items.map(rebaseLeaf) }
+      : rebase(page),
+  );
+  return { ...body, items };
 }
 
 /** A registration leaf whose catalog entry has an id and a version. */
@@ -414,6 +453,16 @@ function filterIndex(
     return new RawIndexBody(nuspec, XML_TYPE);
   }
   if (Array.isArray(body.versions)) {
+    if (route?.view === "sha512") {
+      const version = route.selector?.version;
+      if (version === undefined || !body.versions.includes(version) || !allowed(name, version)) {
+        notFound();
+      }
+      const hash = isRecord(body.sha512) ? body.sha512[version] : undefined;
+      if (typeof hash !== "string" || !/^[0-9a-f]{128}$/.test(hash)) notFound();
+      const bytes = hash.match(/../g)?.map((pair) => parseInt(pair, 16)) ?? [];
+      return new RawIndexBody(btoa(String.fromCharCode(...bytes)), "text/plain; charset=utf-8");
+    }
     const versions = body.versions.filter(
       (v): v is string => typeof v === "string" && allowed(name, v),
     );
@@ -495,6 +544,15 @@ function route(req: Request, url: URL): NativeRoute | null {
         kind: "index",
         key: nugetIndexKey(id, "nuspec.json"),
         name: id,
+        selector: { version },
+      };
+    }
+    if (fileName === `${id}.${ver.toLowerCase()}.nupkg.sha512`) {
+      return {
+        kind: "index",
+        key: nugetIndexKey(id, "flat.json"),
+        name: id,
+        view: "sha512",
         selector: { version },
       };
     }
@@ -605,7 +663,62 @@ function nugetConfig(source: string, login: string, password: string): string {
   );
 }
 
-function clientConfig(baseUrl: string, token: string, packages: string[]): Snippet[] {
+/**
+ * The anonymous configuration (docs/api.md 13.2): the `/public/nuget/index.json` source
+ * without credentials.
+ */
+function publicConfig(baseUrl: string, packages: string[], prefix: string): Snippet[] {
+  const source = `${baseUrl.replace(/\/+$/, "")}${prefix}/nuget/index.json`;
+  const snippets: Snippet[] = [
+    {
+      title: "Add the package source",
+      description:
+        "Add the registry's public entry point as the package source sreg-public to your user-wide NuGet configuration; no credentials are needed.",
+      group: "Set up the registry",
+      variant: "Command",
+      filename: "terminal",
+      language: "shell",
+      body: `dotnet nuget add source ${source} -n sreg-public\n`,
+    },
+    {
+      title: "nuget.config",
+      description:
+        "Or declare the source in a nuget.config next to the solution; it holds no secret and can be committed.",
+      group: "Set up the registry",
+      variant: "nuget.config",
+      filename: "nuget.config",
+      language: "xml",
+      body:
+        `<?xml version="1.0" encoding="utf-8"?>\n` +
+        `<configuration>\n` +
+        `  <packageSources>\n` +
+        `    <add key="sreg-public" value="${source}" />\n` +
+        `  </packageSources>\n` +
+        `</configuration>\n`,
+    },
+  ];
+  if (packages.length > 0) {
+    snippets.push({
+      title: "Install",
+      description: "Add the package to the project.",
+      filename: "terminal",
+      language: "shell",
+      body: [...packages]
+        .sort()
+        .map((id) => `dotnet add package ${id}\n`)
+        .join(""),
+    });
+  }
+  return snippets;
+}
+
+function clientConfig(
+  baseUrl: string,
+  token: string | null,
+  packages: string[],
+  publicPrefix: string = PUBLIC_PREFIX,
+): Snippet[] {
+  if (token === null) return publicConfig(baseUrl, packages, publicPrefix);
   const base = baseUrl.replace(/\/+$/, "");
   const source = `${base}/nuget/index.json`;
   const colon = token.indexOf(":");
@@ -687,12 +800,14 @@ function versionSnippets(_baseUrl: string, name: string, version: string): Snipp
 /** The NuGet adapter. */
 export const nugetAdapter: Adapter = {
   eco: "nuget",
+  digests: ["sha512"],
   parseManifest,
   fileKey: (m, file) => fileKey("nuget", m.name.toLowerCase(), m.version, file.name),
   storedName: (name) => name.toLowerCase(),
   storedVersion: normalizeNuGetVersion,
   displayName,
   buildIndex,
+  rebaseIndex,
   route,
   buildListing,
   filterIndex,

@@ -100,3 +100,50 @@ export interface ErrorBody {
   error: string;
   message: string;
 }
+
+/** A file of a version to publish with {@link publishFiles}. */
+export interface PublishedFile {
+  name: string;
+  bytes: Uint8Array;
+  role?: string;
+  labels?: Record<string, string>;
+}
+
+/**
+ * Publishes a version of any ecosystem the way the CLI does: init with `body` (`eco`, `name`,
+ * `version`, `manifest`, …) and the files, the simulated presigned PUTs, then commit.
+ */
+export async function publishFiles(
+  token: string,
+  body: Record<string, unknown>,
+  files: PublishedFile[],
+): Promise<Response> {
+  const declared = await Promise.all(
+    files.map(async (f) => ({ ...f, sha256: await sha256Hex(f.bytes) })),
+  );
+  const init = await call("POST", "/api/v1/publish/init", {
+    token,
+    body: {
+      ...body,
+      files: declared.map((f) => ({
+        name: f.name,
+        size: f.bytes.length,
+        sha256: f.sha256,
+        ...(f.role === undefined ? {} : { role: f.role }),
+        ...(f.labels === undefined ? {} : { labels: f.labels }),
+      })),
+    },
+  });
+  if (init.status !== 200) return init;
+  const { uploadId } = await init.json<InitResult>();
+  for (const f of declared) {
+    await env.R2_BUCKET.put(stagingKey(uploadId, f.name), f.bytes, { sha256: f.sha256 });
+  }
+  return call("POST", "/api/v1/publish/commit", { token, body: { uploadId } });
+}
+
+/** Replaces the public grants through the API (docs/api.md 6.25) with an admin token. */
+export async function setPublicGrants(admin: string, grants: unknown[]): Promise<void> {
+  const res = await call("PUT", "/api/v1/public-access", { token: admin, body: { grants } });
+  if (res.status !== 200) throw new Error(`PUT /api/v1/public-access answered ${res.status}`);
+}

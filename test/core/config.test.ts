@@ -4,6 +4,7 @@ import {
   DEFAULT_APPEND_WINDOW_HOURS,
   DEFAULT_BUCKET_NAME,
   DEFAULT_CHECK_UPDATES,
+  DEFAULT_SHOW_VERSION,
   DEFAULT_MAX_PUBLISH_SCOPES,
   DEFAULT_TOKEN_PREFIX,
   appendWindowHours,
@@ -16,6 +17,7 @@ import {
   presignConfig,
   publicUrl,
   setupStatus,
+  showVersion,
   tokenPrefix,
   type PresignEnv,
 } from "../../src/core/config";
@@ -155,6 +157,7 @@ describe("defaults of unset settings", () => {
     expect(DEFAULT_MAX_PUBLISH_SCOPES).toBe(20);
     expect(DEFAULT_TOKEN_PREFIX).toBe("");
     expect(DEFAULT_CHECK_UPDATES).toBe(true);
+    expect(DEFAULT_SHOW_VERSION).toBe(true);
     expect(DEFAULT_BUCKET_NAME).toBe("serverless-registry");
   });
 
@@ -163,6 +166,7 @@ describe("defaults of unset settings", () => {
     expect(appendWindowHours({})).toBe(24);
     expect(tokenPrefix({})).toBe("");
     expect(checkUpdates({})).toBe(true);
+    expect(showVersion({})).toBe(true);
     expect(enabledEcosystems({})).toEqual([
       "composer",
       "npm",
@@ -194,6 +198,18 @@ describe("checkUpdates", () => {
   });
 });
 
+describe("showVersion", () => {
+  it("is shown when unset, blank or true", () => {
+    expect(showVersion({ SHOW_VERSION: "" })).toBe(true);
+    expect(showVersion({ SHOW_VERSION: "  " })).toBe(true);
+    expect(showVersion({ SHOW_VERSION: " TRUE " })).toBe(true);
+  });
+
+  it.each(["false", "0", "no", "yes"])("is hidden by %j", (value) => {
+    expect(showVersion({ SHOW_VERSION: value })).toBe(false);
+  });
+});
+
 describe("setupStatus", () => {
   it("lists the settings by level and whether they are present", () => {
     const items = setupStatus({
@@ -216,6 +232,7 @@ describe("setupStatus", () => {
       "LOGIN_TOKEN_EXTENDED_TTL_HOURS",
       "MAX_PUBLISH_SCOPES",
       "CHECK_UPDATES",
+      "SHOW_VERSION",
       "R2_BUCKET_NAME",
     ]);
     expect(by.SESSION_SECRET).toMatchObject({ level: "required", set: true, secret: true });

@@ -84,6 +84,7 @@ const shop: Credential = {
   yank_grants: [],
   delete_grants: [],
   deprecate_grants: [],
+  include_public: false,
 };
 
 const root: Credential = {
@@ -105,6 +106,7 @@ const root: Credential = {
   yank_grants: [],
   delete_grants: [],
   deprecate_grants: [],
+  include_public: false,
 };
 
 function detail(credential: Credential, extra: Partial<CredentialPageData> = {}): string {
@@ -142,7 +144,7 @@ describe("admin navigation", () => {
   it("links the admin sections and marks the current one", () => {
     const page = layout(ctx, "T", markup``, { section: "credentials" });
     expect(page).toContain(
-      '<nav class="site-nav" aria-label="Administration"><a href="/admin/packages">Packages</a><a href="/admin/credentials" aria-current="page">Credentials</a><a href="/admin/settings">Settings</a></nav>',
+      '<nav class="site-nav" aria-label="Administration"><a href="/admin/packages">Packages</a><a href="/admin/credentials" aria-current="page">Credentials</a><a href="/admin/public">Public</a><a href="/admin/settings">Settings</a></nav>',
     );
     expect(page).toContain('<a class="brand" href="/admin/packages">');
     expect(page).toContain('action="/logout"');
@@ -300,6 +302,7 @@ const publisher: Credential = {
   yank_grants: [],
   delete_grants: [],
   deprecate_grants: [],
+  include_public: false,
 };
 
 const dual: Credential = {
@@ -314,6 +317,7 @@ const dual: Credential = {
   yank_grants: [],
   delete_grants: [],
   deprecate_grants: [],
+  include_public: false,
 };
 
 describe("credential list", () => {
@@ -402,6 +406,7 @@ describe("new credential form", () => {
         firstSecret: "login",
         totp: true,
         description: "Ops <team>",
+        includePublic: false,
       },
     });
     expect(admin).toContain('<div data-password="first_secret:login">');
@@ -429,6 +434,7 @@ describe("new credential form", () => {
         firstSecret: "none",
         totp: false,
         description: "",
+        includePublic: false,
       },
     });
     expect(again).toContain('<p class="error" role="alert">This credential already exists.</p>');
@@ -516,7 +522,7 @@ describe("credential page", () => {
     expect(grantsTab).toContain(
       '<button type="button" class="secondary small" data-grants-toggle hidden>',
     );
-    expect(grantsTab).toContain("<code>eco:package[:versions[:transitive]]</code>");
+    expect(grantsTab).toContain("<code>eco:package[:versions[:transitive]][:dependency]</code>");
     // The script is only loaded where grants are edited.
     expect(page).not.toContain("/grants.js");
     expect(secretsTab).not.toContain("/grants.js");
@@ -877,6 +883,7 @@ describe("credential with both roles", () => {
         firstSecret: "key",
         totp: false,
         description: "",
+        includePublic: false,
       },
     });
     expect(again).not.toContain("data-scope hidden");
@@ -1287,5 +1294,43 @@ describe("the breadcrumb of a package page and its groups", () => {
     });
     expect(crumbs(page)).toContain("&lt;b&gt;x&lt;/b&gt;");
     expect(crumbs(page)).not.toContain("<b>");
+  });
+});
+
+describe("include public packages", () => {
+  it("is on by default in the new credential form, under the read grants", () => {
+    const page = newCredentialPage(ctx, { ecosystems: ["composer"] });
+    expect(page).toContain(
+      '<input type="checkbox" name="include_public" value="1" checked> Include public packages',
+    );
+    expect(page).toMatch(/<div class="include-public" data-grants-heading data-role="read">/);
+  });
+
+  it("is hidden with the read grants for a credential without read", () => {
+    const page = newCredentialPage(ctx, {
+      ecosystems: ["composer"],
+      values: {
+        project: "ci",
+        roles: ["publish"],
+        grants: { read: [], publish: [], yank: [], delete: [], deprecate: [] },
+        scope: [],
+        firstSecret: "none",
+        totp: false,
+        description: "",
+        includePublic: false,
+      },
+    });
+    expect(page).toContain(
+      '<div class="include-public" data-grants-heading data-role="read" hidden>',
+    );
+    expect(page).not.toContain('name="include_public" value="1" checked');
+  });
+
+  it("shows the credential's flag in the read grants form of the Grants tab", () => {
+    const on = detail({ ...shop, include_public: true }, { tab: "grants" });
+    expect(on).toContain('name="include_public" value="1" checked');
+    const off = detail(shop, { tab: "grants" });
+    expect(off).toContain('name="include_public" value="1">');
+    expect(detail(root, { tab: "grants" })).not.toContain('name="include_public"');
   });
 });

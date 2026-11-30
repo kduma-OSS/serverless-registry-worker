@@ -13,7 +13,9 @@ const GrantText = (function () {
   // `group:artifact`, the first three); a rest that ends in `:true` or `:false` is `transitive`,
   // so versions with colons or commas (`>=1.4, <2`) stay intact. Mirrors `parseGrantShorthand`
   // in src/core/grants.ts and `Grant::parse_shorthand` of the CLI.
-  function parseLine(line, ecosystems) {
+  // `opens` is the `transitive` of a line without the suffix: `true` for credential grants,
+  // `false` for the public grants, which open no dependencies unless told to.
+  function parseLine(line, ecosystems, opens) {
     const first = line.indexOf(":");
     if (first === -1) {
       throw new Error("expected eco:package[:versions[:transitive]]");
@@ -27,23 +29,37 @@ const GrantText = (function () {
     const pkg = (second === -1 ? line.slice(first + 1) : line.slice(first + 1, second)).trim();
     if (pkg === "") throw new Error("missing package");
     let versions = second === -1 ? "*" : line.slice(second + 1);
-    let transitive = true;
+    let transitive = opens;
+    let dependency = false;
+    const marker = /(?:^|:)dependency$/.exec(versions);
+    if (marker !== null) {
+      dependency = true;
+      versions = versions.slice(0, marker.index);
+    }
     const suffix = /:(true|false)$/.exec(versions);
     if (suffix !== null) {
       transitive = suffix[1] === "true";
       versions = versions.slice(0, suffix.index);
     }
-    return { eco: eco, package: pkg, versions: versions.trim() || "*", transitive: transitive };
+    const grant = {
+      eco: eco,
+      package: pkg,
+      versions: versions.trim() || "*",
+      transitive: transitive,
+    };
+    if (dependency) grant.dependency = true;
+    return grant;
   }
 
   // Throws an Error naming the line (`line 3: …`); blank lines and `#` comments are skipped.
-  function parse(text, ecosystems) {
+  function parse(text, ecosystems, opens) {
+    const byDefault = opens !== false;
     const grants = [];
     text.split(/\r?\n/).forEach(function (raw, index) {
       const line = raw.trim();
       if (line === "" || line.charAt(0) === "#") return;
       try {
-        grants.push(parseLine(line, ecosystems));
+        grants.push(parseLine(line, ecosystems, byDefault));
       } catch (err) {
         throw new Error("line " + (index + 1) + ": " + err.message, { cause: err });
       }
@@ -51,13 +67,20 @@ const GrantText = (function () {
     return grants;
   }
 
-  // `transitive` only means something for read credentials, so it is written for those only,
-  // and only when it is off (the default is on).
-  function format(grants, withTransitive) {
+  // `transitive` only means something for read grants, so it is written for those only, and
+  // only when it differs from the default (`opens`: on, except for the public grants).
+  function format(grants, withTransitive, opens) {
+    const byDefault = opens !== false;
     return grants
       .map(function (g) {
         const line = g.eco + ":" + g.package + ":" + (g.versions || "*");
-        return withTransitive && g.transitive === false ? line + ":false" : line;
+        const flags =
+          withTransitive && (g.transitive !== false) !== byDefault
+            ? byDefault
+              ? ":false"
+              : ":true"
+            : "";
+        return line + flags + (withTransitive && g.dependency === true ? ":dependency" : "");
       })
       .join("\n");
   }
@@ -96,6 +119,7 @@ if (typeof document !== "undefined") {
             package: field("package").value.trim(),
             versions: field("versions").value.trim() || "*",
             transitive: field("transitive").checked,
+            dependency: field("dependency") ? field("dependency").checked : false,
           };
         })
         .filter(function (grant) {
@@ -123,6 +147,11 @@ if (typeof document !== "undefined") {
         const transitive = row.querySelector('[data-field="transitive"]');
         transitive.value = key;
         transitive.checked = grant.transitive;
+        const dependency = row.querySelector('[data-field="dependency"]');
+        if (dependency) {
+          dependency.value = key;
+          dependency.checked = grant.dependency === true;
+        }
         row.querySelector('[data-field="eco"]').value = grant.eco;
         row.querySelector('[data-field="package"]').value = grant.package;
         row.querySelector('[data-field="versions"]').value = grant.versions;
@@ -136,6 +165,11 @@ if (typeof document !== "undefined") {
       error.hidden = !message;
     }
 
+    // The `transitive` of a grant that does not say: off for the public grants.
+    function opensByDefault(fieldset) {
+      return fieldset.getAttribute("data-transitive-default") !== "false";
+    }
+
     function inTextMode(fieldset) {
       return !pane(fieldset, "text").hidden;
     }
@@ -143,8 +177,23 @@ if (typeof document !== "undefined") {
     // Text -> rows. False (the error shown, the text kept) when a line is not a grant.
     function applyText(fieldset) {
       const text = fieldset.querySelector("[data-grants-text]");
+      const read = fieldset.getAttribute("data-grant-kind") === "read";
       try {
-        setRows(fieldset, GrantText.parse(text.value, ecosystems()));
+        const grants = GrantText.parse(text.value, ecosystems(), opensByDefault(fieldset));
+        // `dependency` only means something for read grants.
+        setRows(
+          fieldset,
+          read
+            ? grants
+            : grants.map(function (g) {
+                return {
+                  eco: g.eco,
+                  package: g.package,
+                  versions: g.versions,
+                  transitive: g.transitive,
+                };
+              }),
+        );
       } catch (err) {
         showError(fieldset, err.message);
         return false;
@@ -160,6 +209,7 @@ if (typeof document !== "undefined") {
         fieldset.querySelector("[data-grants-text]").value = GrantText.format(
           rowsOf(fieldset),
           read,
+          opensByDefault(fieldset),
         );
         showError(fieldset, "");
       } else if (!applyText(fieldset)) {

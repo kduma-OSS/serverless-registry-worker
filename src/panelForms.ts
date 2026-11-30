@@ -44,6 +44,7 @@ export function formGrants(form: URLSearchParams, prefix = ""): Grant[] {
   const packages = form.getAll(`${prefix}grant_package`);
   const versions = form.getAll(`${prefix}grant_versions`);
   const transitive = new Set(form.getAll(`${prefix}grant_transitive`));
+  const dependency = new Set(form.getAll(`${prefix}grant_dependency`));
   const grants: Grant[] = [];
   keys.forEach((key, i) => {
     const pkg = (packages[i] ?? "").trim();
@@ -54,6 +55,7 @@ export function formGrants(form: URLSearchParams, prefix = ""): Grant[] {
       package: pkg,
       versions: (versions[i] ?? "").trim() || "*",
       transitive: transitive.has(key),
+      ...(dependency.has(key) ? { dependency: true } : {}),
     });
   });
   return grants;
@@ -86,7 +88,11 @@ export function credentialForm(form: URLSearchParams): {
   // A password is sent as typed, without trimming.
   const password = firstSecret === "login" ? (form.get("password") ?? "") : "";
   const repeat = firstSecret === "login" ? (form.get("password_repeat") ?? "") : "";
+  const includePublic = roles.includes("read") && form.has("include_public");
   const body: Record<string, unknown> = { project, roles };
+  if (roles.includes("read")) body.include_public = includePublic;
+  // Shown again without the read role, the switch keeps its default (on) for when read is chosen.
+  const shownIncludePublic = roles.includes("read") ? includePublic : true;
   // Only the lists of the roles chosen: the fields of the other one may still be filled in.
   for (const role of GRANT_ROLES) if (roles.includes(role)) body[`${role}_grants`] = grants[role];
   // A credential with several roles scopes its first secret; nothing chosen leaves `scope` out,
@@ -105,7 +111,16 @@ export function credentialForm(form: URLSearchParams): {
   }
   return {
     body,
-    values: { project, roles, grants, scope, firstSecret, totp, description },
+    values: {
+      project,
+      roles,
+      grants,
+      scope,
+      firstSecret,
+      totp,
+      description,
+      includePublic: shownIncludePublic,
+    },
     password,
     repeat,
   };

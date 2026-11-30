@@ -654,3 +654,32 @@ describe("clientConfig", () => {
     expect(feed?.body).toContain("/generic/acme%2Fplugin-foo");
   });
 });
+
+describe("public access", () => {
+  const PUBLIC = "https://registry.example/public";
+
+  it("moves every file URL of a stored feed under the base", () => {
+    const [indexFile] = adapter.buildIndex(
+      NAME,
+      [manifest("1.0.0", [file("a-linux.so", linux)]), manifest("1.4.0", [file("a.dll", windows)])],
+      { publicUrl: "https://old.example" },
+    );
+    const stored = JSON.parse(indexFile?.body ?? "") as StoredFeed;
+    const rebased = adapter.rebaseIndex?.(stored, PUBLIC, "k") as StoredFeed;
+    expect(JSON.stringify(rebased)).not.toContain("https://old.example");
+    const urls = Object.values(rebased.versions).flatMap((v) => v.files.map((f) => f.url));
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) expect(url.startsWith(`${PUBLIC}/generic/`)).toBe(true);
+    expect(rebased.versions["1.4.0"]?.files[0]?.url).toBe(
+      `${PUBLIC}/generic/${encodeURIComponent(NAME)}/1.4.0/a.dll`,
+    );
+    expect(storedFeed().versions["1.0.0"]?.files[0]?.url.startsWith(`${BASE}/generic/`)).toBe(true);
+  });
+
+  it("leaves bodies it does not know alone", () => {
+    expect(adapter.rebaseIndex?.([], PUBLIC, "k")).toEqual([]);
+    expect(adapter.rebaseIndex?.({ versions: { "1.0.0": {} } }, PUBLIC, "k")).toEqual({
+      versions: { "1.0.0": {} },
+    });
+  });
+});

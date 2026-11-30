@@ -7,8 +7,10 @@
  * `application/x-www-form-urlencoded`.
  */
 
+import type { PackageSummary } from "../core/packages";
+import { plural } from "./catalog";
 import { errorMessage, revealable, segmented } from "./components";
-import { markup } from "./html";
+import { markup, type SafeHtml } from "./html";
 import { centredLayout, type PageContext } from "./layout";
 
 /** How the user signs in: with the login and password of a `login` secret, or a token. */
@@ -21,6 +23,20 @@ export interface LoginOptions {
   mode?: LoginMode;
   /** The login to prefill in password mode (never the token or password). */
   login?: string;
+  /** With public access on: the public packages, listed under the card for anyone. */
+  publicPackages?: readonly PackageSummary[];
+}
+
+/**
+ * The public packages under the sign-in card (docs/spec.md, Public access): a small secondary
+ * button to their list, `/packages`, with how many there are; signing in stays the page's action.
+ */
+export function publicPackagesLink(all: readonly PackageSummary[]): SafeHtml {
+  const count = all.filter((p) => p.dependency !== true).length;
+  if (count === 0) return markup``;
+  return markup`<section class="public-packages" aria-label="Public packages">
+<a class="button secondary small" href="/packages">${plural(count, "public package")}</a>
+</section>`;
 }
 
 /** The login page. */
@@ -50,7 +66,12 @@ ${revealable(markup`<input id="token" name="token" type="password" class="mono" 
 </div>
 <button type="submit" class="block">Sign in</button>
 </form>`,
-    { page: "login" },
+    {
+      page: "login",
+      ...(options.publicPackages === undefined
+        ? {}
+        : { after: publicPackagesLink(options.publicPackages) }),
+    },
   );
 }
 

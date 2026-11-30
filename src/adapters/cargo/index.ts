@@ -10,6 +10,7 @@ import { compareVersions, isValidRange, parseVersion, satisfies } from "../../co
 import { fileKey, indexKey } from "../../core/storage";
 import {
   archiveFileOf,
+  PUBLIC_PREFIX,
   type Adapter,
   type Dependency,
   type IndexContext,
@@ -46,6 +47,15 @@ export const REGISTRY_NAME = "sreg";
 
 /** {@link REGISTRY_NAME} as Cargo spells it in environment variables. */
 const ENV_NAME = REGISTRY_NAME.toUpperCase().replaceAll("-", "_");
+
+/**
+ * The name of the registry in the anonymous snippets: Cargo treats each index URL as its own
+ * registry, so the public entry point gets a name of its own instead of replacing the private
+ * one in a configuration that has both.
+ */
+export const PUBLIC_REGISTRY_NAME = `${REGISTRY_NAME}-public`;
+
+const PUBLIC_ENV_NAME = PUBLIC_REGISTRY_NAME.toUpperCase().replaceAll("-", "_");
 
 const TEXT_TYPE = "text/plain; charset=utf-8";
 
@@ -320,12 +330,15 @@ function route(req: Request, url: URL): NativeRoute | null {
   return null;
 }
 
-/** cargo's `config.json` of the sparse registry. */
+/**
+ * cargo's `config.json` of the sparse registry. Under `/public` (docs/api.md 13) it says that
+ * no token is needed: cargo then sends none, and `dl` and `api` point under `/public` too.
+ */
 function buildConfig(ctx: IndexContext): unknown {
   return {
     dl: `${ctx.publicUrl}/cargo/dl/{crate}/{version}`,
     api: `${ctx.publicUrl}/cargo`,
-    "auth-required": true,
+    "auth-required": ctx.public !== true,
   };
 }
 
@@ -346,7 +359,69 @@ function dependencies(m: Manifest): Dependency[] {
   return out;
 }
 
-function clientConfig(baseUrl: string, token: string, packages: string[]): Snippet[] {
+/** `Cargo.toml` and `cargo add` for the crates, from the registry `registry`. */
+function dependencySnippets(crates: string[], registry: string): Snippet[] {
+  const dependencyLines = (crates.length > 0 ? crates : ["my-crate"])
+    .map((name) => `${name} = { version = "*", registry = "${registry}" }\n`)
+    .join("");
+  const snippets: Snippet[] = [
+    {
+      title: "Cargo.toml",
+      description: "Depend on the crate from this registry in the project's Cargo.toml.",
+      filename: "Cargo.toml",
+      language: "toml",
+      body: `[dependencies]\n${dependencyLines}`,
+    },
+  ];
+  if (crates.length > 0) {
+    snippets.push({
+      title: "Install",
+      description: "Or add the dependency with cargo add.",
+      filename: "terminal",
+      language: "shell",
+      body: `cargo add --registry ${registry} ${crates.join(" ")}\n`,
+    });
+  }
+  return snippets;
+}
+
+/**
+ * The anonymous configuration (docs/api.md 13.2): the `/public/cargo/index/` sparse index,
+ * whose `config.json` tells Cargo that no token is needed.
+ */
+function publicConfig(baseUrl: string, packages: string[], prefix: string): Snippet[] {
+  const index = `sparse+${baseUrl.replace(/\/+$/, "")}${prefix}/cargo/index/`;
+  return [
+    {
+      title: ".cargo/config.toml",
+      description:
+        "Declare the registry's public entry point in the project's .cargo/config.toml (or in ~/.cargo/config.toml); no token is needed.",
+      group: "Set up the registry",
+      variant: "Files",
+      filename: "config.toml",
+      language: "toml",
+      body: `[registries.${PUBLIC_REGISTRY_NAME}]\nindex = "${index}"\n`,
+    },
+    {
+      title: "Environment variables",
+      description: "Or, without any file (e.g. in CI), declare the registry in the environment.",
+      group: "Set up the registry",
+      variant: "Environment variables",
+      filename: "terminal",
+      language: "shell",
+      body: `export CARGO_REGISTRIES_${PUBLIC_ENV_NAME}_INDEX=${index}\n`,
+    },
+    ...dependencySnippets([...packages].sort(), PUBLIC_REGISTRY_NAME),
+  ];
+}
+
+function clientConfig(
+  baseUrl: string,
+  token: string | null,
+  packages: string[],
+  publicPrefix: string = PUBLIC_PREFIX,
+): Snippet[] {
+  if (token === null) return publicConfig(baseUrl, packages, publicPrefix);
   const base = baseUrl.replace(/\/+$/, "");
   const crates = [...packages].sort();
   const dependencyLines = (crates.length > 0 ? crates : ["my-crate"])
@@ -405,7 +480,13 @@ function clientConfig(baseUrl: string, token: string, packages: string[]): Snipp
 }
 
 /** The command that adds exactly one version, for the panel's version page. */
-function versionSnippets(_baseUrl: string, name: string, version: string): Snippet[] {
+function versionSnippets(
+  _baseUrl: string,
+  name: string,
+  version: string,
+  anonymous = false,
+): Snippet[] {
+  const registry = anonymous ? PUBLIC_REGISTRY_NAME : REGISTRY_NAME;
   return [
     {
       title: "Add this version",
@@ -413,7 +494,7 @@ function versionSnippets(_baseUrl: string, name: string, version: string): Snipp
         "Depend on exactly this version (= pins it; without it Cargo may pick a newer compatible one).",
       filename: "terminal",
       language: "shell",
-      body: `cargo add ${name}@=${version} --registry ${REGISTRY_NAME}\n`,
+      body: `cargo add ${name}@=${version} --registry ${registry}\n`,
     },
   ];
 }

@@ -6,11 +6,12 @@ interface Grant {
   package: string;
   versions: string;
   transitive: boolean;
+  dependency?: boolean;
 }
 
 interface GrantText {
-  parse(text: string, ecosystems: string[]): Grant[];
-  format(grants: Grant[], withTransitive: boolean): string;
+  parse(text: string, ecosystems: string[], opens?: boolean): Grant[];
+  format(grants: Grant[], withTransitive: boolean, opens?: boolean): string;
 }
 
 const ECOSYSTEMS = ["composer", "npm", "cargo", "generic", "nuget", "swift", "maven"];
@@ -101,5 +102,35 @@ describe("grants as text", async () => {
       grant("npm", "@acme/*"),
     ];
     expect(parse(text.format(grants, true))).toEqual(grants);
+  });
+
+  it("reads and writes the public grants, whose default is not to open dependencies", () => {
+    expect(text.parse("npm:a\nnpm:b:*:true\nnpm:c:^1:false", ECOSYSTEMS, false)).toEqual([
+      grant("npm", "a", "*", false),
+      grant("npm", "b", "*", true),
+      grant("npm", "c", "^1", false),
+    ]);
+    expect(
+      text.format([grant("npm", "a", "*", false), grant("npm", "b", "^1", true)], true, false),
+    ).toBe("npm:a:*\nnpm:b:^1:true");
+  });
+
+  it("writes credential grants as before when no default is given", () => {
+    const grants = [grant("npm", "a", "*", false), grant("npm", "b", "^1", true)];
+    expect(text.format(grants, true)).toBe("npm:a:*:false\nnpm:b:^1");
+    expect(text.format(grants, true, undefined)).toBe("npm:a:*:false\nnpm:b:^1");
+    expect(text.format(grants, false, false)).toBe("npm:a:*\nnpm:b:^1");
+  });
+
+  it("reads and writes the :dependency suffix of read grants", () => {
+    expect(parse("npm:a:*:dependency\nnpm:b:^1:false:dependency")).toEqual([
+      { ...grant("npm", "a"), dependency: true },
+      { ...grant("npm", "b", "^1", false), dependency: true },
+    ]);
+    expect(text.format([{ ...grant("npm", "a", "*", false), dependency: true }], true)).toBe(
+      "npm:a:*:false:dependency",
+    );
+    expect(text.format([{ ...grant("npm", "a"), dependency: true }], false)).toBe("npm:a:*");
+    expect(parse("npm:a:dependency")).toEqual([{ ...grant("npm", "a"), dependency: true }]);
   });
 });

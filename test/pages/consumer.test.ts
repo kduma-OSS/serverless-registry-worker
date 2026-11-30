@@ -368,3 +368,74 @@ describe("group visibility", () => {
     expect(page).not.toContain("data-pkg-list");
   });
 });
+
+describe("the public badge", () => {
+  it("marks packages a public grant covers", () => {
+    const page = consumerPage({ host: "packages.example.com", version: "1.0.0" }, [
+      { eco: "npm", name: "@acme/ui", versions: [{ version: "1.0.0" }], public: true },
+      { eco: "npm", name: "@acme/secret", versions: [{ version: "1.0.0" }] },
+    ]);
+    expect(page.match(/class="badge public-badge"/g)?.length).toBe(1);
+    expect(page).toMatch(/@acme\/ui<\/span> <span class="badge public-badge"/);
+  });
+
+  it("lists the packages seen only through the public grants apart", () => {
+    const page = consumerPage({ host: "packages.example.com", version: "1.0.0" }, [
+      { eco: "npm", name: "@acme/own", versions: [{ version: "1.0.0" }], public: true },
+      {
+        eco: "npm",
+        name: "@acme/ui",
+        versions: [{ version: "1.0.0" }],
+        public: true,
+        publicOnly: true,
+      },
+      { eco: "npm", name: "@acme/secret", versions: [{ version: "1.0.0" }] },
+    ]);
+    const section = page.slice(page.indexOf('id="public-packages"'));
+    expect(page).toContain("3 packages.");
+    expect(section).toContain("@acme/ui");
+    expect(section).not.toContain("@acme/own");
+    expect(section).not.toContain("@acme/secret");
+    expect(page.indexOf("@acme/own")).toBeLessThan(page.indexOf('id="public-packages"'));
+  });
+
+  it("has no public section without public-only packages", () => {
+    const page = consumerPage({ host: "packages.example.com", version: "1.0.0" }, [
+      { eco: "npm", name: "@acme/secret", versions: [{ version: "1.0.0" }] },
+    ]);
+    expect(page).not.toContain('id="public-packages"');
+    expect(page).toContain('<ul class="pkg-list" data-pkg-list>');
+  });
+
+  it("leaves dependency-only packages out of the list", () => {
+    const ctx = { host: "packages.example.com", version: "1.0.0" };
+    const page = consumerPage(ctx, [
+      { eco: "npm" as const, name: "@acme/app", versions: [{ version: "1.0.0" }] },
+      {
+        eco: "npm" as const,
+        name: "@acme/core",
+        versions: [{ version: "1.0.0" }],
+        dependency: true,
+      },
+    ]);
+    expect(page).toContain(">@acme/app<");
+    expect(page).not.toContain(">@acme/core<");
+    expect(page).not.toContain("dependencies=1");
+  });
+});
+
+describe("public badges", () => {
+  it("name every public registry that serves a package", () => {
+    const page = consumerPage({ host: "packages.example.com", version: "1.0.0" }, [
+      {
+        eco: "npm",
+        name: "@acme/ui",
+        versions: [{ version: "1.0.0" }],
+        public: true,
+        publicIn: ["default", "Acme SDK"],
+      },
+    ]);
+    expect(page).toContain(">public: default</span>");
+    expect(page).toContain(">public: Acme SDK</span>");
+  });
+});

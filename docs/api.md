@@ -8,7 +8,8 @@ generic feed (`/generic/…`, section 8), the NuGet feed (`/nuget/…`, section 
 registry (`/swift/…`, section 10) and the Maven repository (`/maven/…`, section 11) are not
 part of `/api/v1`, but the CLI and the package manager clients depend on their exact shape, so
 they are specified here. Section 12 records details of the npm and cargo read protocols that
-the spec leaves open.
+the spec leaves open, and section 13 the anonymous public entry point `/public/…` of every read
+protocol.
 
 Changes to this document must be backwards compatible (new optional request fields, new
 response fields, new endpoints, new error codes) or must introduce `/api/v2`. When a new path
@@ -192,7 +193,7 @@ stays valid until `exp`, and changing `SESSION_SECRET` ends every session. Witho
 
 The panel calls the same endpoints authenticated by its session cookie instead of an
 `Authorization` header. When both are present, `Authorization` wins. A cookie-authenticated
-`POST`, `PATCH` or `DELETE` must carry a non-empty `X-Requested-With` header, otherwise it is
+`POST`, `PUT`, `PATCH` or `DELETE` must carry a non-empty `X-Requested-With` header, otherwise it is
 rejected with `403 forbidden` (CSRF protection). Requests authenticated with `Authorization`
 do not need that header. The CLI never uses cookies.
 
@@ -239,6 +240,15 @@ committed to a consumer's repository cannot start publishing. When a credential 
 roles, a new secret must say which it may use (`scope`, 6.17); a `login` is limited the same
 way, and a login token carries only the role it was approved for (2.6). A cookie session (2.3)
 never carries `publish`.
+
+A `read` credential with `include_public: true` (6.13, 6.15) reads with its own `read` grants
+plus the public grants (6.24) and those of every public repository (6.26), as stored: on the native read protocols (sections 8–12) and in
+the package listings (6.6, 6.7). It applies only when the authenticating secret's scope includes
+`read`; it changes nothing for `admin` (which sees everything), for the listings of `yank` and
+`delete` and for login tokens limited to `scopes` or `ops`. `whoami` reports the flag (6.3);
+it and the credentials API show only the credential's own grants. Without the `read` role the
+flag has no effect and is always `false`. Requests under
+`/public/…` (section 13) are never authenticated.
 
 Credential records are cached in the Worker isolate for 60 seconds. A deleted credential, an
 expired or removed secret and changed grants can therefore keep working for up to 60 seconds
@@ -288,9 +298,9 @@ With the reserved login, `_:gh.<jwt>`, the Worker resolves the project from the 
 4. Keep only the credentials that hold the role the request needs, through a matching entry
    whose `scope` includes it: `publish` for `/api/v1/publish/*`, `admin` for the routes that
    need the `admin` role alone (reindex of packages, credentials and their secrets, the GitHub
-   repository lookup and bucket accept), `admin` or `yank` for a yank, `admin` or `delete`
-   for a delete and `admin` or `deprecate` for a deprecation (the credential's `yank` / `delete` /
-   `deprecate` grants are then checked as for a key),
+   repository lookup, bucket accept and the public grants), `admin` or `yank` for a yank,
+   `admin` or `delete` for a delete and `admin` or `deprecate` for a deprecation (the
+   credential's `yank` / `delete` / `deprecate` grants are then checked as for a key),
    `read` for every other
    authenticated route (including `whoami`, the package listing, the generic and NuGet feeds
    and a panel login). So `sreg yank --oidc`, `sreg deprecate --oidc` and `sreg delete --oidc` need no `--project`
@@ -383,7 +393,8 @@ and/or `deprecate` role its operations need) and may call only:
 that was not approved is `403 forbidden` ("This login token was not approved for this
 operation."), every other route is `403 forbidden` ("This login token may not perform this
 operation."): the package listing, `reindex`, credentials, secrets, the GitHub lookup, bucket
-accept and publishing, and so are the native protocol routes and the panel login. A delete of
+accept, the public grants and publishing, and so are the native protocol routes and the panel
+login. A delete of
 a whole package does not approve deleting one of its versions, nor the other way round.
 
 The token is `<project>:st.<payload>.<signature>`; the payload is base64url JSON
@@ -446,6 +457,8 @@ value according to its HTTP status. A few codes add fields after these two (`amb
 | `version_closed`       | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                             |
 | `file_exists`          | 409    | `append` with a file name that already exists in the version.                                                                |
 | `upload_mismatch`      | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                       |
+| `artifact_mismatch`    | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                           |
+| `version_changed`      | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                     |
 | `credential_exists`    | 409    | `POST /api/v1/credentials` for a project that already exists.                                                                |
 | `ambiguous`            | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.  |
 | `payload_too_large`    | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                         |
@@ -473,6 +486,7 @@ interface Grant {
   package: string; // exact name or a pattern with a trailing "*" (see 5.1)
   versions: string; // version constraint in the ecosystem's syntax, "*" = all
   transitive?: boolean; // default true; only meaningful in "read" grants (see 5.3)
+  dependency?: boolean; // default false, stored only when true; "read" and public grants (see 5.1)
 }
 
 interface KeyAuthEntry {
@@ -520,6 +534,7 @@ interface Credential {
   yank_grants: Grant[]; // [] without the "yank" role
   delete_grants: Grant[]; // [] without the "delete" role
   deprecate_grants: Grant[]; // [] without the "deprecate" role
+  include_public: boolean; // read with the public grants too (2.4); false without the "read" role
   /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank" or "delete" (in that order). */
   kind: Kind;
   /** Deprecated: the grants of `kind` ([] for "admin"). */
@@ -530,7 +545,7 @@ interface PackageFile {
   name: string; // unique within the version
   size: number;
   sha256: string;
-  digests?: Record<string, string>; // extra digests computed at commit (see 6.5), hex
+  digests?: Record<string, string>; // extra digests computed at commit or admin backfill (6.5, 6.11.1), hex
   role?: string; // per ecosystem (6.4), e.g. "archive", "symbols", "manifest", "pom"; absent for generic
   labels?: Record<string, string>; // generic: always present ({} when none); absent elsewhere
 }
@@ -569,6 +584,20 @@ interface PackageDependency {
   constraints: string[]; // the declared constraints that lead to it, distinct, as written (maven: see 5.3)
   versions: string[]; // the concrete versions opened, highest first
 }
+
+interface PublicAccess {
+  grants: Grant[]; // the public grants (6.24); [] = public access is off
+  dependencies: PublicDependency[]; // what the public versions depend on (6.24)
+}
+
+interface PublicDependency {
+  eco: Eco;
+  name: string; // stored name (nuget, swift: lower case) of a package a public version depends on, directly or not
+  constraints: string[]; // the declared constraints that lead to it, distinct, as written (maven: see 5.3)
+  versions: string[]; // the versions those constraints admit, highest first; never empty
+  missing: string[]; // the subset anonymous clients cannot reach yet, highest first; [] = all public
+  requiredBy: string[]; // the public packages whose public versions lead to it, directly or not, sorted
+}
 ```
 
 The stored KV record (see spec) keeps the full secret hash in `hash`; the API never returns
@@ -594,20 +623,28 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
   version ranges: `[1.0,2.0)`, `(,1.0]`, `[1.0]`, `1.0` (= `>=1.0`)), or `*` for all versions.
   The ecosystem's adapter evaluates it. A constraint that does not parse is
   `400 invalid_request`.
-- `transitive` (optional boolean, default `true`): for `read`, the grant also opens the
-  package's dependencies in this registry (5.3). It is accepted on input for every role,
+- `transitive` (optional boolean, default `true`, but `false` in the public grants, 6.24): for
+  `read`, the grant also opens the package's dependencies in this registry (5.3). It is
+  accepted on input for every role,
   ignored for `publish`, `yank` and `delete` (those always need an explicit grant) and
   meaningless for `admin`, which has no grants. The Worker stores it explicitly (`true` when it was absent)
   and always returns it, in the credentials API as well as in `whoami`.
+- `dependency` (optional boolean, default `false`; returned only when `true`): for `read` and
+  the public grants (6.24), the package is granted as a dependency of other packages. The grant
+  opens exactly what it says, like any other; only the listings change: a package that only
+  dependency grants cover carries `dependency: true` in the package listings (6.6, 6.7), the
+  panel's lists leave it out, and it appears in the `dependencies` of the packages
+  whose visible versions depend on it. "Add to public" (6.24) adds dependency grants.
 - A credential without a grant for an ecosystem has no access to it. For `read` a grant means
   "may install", for `publish` "may publish", for `yank` "may yank" and for `delete` "may
   delete" the versions it covers (`versions`, as for the other roles). Deleting a whole package
   (6.10) needs a `delete` grant for the package with `versions` `*`, because a narrower
   constraint would not cover versions published later; an `admin` needs no grant.
 
-Shorthand: `eco:package[:versions[:transitive]]`, split at the first two `:` (for maven,
-whose package names contain one `:`, at the first three); `versions` defaults to `*`. When the
-rest ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
+Shorthand: `eco:package[:versions[:transitive]][:dependency]`, split at the first two `:` (for
+maven, whose package names contain one `:`, at the first three); `versions` defaults to `*`.
+A rest ending with `:dependency` is a dependency grant (that suffix is removed first). When the
+rest then ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
 defaults to `true`. Examples: `composer:acme/*:*`,
 `npm:@acme/sdk:^2.0:false`, `cargo:acme-core:>=1.4, <2`, `generic:acme/*:^1.0`,
 `nuget:Acme.*:[1.0,2.0)`, `maven:com.acme:sdk:[1.0,2.0)`.
@@ -685,38 +722,50 @@ packages depend on, as long as they are in this registry:
   different constraints (npm `dependencies` and `devDependencies`, NuGet target frameworks,
   cargo targets), the value is an array of the distinct constraints in declaration order,
   `{ "<dependency>": ["<constraint>", "<constraint>"] }`, and a version satisfying any of them
-  is allowed. It is cached per credential in the
+  is allowed. It is computed from the effective `read` grants (with `include_public`, the
+  public grants too, 2.4; for the anonymous identity of section 13, the public grants alone)
+  and cached per credential, and once for the anonymous identity (under a key outside the
+  project namespace, so no credential can share it), in the
   Cache API for 60 seconds, with no invalidation and nothing stored in KV, so grant changes and
   new publications take up to 60 seconds to show in transitive access.
 
 ## 6. Endpoints
 
-| Method | Path                                                  | Role                                           | Section |
-| ------ | ----------------------------------------------------- | ---------------------------------------------- | ------- |
-| GET    | `/api/v1/version`                                     | none                                           | 6.2     |
-| GET    | `/api/v1/whoami`                                      | any                                            | 6.3     |
-| POST   | `/api/v1/publish/init`                                | `publish`                                      | 6.4     |
-| POST   | `/api/v1/publish/commit`                              | `publish`                                      | 6.5     |
-| GET    | `/api/v1/packages`                                    | `read`, `yank`, `delete`, `deprecate`, `admin` | 6.6     |
-| GET    | `/api/v1/packages/<eco>/<name>`                       | `read`, `yank`, `delete`, `deprecate`, `admin` | 6.7     |
-| POST   | `/api/v1/packages/<eco>/<name>/<version>/yank`        | `yank`, `admin`                                | 6.8     |
-| POST   | `/api/v1/packages/<eco>/<name>/<version>/deprecate`   | `deprecate`, `admin`                           | 6.8a    |
-| DELETE | `/api/v1/packages/<eco>/<name>/<version>/deprecate`   | `deprecate`, `admin`                           | 6.8a    |
-| DELETE | `/api/v1/packages/<eco>/<name>/<version>`             | `delete`, `admin`                              | 6.9     |
-| DELETE | `/api/v1/packages/<eco>/<name>`                       | `delete`, `admin`                              | 6.10    |
-| POST   | `/api/v1/packages/<eco>/<name>/reindex`               | `admin`                                        | 6.11    |
-| GET    | `/api/v1/credentials`                                 | `admin`                                        | 6.12    |
-| POST   | `/api/v1/credentials`                                 | `admin`                                        | 6.13    |
-| GET    | `/api/v1/credentials/<project>`                       | `admin`                                        | 6.14    |
-| PATCH  | `/api/v1/credentials/<project>`                       | `admin`                                        | 6.15    |
-| DELETE | `/api/v1/credentials/<project>`                       | `admin`                                        | 6.16    |
-| POST   | `/api/v1/auth/sessions`                               | none                                           | 6.20    |
-| POST   | `/api/v1/auth/sessions/poll`                          | none                                           | 6.21    |
-| POST   | `/api/v1/credentials/<project>/secrets`               | `admin`                                        | 6.17    |
-| PATCH  | `/api/v1/credentials/<project>/secrets/<hash-prefix>` | `admin`                                        | 6.22    |
-| DELETE | `/api/v1/credentials/<project>/secrets/<hash-prefix>` | `admin`                                        | 6.18    |
-| GET    | `/api/v1/github/repository?name=<owner/repo>`         | `admin`                                        | 6.19    |
-| POST   | `/api/v1/bucket/accept`                               | `admin`                                        | 6.23    |
+| Method | Path                                                       | Role                                           | Section |
+| ------ | ---------------------------------------------------------- | ---------------------------------------------- | ------- |
+| GET    | `/api/v1/version`                                          | none                                           | 6.2     |
+| GET    | `/api/v1/whoami`                                           | any                                            | 6.3     |
+| POST   | `/api/v1/publish/init`                                     | `publish`                                      | 6.4     |
+| POST   | `/api/v1/publish/commit`                                   | `publish`                                      | 6.5     |
+| GET    | `/api/v1/packages`                                         | `read`, `yank`, `delete`, `deprecate`, `admin` | 6.6     |
+| GET    | `/api/v1/packages/<eco>/<name>`                            | `read`, `yank`, `delete`, `deprecate`, `admin` | 6.7     |
+| POST   | `/api/v1/packages/<eco>/<name>/<version>/yank`             | `yank`, `admin`                                | 6.8     |
+| POST   | `/api/v1/packages/<eco>/<name>/<version>/deprecate`        | `deprecate`, `admin`                           | 6.8a    |
+| DELETE | `/api/v1/packages/<eco>/<name>/<version>/deprecate`        | `deprecate`, `admin`                           | 6.8a    |
+| DELETE | `/api/v1/packages/<eco>/<name>/<version>`                  | `delete`, `admin`                              | 6.9     |
+| DELETE | `/api/v1/packages/<eco>/<name>`                            | `delete`, `admin`                              | 6.10    |
+| POST   | `/api/v1/packages/<eco>/<name>/reindex`                    | `admin`                                        | 6.11    |
+| POST   | `/api/v1/packages/<eco>/<name>/<version>/backfill-digests` | `admin`                                        | 6.11.1  |
+| GET    | `/api/v1/credentials`                                      | `admin`                                        | 6.12    |
+| POST   | `/api/v1/credentials`                                      | `admin`                                        | 6.13    |
+| GET    | `/api/v1/credentials/<project>`                            | `admin`                                        | 6.14    |
+| PATCH  | `/api/v1/credentials/<project>`                            | `admin`                                        | 6.15    |
+| DELETE | `/api/v1/credentials/<project>`                            | `admin`                                        | 6.16    |
+| POST   | `/api/v1/auth/sessions`                                    | none                                           | 6.20    |
+| POST   | `/api/v1/auth/sessions/poll`                               | none                                           | 6.21    |
+| POST   | `/api/v1/credentials/<project>/secrets`                    | `admin`                                        | 6.17    |
+| PATCH  | `/api/v1/credentials/<project>/secrets/<hash-prefix>`      | `admin`                                        | 6.22    |
+| DELETE | `/api/v1/credentials/<project>/secrets/<hash-prefix>`      | `admin`                                        | 6.18    |
+| GET    | `/api/v1/github/repository?name=<owner/repo>`              | `admin`                                        | 6.19    |
+| POST   | `/api/v1/bucket/accept`                                    | `admin`                                        | 6.23    |
+| GET    | `/api/v1/public-access`                                    | `admin`                                        | 6.24    |
+| PUT    | `/api/v1/public-access`                                    | `admin`                                        | 6.25    |
+| DELETE | `/api/v1/public-access`                                    | `admin`                                        | 6.25.1  |
+| GET    | `/api/v1/public-repositories`                              | `admin`                                        | 6.26    |
+| POST   | `/api/v1/public-repositories`                              | `admin`                                        | 6.27    |
+| GET    | `/api/v1/public-repositories/<id>`                         | `admin`                                        | 6.28    |
+| PATCH  | `/api/v1/public-repositories/<id>`                         | `admin`                                        | 6.29    |
+| DELETE | `/api/v1/public-repositories/<id>`                         | `admin`                                        | 6.30    |
 
 ### 6.1 Auth entry identifiers
 
@@ -754,14 +803,17 @@ Any role. Response `200`:
   "roles": ["read"],
   "access": {
     "read": [{ "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true }]
-  }
+  },
+  "include_public": false
 }
 ```
 
 `roles` are the roles this token may use: the credential's roles within the scope of the secret
 that authenticated the request. `access` has one list of grants per such role (`read`,
 `publish`, `yank`, `delete`, `deprecate`); it has no key for a role the token may not use, and is `{}` for a
-token that has only `admin`. `kind` and `grants` are the legacy view: `admin` and `[]` when the
+token that has only `admin`. `include_public` is `true` when the token reads with the public
+grants too (2.4): the credential has the flag and the token may use `read`; `access.read` still
+lists only the credential's own grants. `kind` and `grants` are the legacy view: `admin` and `[]` when the
 token may administer, otherwise `read` and its grants when it may read, otherwise `publish`,
 `yank`, `delete` or `deprecate` (in that order) and its grants.
 
@@ -1097,8 +1149,9 @@ list in the staging declaration, and `commit` computes those digests while strea
 staged object to its final key (a `DigestStream`) and stores them as `files[].digests`
 (lower-case hex) in the manifest. Listings (6.6–6.8) and the generic feed return `digests`
 when present; `reindex` (6.11) never recomputes them. `sha256` stays mandatory and separate:
-it is declared by the client, enforced by the presigned `PUT` and checked at `commit`. Only
-the maven adapter declares extra digests (`sha1`, `md5` and `sha512`, see 6.4).
+it is declared by the client, enforced by the presigned `PUT` and checked at `commit`. The Composer adapter declares `sha1`; NuGet declares `sha512`; the Maven adapter declares `sha1`, `md5` and
+`sha512` (see 6.4). Administrators may also enrich existing manifests through
+`backfill-digests` (6.11.1), without changing the artifact bytes.
 
 The rules are checked against the state at commit time. Without `append`, the first commit of
 a version wins and later ones get `409 version_exists`. With `append`, a commit that finds the
@@ -1189,7 +1242,13 @@ top-level entries: instead every `read` entry carries `dependencies`, the packag
 concrete versions that its grant opens transitively, direct and indirect, flattened per source
 package and sorted by name (`[]` when the grant has `transitive: false` or opens nothing). A
 package that is also granted explicitly still appears in another entry's `dependencies` when
-that entry opens it. For `admin`, everything is listed and there is no `dependencies` field.
+that entry opens it. With `include_public` (2.4) the public grants count as explicit grants of the
+credential, so public packages are top-level entries and a public grant with
+`transitive: true` carries `dependencies`. A package that only dependency grants (5.1) cover is
+still a top-level entry, with `"dependency": true`, and every `read` entry's `dependencies` also
+lists the packages its visible versions depend on, directly or not, in the versions the
+credential's dependency grants open. For `admin`, everything is listed and there is no
+`dependencies` field.
 Yanked versions are included and marked. Ecosystems disabled in `ECOSYSTEMS` are omitted.
 
 Response `200`:
@@ -1380,6 +1439,32 @@ Response `200`:
 `manifests` is the number of version manifests the index was built from. Errors:
 `404 not_found` when the package has no manifests.
 
+### 6.11.1 `POST /api/v1/packages/<eco>/<name>/<version>/backfill-digests`
+
+Role `admin`. No body. Reads each file missing an adapter-declared digest from R2 and
+computes the missing digests while streaming. It verifies the stored size and SHA-256
+against the manifest before persisting any change. Existing digests, publication metadata,
+yank state and archive bytes are preserved. An adapter without extra digests is a no-op.
+
+Response `200`:
+
+```json
+{ "eco": "composer", "name": "acme/sdk", "version": "1.0.0", "updated": true }
+```
+
+`updated` is false if there were no missing digests (including a concurrent backfill that
+finished first). The manifest is updated conditionally, preserving a concurrent yank;
+a deleted manifest is never recreated, and a changed publication or file declaration
+aborts the operation. No partial digests are persisted if any file fails verification.
+Errors: `404 not_found` for an unknown version or missing artifact, `409 artifact_mismatch`
+for a size or SHA-256 mismatch, and `409 version_changed` for a changed declaration.
+
+This endpoint does not rebuild indexes. After processing a package, call `reindex` (6.11),
+even when every version already has its digests, to recover from an interrupted earlier run.
+Composer metadata emits the archive's `files[].digests.sha1` as `dist.shasum` (40 lower-case
+hex characters), retaining SHA-256 in `dist.reference`. Older manifests omit `shasum` until
+backfilled. Client-supplied sums are ignored. No CLI upgrade or schema migration is required.
+
 ### 6.12 `GET /api/v1/credentials`
 
 Role `admin`. Lists credentials stored in KV (provider-backed projects are not listed),
@@ -1459,9 +1544,10 @@ Request:
 | `kind`             | string   | yes\*    | legacy form of `roles` with one role: `read`, `publish`, `yank`, `delete`, `deprecate` or `admin`; not together with `roles`                                                                                                                      |
 | `read_grants`      | Grant[]  | no       | default `[]`; must be empty or absent without the `read` role                                                                                                                                                                                     |
 | `yank_grants`      | Grant[]  | no       | default `[]`; must be empty or absent without the `yank` role                                                                                                                                                                                     |
-| `deprecate_grants` | Grant[]  | no       | default `[]`; must be empty or absent without the `deprecate` role                                                                                                                                                                                |
 | `delete_grants`    | Grant[]  | no       | default `[]`; must be empty or absent without the `delete` role                                                                                                                                                                                   |
+| `deprecate_grants` | Grant[]  | no       | default `[]`; must be empty or absent without the `deprecate` role                                                                                                                                                                                |
 | `publish_grants`   | Grant[]  | no       | default `[]`; must be empty or absent without the `publish` role                                                                                                                                                                                  |
+| `include_public`   | boolean  | no       | default `false`; read with the public grants too (2.4); must be `false` or absent without the `read` role                                                                                                                                         |
 | `grants`           | Grant[]  | no       | legacy form: the grants of a credential with one role; `400` for two roles, and not together with any of the `<role>_grants`; empty or absent for `admin`                                                                                         |
 | `secret`           | object   | no       | the first auth entry, same shape as the body of 6.17 (`scope` required with several roles); default `{ "type": "key" }`; `null` creates the credential **without** a secret (not for a credential that holds `admin`, which needs one to sign in) |
 
@@ -1507,7 +1593,8 @@ Response `201`:
     "publish_grants": [],
     "yank_grants": [],
     "delete_grants": [],
-    "deprecate_grants": []
+    "deprecate_grants": [],
+    "include_public": false
   },
   "token": "shop-frontend:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e"
 }
@@ -1530,6 +1617,7 @@ Request (at least one of the fields):
 ```json
 {
   "read_grants": [{ "eco": "npm", "package": "@acme/*", "versions": "*" }],
+  "include_public": true,
   "roles": ["read", "publish"],
   "publish_grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*" }]
 }
@@ -1537,7 +1625,9 @@ Request (at least one of the fields):
 
 `read_grants`, `publish_grants`, `yank_grants`, `delete_grants` and `deprecate_grants` each replace that role's whole list (`[]` removes all
 access); a list for a role the credential does not hold (after `roles` is applied) must be
-empty. The legacy `grants` replaces the list of a credential with one role, and is
+empty. `include_public` turns reading with the public grants on or off (2.4); `true` needs the
+`read` role (after `roles` is applied), and removing `read` sets it to `false`. The legacy
+`grants` replaces the list of a credential with one role, and is
 `400 invalid_request` for two roles or together with any of the `<role>_grants`.
 `roles` may add or remove any role, `admin` included, so an `admin` credential can be given
 `read` or `publish` and a `read` credential can become an administrator; the last credential
@@ -1842,6 +1932,120 @@ stores a new id in the bucket and in KV and, when the bucket has no `_meta/packa
 builds it from the manifests (an empty bucket gets an empty list). It sends no body and
 answers `200 { "accepted": true }`. Errors: `401 unauthorized`, `403 forbidden`.
 
+### 6.24 `GET /api/v1/public-access`
+
+Role `admin`. Response `200`: a `PublicAccess` object (5), the public grants and what the public
+versions depend on:
+
+```json
+{
+  "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": false }],
+  "dependencies": [
+    {
+      "eco": "npm",
+      "name": "@acme/http",
+      "constraints": ["^1.1"],
+      "versions": ["1.4.0", "1.1.0"],
+      "missing": ["1.4.0", "1.1.0"]
+    }
+  ]
+}
+```
+
+The public grants open packages to anyone under `/public/…` (section 13), and to the `read`
+credentials with `include_public` (2.4). An empty list means public access is off: every
+`/public/…` path answers `404`. `dependencies` names packages as the dependency graph stores them (lower case for nuget and
+swift, like `dependencies` in 6.6) and is computed like the closure of 5.3 from the
+versions the public grants cover explicitly, whatever their `transitive` says: every package of
+the registry those versions depend on, directly or indirectly, with the constraints that lead to
+it and the versions they admit, sorted by `eco` and `name`. A package whose constraints admit no
+stored version is left out, and so are disabled ecosystems. `missing` lists the versions that
+anonymous clients cannot reach (not covered by a public grant nor by the closure of a public
+grant with `transitive: true`); an anonymous install of a public package may fail when its
+resolver picks a version in `missing`. While the bucket check fails (6.23), `dependencies` is
+`[]`. The response of a `PUT` (6.25) reflects the new grants at once, while a `GET` reads KV and
+may show an older list for as long as KV takes to propagate a write made elsewhere (about 60
+seconds); anonymous requests and `include_public` credentials see a change up to 60 seconds on a warm isolate plus KV propagation (about 60 seconds), and another 60 seconds for versions opened through a grant with `transitive: true`.
+
+### 6.25 `PUT /api/v1/public-access`
+
+Role `admin`. Replaces the public grants.
+
+```json
+{ "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*" }] }
+```
+
+`grants` (required) is validated like credential grants (5.1), except that `transitive`
+defaults to `false`; the Worker stores it explicitly. `dependencies` is accepted and ignored, so a
+`GET` response can be sent back after editing its grants; any other field is
+`400 invalid_request`. The whole list is replaced: of two concurrent writes, the last one wins.
+It works while the bucket check fails, so an admin can always turn public access off; when the
+dependency graphs cannot be read after the write, the response has `dependencies: []` rather than
+an error.
+Response `200`: the new `PublicAccess` (6.24). Errors: `400 invalid_request`.
+
+### 6.25.1 `DELETE /api/v1/public-access`
+
+Role `admin`. No body. Removes every public grant, which turns the default public registry off:
+every `/public/…` path of this host answers `404`. The public repositories (6.26) are not
+affected. It is idempotent: when the default registry is off already it answers the same.
+Response `200`: `{ "grants": [], "dependencies": [] }`.
+
+### 6.26 `GET /api/v1/public-repositories`
+
+Role `admin`. The public repositories on domains of their own (13.3), sorted by `id`:
+
+```json
+{
+  "repositories": [
+    {
+      "id": "acme-sdk",
+      "name": "Acme SDK",
+      "hosts": ["sdk.example.com"],
+      "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": false }]
+    }
+  ]
+}
+```
+
+```ts
+interface PublicRepository {
+  id: string; // slug [a-z0-9][a-z0-9-]{1,62}
+  name: string; // 1 to 60 characters; default the id
+  hosts: string[]; // 1 to 10 lower-case host names (a port only for local development)
+  grants: Grant[]; // like the public grants (6.25): `transitive` defaults to false
+}
+```
+
+### 6.27 `POST /api/v1/public-repositories`
+
+Role `admin`. Creates a public repository: `id` and `hosts` are required, `name` and `grants`
+optional (default the id and `[]`); `dependencies` is accepted and ignored. A host is a bare
+host name with an optional port, stored the way it appears in request URLs: trimmed, lower
+case, an international name in punycode, without a trailing dot and without the default port
+(`:443`); a scheme, path or credentials is `400`. It must not be the host of `PUBLIC_URL` (or of
+the request, without it) nor a host of another repository. An installation has at most 50 repositories. Response `201`:
+`{ "repository": PublicRepository, "dependencies": PublicDependency[] }` (the dependencies
+as in 6.24, for the repository's grants). Errors: `400 invalid_request` (also for an `id` that
+exists).
+
+### 6.28 `GET /api/v1/public-repositories/<id>`
+
+Role `admin`. Response `200`: `{ "repository", "dependencies" }` as in 6.27. Errors:
+`404 not_found`.
+
+### 6.29 `PATCH /api/v1/public-repositories/<id>`
+
+Role `admin`. Replaces the fields given of `name`, `hosts` and `grants` (validated as in
+6.27); `id` cannot change, `dependencies` is ignored, any other field is
+`400 invalid_request`. Response `200` as in 6.28. Errors: `400 invalid_request`,
+`404 not_found`.
+
+### 6.30 `DELETE /api/v1/public-repositories/<id>`
+
+Role `admin`. Deletes the repository; its hosts stop serving packages within the latency of
+6.24. Response `200`: `{ "id": "<id>", "deleted": true }`. Errors: `404 not_found`.
+
 ## 7. Client behaviour
 
 ### 7.1 Configuration
@@ -1949,6 +2153,13 @@ Every publish follows these steps:
 
 `sreg generic get <name> [<version>|<range>|latest] [--label k=v]... [--sole] [--out <dir>] [--prerelease]`:
 
+Without a token (no `--token`, no non-empty `REGISTRY_TOKEN`, no `--oidc` and no `--login`), the
+CLI reads the public feed instead: every path below starts with `/public/generic/` rather than
+`/generic/` (section 13), no `Authorization` header is sent, the CLI says so on stderr ("no
+token: reading the public feed"), and a `404` means the package or version is not public (or
+does not exist). Before this, a missing token was an error; a job whose token secret is empty
+now reads the public feed and fails with the `404` of a private package instead.
+
 1. `GET /generic/<name>/<version>` for an exact version, or `GET /generic/<name>/latest` (the
    default, with `?channel=prerelease` for `--prerelease`), with one `?label=k:v` per
    `--label` (8.4, 8.5). Any other second argument is a version constraint in npm syntax
@@ -1997,7 +2208,8 @@ do not apply. It exists only while `generic` is enabled in `ECOSYSTEMS`; otherwi
   `read` `generic` grants, `admin` sees everything, a token without `read` (`publish` only) gets `403 forbidden`. A
   missing or invalid credential gets `401 unauthorized` with
   `WWW-Authenticate: Bearer realm="serverless-registry"`. A `read` credential without a grant
-  for the package gets `404 not_found`, as in section 4.
+  for the package gets `404 not_found`, as in section 4. The public packages are served without
+  a credential under `/public/generic/` (section 13).
 - **Methods**: only `GET`; any other method answers `404 not_found`. `/generic` is the same as
   `/generic/`.
 - **Endpoints**:
@@ -2209,10 +2421,10 @@ otherwise every `/nuget/…` path answers `404 not_found`.
 - **Methods**: only `GET`; any other method answers `404 not_found`.
 - **Paths**: `<id>` and `<ver>` are lower case, with `<ver>` in the normalised form (5.2); the
   Worker matches `<id>` case-insensitively and normalises `<ver>` before matching.
-- **Responses**: JSON in UTF-8, except the `.nuspec` (XML) and the `302` redirect;
+- **Responses**: JSON in UTF-8, except the `.nuspec` (XML), `.nupkg.sha512` (plain text) and the `302` redirect;
   `Cache-Control: private, no-store` on every response. Error bodies follow section 4.
 - **Yank**: a yanked version has `listed: false` in the registration and is left out of
-  search, but the flat container still lists it and serves its `.nupkg` and `.nuspec`.
+  search, but the flat container still lists it and serves its `.nupkg`, `.nupkg.sha512` and `.nuspec`.
 - All URLs below are absolute and start with `PUBLIC_URL`.
 
 ### 9.2 `GET /nuget/index.json`
@@ -2255,6 +2467,27 @@ Errors: `404 not_found` when the package does not exist or no version is covered
 `302 Found` to a presigned `GET` URL of the `.nupkg`, valid for 15 minutes. .NET drops the
 `Authorization` header when it follows a redirect to another host, so the redirect to R2 works.
 Errors: `404 not_found`.
+
+### 9.4.1 `GET /nuget/flat/<id>/<ver>/<id>.<ver>.nupkg.sha512`
+
+`200 OK`, `Content-Type: text/plain; charset=utf-8`: the SHA-512 of the exact uploaded
+`.nupkg` bytes, encoded as Base64 (not hex), without a trailing newline. Authentication,
+version normalization, read grants (including transitive access), and yank behavior are the
+same as for the archive. `Cache-Control: private, no-store` applies to errors too.
+
+The NuGet adapter declares `digests: ["sha512"]`; commit computes and stores the hex digest
+in `files[].digests.sha512`. The flat index derives a per-version digest map from manifests,
+but the version-list response remains `{ "versions": [...] }` without that map.
+Errors: `404 not_found` for an unknown or inaccessible version, or a missing digest (including
+legacy indexes). Reindex alone does not compute missing digests: use admin `backfill-digests`
+(6.11.1), then reindex the package (6.11). No hashing takes place on download requests.
+
+This endpoint exposes an archive checksum for consumers that request it. It does not make
+standard `dotnet restore` compare downloads against a server-provided checksum. NuGet's
+`packages.lock.json` content hash and signed-package verification are separate client-side
+mechanisms. In particular, a signed package's lock-file content hash may differ from the
+SHA-512 of its complete archive. Neither `packageHash` catalog metadata nor a catalog service
+is added by this endpoint.
 
 ### 9.5 `GET /nuget/flat/<id>/<ver>/<id>.nuspec`
 
@@ -2579,3 +2812,79 @@ answers `404` in both cases, and the single-version endpoint `/npm/<name>/<versi
 - **`GET /cargo/api/v1/crates/<name>`**:
   `{ "crate": { "name", "max_version", "versions": [ { "num", "yanked" } ] } }`, versions
   highest first.
+
+## 13. Public access (`/public/…`)
+
+The anonymous entry point of the read protocols. It exists only while public access is on (at
+least one public grant, 6.24): otherwise every `/public/…` path answers `404 not_found`.
+
+### 13.1 Conventions
+
+- **Paths**: `/public/<eco><rest>` is the request `/<eco><rest>` of sections 8–12 and the spec,
+  for every enabled ecosystem, with the same methods (those of each protocol: `HEAD` only where
+  the private route has it), query parameters, responses and `ETag`/`If-None-Match` handling
+  (the `ETag` values differ from the private route's, because the URLs in the body do), made by an anonymous identity whose `read` grants are the public grants (6.24); transitive
+  access (5.3) follows only the public grants with `transitive: true`. A disabled ecosystem,
+  an unknown one, `/public` and `/public/` answer `404 not_found`. The bucket check of the
+  native routes applies first (`503 bucket_mismatch`, 6.23), even while public access is off.
+- **No authentication**: the Worker does not read `Authorization` (nor the panel cookie) under
+  `/public`; a valid, invalid or revoked token is all the same. Clients such as Composer and
+  SwiftPM send a host's credentials to every path of the host, so this keeps an anonymous
+  install working for a user who also has a token.
+- **No challenges**: an answer that would be `401` or `403` on the private route is
+  `404 not_found` instead, in the ecosystem's error format (section 4, or problem details for
+  Swift), without `WWW-Authenticate`. A package or version that is not public answers exactly
+  like one that does not exist.
+- **URLs**: every URL in a response that points at the registry is under
+  `<PUBLIC_URL>/public` instead of `<PUBLIC_URL>`, whatever origin the stored index was built
+  with: the `url` fields of the generic feed, the npm `dist.tarball`, the Composer `dist.url`
+  and `metadata-url`, the cargo `dl` and `api`, the NuGet service index resources, registration
+  `@id`s and `packageContent`, the search results' `@id` and `registration`, and the Swift
+  release `url`s and `Link` headers. Downloads are `302` redirects to presigned `GET` URLs, as
+  on the private routes.
+- **Responses**: `Cache-Control: private, no-store` like every native response.
+- **Listings and selectors** only ever see the public packages, and name only packages with at
+  least one public version (a public `acme/*` with `^1` does not name a package that has only
+  2.x): the Composer `available-packages`, NuGet search, Swift `identifiers` and the generic list; the generic
+  `?include=yanked`, `?version=`, `latest` and `/-/download` behave as in section 8. Errors that
+  are not about credentials keep their status (a Swift `415`, a generic `409 ambiguous`).
+
+### 13.2 Per protocol
+
+| Protocol | Client configuration (no credentials)                                                    | Differences from the private route                                                                                                        |
+| -------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| composer | `repositories: [{ "type": "composer", "url": "<PUBLIC_URL>/public/composer" }]`          | `metadata-url` is `/public/composer/p2/%package%.json`; `available-packages` lists the public packages                                    |
+| npm      | `@<scope>:registry=<PUBLIC_URL>/public/npm/` in `.npmrc`, no `_authToken`                | `GET /public/npm/-/whoami` answers `404`; `GET /public/npm/-/ping` answers `{}`                                                           |
+| cargo    | `[registries.<name>] index = "sparse+<PUBLIC_URL>/public/cargo/index/"`, no token        | `config.json` is `{ "dl": "<PUBLIC_URL>/public/cargo/dl/{crate}/{version}", "api": "<PUBLIC_URL>/public/cargo", "auth-required": false }` |
+| NuGet    | `dotnet nuget add source <PUBLIC_URL>/public/nuget/index.json -n <name>`, no credentials | resources, registrations and search results point under `/public/nuget/`                                                                  |
+| Swift    | `swift package-registry set <PUBLIC_URL>/public/swift --scope <scope>`, no login         | release URLs and `Link` headers point under `/public/swift/`; `POST /public/swift/login` answers `200`                                    |
+| Maven    | a repository with the URL `<PUBLIC_URL>/public/maven` and no `<server>` credentials      | none (`maven-metadata.xml` carries no URLs)                                                                                               |
+| generic  | any HTTP client without `Authorization`; `sreg generic get` without a token (7.4)        | file `url`s point under `/public/generic/`                                                                                                |
+
+### 13.3 Public repositories on their own hosts
+
+A request whose host is one of a public repository's (6.26) is served as that repository's,
+whatever its path:
+
+- `/<eco><rest>` and `/public/<eco><rest>` are the request `/<eco><rest>` of sections 8–12 made
+  by the repository's anonymous identity, whose `read` grants are its grants, with every rule
+  of 13.1 and 13.2, except that the URLs in responses are on the repository's host,
+  `https://<host>/<eco>…` (and cargo's `dl` and `api` there). Clients configure, for example,
+  `https://<host>/composer`, `sparse+https://<host>/cargo/index/` or `https://<host>/maven`; the
+  form with `/public` works too.
+- `/api/v1/…` answers `404 not_found` (also while the bucket check fails); the panel's sign-in
+  and administration do not exist there.
+- When the list of repositories cannot be read, a request whose host is not `PUBLIC_URL`'s
+  answers `503 provider_unavailable` rather than being served as the registry's.
+- `/` and `/packages/<eco>/<name>[/<version>[/files/<file>]]` are the repository's landing page
+  and the pages of its packages, for anyone.
+
+A repository without grants answers `404` on every protocol path. Its pages show client
+configuration for the root of its host. Like every page of the panel they carry
+`<meta name="robots" content="noindex, nofollow">`, and `robots.txt` stays `Disallow: /`. `include_public` (2.4) adds
+the grants of every repository to a credential's own.
+
+A consumer that needs private and public packages uses its credential on the private routes,
+with `include_public` (2.4), rather than mixing both entry points: npm and SwiftPM map a scope
+to one registry, and cargo treats two index URLs as two registries, so the same crate reached
+through both would be two different packages.

@@ -16,6 +16,8 @@ import {
 import { encodePackageName, fileKey, indexKey } from "../../core/storage";
 import {
   archiveFileOf,
+  PUBLIC_PREFIX,
+  rebaseFields,
   type Adapter,
   type Dependency,
   type IndexContext,
@@ -236,6 +238,23 @@ function buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): Ind
 }
 
 /**
+ * A stored packument with every `dist.tarball` moved under `base`, for requests under `/public`
+ * (docs/api.md 13).
+ */
+function rebaseIndex(body: unknown, base: string): unknown {
+  if (!isRecord(body) || !isRecord(body.versions)) return body;
+  const versions = Object.fromEntries(
+    Object.entries(body.versions).map(([version, entry]) => [
+      version,
+      isRecord(entry) && isRecord(entry.dist)
+        ? { ...entry, dist: rebaseFields(entry.dist, ["tarball"], base) }
+        : entry,
+    ]),
+  );
+  return { ...body, versions };
+}
+
+/**
  * Keeps the versions the credential may see and recomputes `dist-tags` and `time` from them.
  * With a `version` selector (a version or a dist-tag) it returns that version's entry, or
  * `null` when it is not visible.
@@ -368,7 +387,66 @@ function dependencies(m: Manifest): Dependency[] {
   return out;
 }
 
-function clientConfig(baseUrl: string, token: string, packages: string[]): Snippet[] {
+/** The scopes of the packages, or a stand-in when none is known. */
+function scopesOf(packages: string[]): string[] {
+  const scopes = [...new Set(packages.filter(isNpmName).map((p) => splitName(p)[0]))].sort();
+  return scopes.length > 0 ? scopes : ["your-scope"];
+}
+
+function installSnippet(packages: string[]): Snippet[] {
+  return packages.length === 0
+    ? []
+    : [
+        {
+          title: "Install",
+          description: "Add the package to the project and install it.",
+          filename: "terminal",
+          language: "shell",
+          body: `npm install ${[...packages].sort().join(" ")}\n`,
+        },
+      ];
+}
+
+/**
+ * The anonymous configuration (docs/api.md 13.2): the scope routed to `/public/npm/`, without
+ * a token.
+ */
+function publicConfig(baseUrl: string, packages: string[], prefix: string): Snippet[] {
+  const registry = `${baseUrl.replace(/\/+$/, "")}${prefix}/npm/`;
+  const scopes = scopesOf(packages);
+  const group = "Set up the registry";
+  return [
+    {
+      title: "Configure with npm",
+      description:
+        "Route the scope to the registry's public entry point in your user ~/.npmrc (add --location=project for the project's .npmrc); no token is needed.",
+      group,
+      variant: "Command",
+      filename: "terminal",
+      language: "shell",
+      body: scopes.map((scope) => `npm config set @${scope}:registry ${registry}\n`).join(""),
+    },
+    {
+      title: ".npmrc",
+      description:
+        "Or route the scope in the project's .npmrc, which holds no secret and can be committed.",
+      group,
+      variant: "Files",
+      filename: ".npmrc",
+      language: "ini",
+      body: scopes.map((scope) => `@${scope}:registry=${registry}\n`).join(""),
+    },
+    ...installSnippet(packages),
+  ];
+}
+
+function clientConfig(
+  baseUrl: string,
+  token: string | null,
+  packages: string[],
+  publicPrefix: string = PUBLIC_PREFIX,
+): Snippet[] {
+  if (token === null) return publicConfig(baseUrl, packages, publicPrefix);
   const base = baseUrl.replace(/\/+$/, "");
   const registry = `${base}/npm/`;
   // npm matches credentials by the registry URL without its protocol ("nerf dart").
@@ -462,6 +540,7 @@ export const npmAdapter: Adapter = {
   parseManifest,
   fileKey: (m, file) => fileKey("npm", m.name, m.version, file.name),
   buildIndex,
+  rebaseIndex,
   route,
   filterIndex,
   fileUrl: (m, _file, publicUrl) => tarballUrl(publicUrl, m.name, m.version),
