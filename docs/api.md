@@ -1224,7 +1224,10 @@ Errors:
 Commit is idempotent: after a successful commit the Worker keeps a small record of the result
 under the upload's staging prefix until the cron removes it (24 hours), and a repeated
 `commit` with the same `uploadId` returns the same `201` body. A client that lost the response
-to `commit` can therefore simply retry it.
+to `commit` can therefore simply retry it. The record is written once the manifest and the
+files are stored, before the index is rebuilt; when the rebuild does not settle (overlapping
+requests, `500 internal_error`), a repeated `commit` with the same `uploadId` finishes the
+rebuild and returns the `201` body instead of `409 version_exists`.
 
 ### 6.6 `GET /api/v1/packages`
 

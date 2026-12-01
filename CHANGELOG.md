@@ -24,7 +24,10 @@ out breaking changes and changes that require a data migration in their own sect
   leave its index, dependency graph or `_meta/packages.json` entry out of date. Each request
   checks after its writes that the manifests it built from are still the stored ones (by their
   etags) and rebuilds again when they are not. A failed read of a manifest aborts the request
-  before anything is written or deleted.
+  before anything is written or deleted. A request whose rebuild does not settle answers `500`
+  and leaves a repair marker under `_meta/repair/` that the hourly cleanup settles, and a
+  `commit` that answered `500` that way finishes its rebuild when repeated with the same
+  `uploadId` instead of answering `409 version_exists`.
 - A yank or unyank that changes nothing writes nothing, and the `updated` time of a package
   never moves backwards when requests overlap.
 
