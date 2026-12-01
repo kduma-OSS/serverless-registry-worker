@@ -61,9 +61,14 @@ const ROLE_TOGGLES: readonly Toggle[] = [
     hint: "Permanently deletes versions of the packages of its delete grants; deleting a whole package needs a grant for all versions. It cannot undo a delete.",
   },
   {
+    value: "deprecate",
+    label: "deprecate",
+    hint: "Deprecates versions of the packages of its deprecate grants, and removes a deprecation, with a key, a GitHub Actions secret or a login. The versions stay installable.",
+  },
+  {
     value: "admin",
     label: "admin",
-    hint: "Manages packages and credentials in this panel and through the API; sees every package and may yank and delete anything. It has no grants of its own.",
+    hint: "Manages packages and credentials in this panel and through the API; sees every package and may yank, delete and deprecate anything. It has no grants of its own.",
   },
 ];
 
@@ -192,6 +197,7 @@ const SCOPE_HINTS: Readonly<Record<Kind, string>> = {
   publish: "May publish new versions within the credential's publish grants.",
   yank: "May yank versions within the credential's yank grants.",
   delete: "May delete versions within the credential's delete grants.",
+  deprecate: "May deprecate versions within the credential's deprecate grants.",
   admin:
     "May administer the registry: packages, credentials and secrets, in the panel and through the API. Keep it off for tokens committed to a repository or used in CI.",
 };
@@ -561,9 +567,9 @@ ${FORM_ERROR}
 </form>`,
   );
   const note = isAdminOnly(credential)
-    ? markup`<div class="box"><p class="hint">This credential only administers: it sees and manages everything and has no grants. Give it the read, publish, yank or delete role below to let a secret use grants.</p></div>`
+    ? markup`<div class="box"><p class="hint">This credential only administers: it sees and manages everything and has no grants. Give it the read, publish, yank, delete or deprecate role below to let a secret use grants.</p></div>`
     : credential.roles.includes("admin")
-      ? markup`<p class="hint">A secret with the admin role sees every package whatever the grants below say; the grants apply to its read, publish, yank and delete secrets.</p>`
+      ? markup`<p class="hint">A secret with the admin role sees every package whatever the grants below say; the grants apply to its read, publish, yank, delete and deprecate secrets.</p>`
       : "";
   return markup`<section class="section" aria-labelledby="grants">
 <h2 id="grants">Grants</h2>

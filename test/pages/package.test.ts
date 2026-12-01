@@ -87,6 +87,44 @@ describe("packagePage", () => {
     );
   });
 
+  it("marks deprecated versions and an abandoned package, with the message escaped", () => {
+    const deprecated = { message: 'Moved to "acme/new"', at: "2026-10-29T10:00:00Z" };
+    const view: PackageView = {
+      ...sdk,
+      abandoned: true,
+      versions: [
+        { ...sdk.versions[0], ...(deprecated ? { deprecated } : {}) },
+        ...sdk.versions.slice(1),
+      ] as PackageView["versions"],
+    };
+    const page = packagePage(ctx, { view, snippets });
+    expect(page).toContain(
+      '<span class="badge warn" title="Moved to &quot;acme/new&quot;">deprecated</span>',
+    );
+    expect(page).toContain('<span class="badge warn">abandoned</span>');
+    expect(packagePage(ctx, { view: sdk, snippets })).not.toContain("abandoned");
+  });
+
+  it("offers Deprecate through a prompt and Undeprecate where the actions allow", () => {
+    const deprecated = { message: "x", at: "2026-10-29T10:00:00Z" };
+    const view: PackageView = {
+      ...sdk,
+      versions: [
+        { ...sdk.versions[0], ...(deprecated ? { deprecated } : {}) },
+        ...sdk.versions.slice(1),
+      ] as PackageView["versions"],
+    };
+    const page = packagePage(ctx, {
+      view,
+      snippets,
+      actions: { yank: [], delete: [], deprecate: ["1.2.0", "1.1.0"], deletePackage: false },
+    });
+    expect(page).toContain("Remove the deprecation of acme/sdk 1.2.0");
+    expect(page).toContain('aria-label="Deprecate acme/sdk 1.1.0"');
+    expect(page).toContain("data-api-prompt=");
+    expect(page).not.toContain("Yank acme/sdk");
+  });
+
   it("collapses the dependencies the grant opens and links them", () => {
     const page = packagePage(ctx, { view: sdk, snippets });
     expect(page).toContain('<details class="dependencies">\n<summary>Dependencies (1)</summary>');

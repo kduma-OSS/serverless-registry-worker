@@ -162,9 +162,9 @@ export function handoverBlocks(input: HandoverInput): Block[] {
           { t: "list", items: grants.publish.map(describeGrant) },
         );
       }
-    } else if (role === "yank" || role === "delete") {
-      const verb = role === "yank" ? "yank" : "permanently delete";
-      blocks.push({ t: "h", text: `${role === "yank" ? "Yank" : "Delete"} access` });
+    } else if (role === "yank" || role === "delete" || role === "deprecate") {
+      const verb = MODIFY_VERBS[role];
+      blocks.push({ t: "h", text: `${MODIFY_TITLES[role]} access` });
       if (grants[role].length === 0) {
         blocks.push({ t: "p", text: `No packages are granted to this login for ${role} yet.` });
       } else {
@@ -190,6 +190,31 @@ export function handoverBlocks(input: HandoverInput): Block[] {
   blocks.push(...howToUse(input, roles));
   return blocks;
 }
+
+/** The roles that change one version of a package, in the order the handover lists them. */
+const MODIFY_ROLES = ["yank", "delete", "deprecate"] as const;
+type ModifyRole = (typeof MODIFY_ROLES)[number];
+const MODIFY_TITLES: Readonly<Record<ModifyRole, string>> = {
+  yank: "Yank",
+  delete: "Delete",
+  deprecate: "Deprecate",
+};
+const MODIFY_GERUNDS: Readonly<Record<ModifyRole, string>> = {
+  yank: "Yanking",
+  delete: "Deleting",
+  deprecate: "Deprecating",
+};
+const MODIFY_VERBS: Readonly<Record<ModifyRole, string>> = {
+  yank: "yank",
+  delete: "permanently delete",
+  deprecate: "deprecate",
+};
+/** What `sreg <role>` needs after the version. */
+const MODIFY_ARGS: Readonly<Record<ModifyRole, string>> = {
+  yank: "",
+  delete: "",
+  deprecate: ' --message "<text>"',
+};
 
 /** How to use the secret, by what it is and what it may do. */
 function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
@@ -222,12 +247,12 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
         text: `sreg ${ecos[0] ?? "composer"} publish --login --registry ${server}`,
       });
     }
-    for (const role of ["yank", "delete"] as const) {
+    for (const role of MODIFY_ROLES) {
       if (!roles.includes(role)) continue;
       out.push({
         t: "code",
-        title: `${role === "yank" ? "Yank" : "Delete"}, signing in through the browser`,
-        text: `sreg ${role} <ecosystem> <package> <version> --login --registry ${server}`,
+        title: `${MODIFY_TITLES[role]}, signing in through the browser`,
+        text: `sreg ${role} <ecosystem> <package> <version>${MODIFY_ARGS[role]} --login --registry ${server}`,
       });
     }
     if (roles.some((role) => role !== "admin")) out.push({ t: "note", text: sreg });
@@ -266,17 +291,17 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
       { t: "note", text: sreg },
     );
   }
-  for (const role of ["yank", "delete"] as const) {
+  for (const role of MODIFY_ROLES) {
     if (!roles.includes(role)) continue;
     out.push(
-      { t: "h", text: role === "yank" ? "Yanking versions" : "Deleting versions" },
+      { t: "h", text: `${MODIFY_GERUNDS[role]} versions` },
       {
         t: "p",
         text: `Give sreg the address and the token, then ${role} a version of a package you were granted:`,
       },
       {
         t: "code",
-        text: `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}\nsreg ${role} <ecosystem> <package> <version>`,
+        text: `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}\nsreg ${role} <ecosystem> <package> <version>${MODIFY_ARGS[role]}`,
       },
       { t: "note", text: sreg },
     );

@@ -181,6 +181,7 @@ describe("a secret scoped to another role of a credential with include_public", 
         publish: [],
         yank: [{ eco: "cargo", package: "acme-own", versions: "*", transitive: true }],
         delete: [],
+        deprecate: [],
       },
       include_public: true,
     });

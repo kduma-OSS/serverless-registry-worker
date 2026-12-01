@@ -158,12 +158,12 @@ describe("include_public", () => {
     const identity: Identity = {
       project: "x",
       roles: ["read"],
-      grants: { read: own, publish: [], yank: [], delete: [] },
+      grants: { read: own, publish: [], yank: [], delete: [], deprecate: [] },
       record: {
         project: "x",
         roles: ["read"],
         auth: [],
-        grants: { read: own, publish: [], yank: [], delete: [] },
+        grants: { read: own, publish: [], yank: [], delete: [], deprecate: [] },
         include_public: true,
       },
       entryId: "e",

@@ -86,7 +86,8 @@ export async function visiblePackage(
   name: string,
 ): Promise<VisiblePackage | null> {
   const adapter = getAdapter(env, eco);
-  if (adapter === null || !hasRole(identity, "read", "admin", "yank", "delete")) return null;
+  if (adapter === null || !hasRole(identity, "read", "admin", "yank", "delete", "deprecate"))
+    return null;
   const stored = storedName(adapter, name);
   try {
     const found = await getPackage(env, identity, eco, stored);
@@ -160,6 +161,7 @@ export async function visibleVersion(
     version: manifest.version,
     published: manifest.published,
     yanked: manifest.yanked,
+    ...(manifest.deprecated === undefined ? {} : { deprecated: manifest.deprecated }),
     files,
     ...(manifest.eco === "generic" ? { meta: manifest.native } : {}),
     snippets:

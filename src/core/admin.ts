@@ -5,7 +5,7 @@
  */
 
 import { getAdapter, validateRange } from "../adapters/index";
-import type { Adapter, Eco, Manifest, ManifestFile } from "../adapters/types";
+import type { Adapter, Deprecation, Eco, Manifest, ManifestFile } from "../adapters/types";
 import type { Env } from "../env";
 import { tokenPrefix } from "./config";
 import {
@@ -74,12 +74,20 @@ export interface PackageVersion {
   version: string;
   published: string;
   yanked: boolean;
+  /** Present while the version is deprecated. */
+  deprecated?: Deprecation;
   files: ManifestFile[];
 }
 
 /** The API view of a version manifest. */
 export function toPackageVersion(m: Manifest): PackageVersion {
-  return { version: m.version, published: m.published, yanked: m.yanked, files: m.files };
+  return {
+    version: m.version,
+    published: m.published,
+    yanked: m.yanked,
+    ...(m.deprecated === undefined ? {} : { deprecated: m.deprecated }),
+    files: m.files,
+  };
 }
 
 function notFound(message = "Not found."): ValidationError {
@@ -161,6 +169,48 @@ export async function yank(
   // Yanked versions stay in the graph unmarked (they keep taking part in transitive access);
   // setting the entry again only repairs a graph that missed the version.
   await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(manifest));
+  await refreshMeta(env, adapter, name, manifests, now);
+  return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+}
+
+/** The longest deprecation message accepted. */
+const MAX_DEPRECATION_MESSAGE = 1000;
+
+/**
+ * `POST /api/v1/packages/<eco>/<name>/<version>/deprecate` (`message` set) and `DELETE` on the
+ * same path (`message` `null`): sets, replaces or clears the deprecation of a version. The version
+ * stays installable and independent of `yanked`. Idempotent: clearing a version that is not
+ * deprecated changes nothing.
+ */
+export async function deprecate(
+  env: PackageAdminEnv,
+  eco: string,
+  rawName: string,
+  rawVersion: string,
+  message: string | null,
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string } & PackageVersion> {
+  const adapter = requireAdapter(env, eco);
+  const version = requireVersion(adapter, rawVersion);
+  const name = storedName(adapter, rawName);
+  const text = message?.trim() ?? null;
+  if (text !== null && (text === "" || text.length > MAX_DEPRECATION_MESSAGE)) {
+    invalid(`\`message\` must have 1 to ${MAX_DEPRECATION_MESSAGE} characters.`);
+  }
+  const manifest = await updateJson<Manifest>(
+    env,
+    manifestKey(adapter.eco, name, version),
+    (current) => {
+      if (current === null) throw notFound("Version not found.");
+      const { deprecated: _previous, ...rest } = current;
+      if (text === null) return _previous === undefined ? current : rest;
+      const deprecated: Deprecation = { message: text, at: rfc3339(now) };
+      return { ...rest, deprecated };
+    },
+    { isValid: isManifest },
+  );
+  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
   await refreshMeta(env, adapter, name, manifests, now);
   return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
 }
@@ -504,14 +554,14 @@ function parseRoles(body: Record<string, unknown>): Kind[] {
     }
     return roles;
   }
-  if (!isKind(kind)) invalid("`kind` must be read, publish, yank, delete or admin.");
+  if (!isKind(kind)) invalid("`kind` must be read, publish, yank, delete, deprecate or admin.");
   return [kind];
 }
 
 /**
  * The grants a request body sets for a credential holding `roles`, on top of `base`: the legacy
- * flat `grants` (only with one role) and/or `read_grants`, `publish_grants`, `yank_grants` and
- * `delete_grants`. A role the credential does not hold takes none, and `admin` has no grants of
+ * flat `grants` (only with one role) and/or `read_grants`, `publish_grants`, `yank_grants`,
+ * `delete_grants` and `deprecate_grants`. A role the credential does not hold takes none, and `admin` has no grants of
  * its own.
  */
 function parseRoleGrants(
@@ -524,6 +574,7 @@ function parseRoleGrants(
     publish: [...base.publish],
     yank: [...base.yank],
     delete: [...base.delete],
+    deprecate: [...base.deprecate],
   };
   const check = (value: unknown) => validateGrants(value, validateRange);
   if (roles.length === 1 && roles[0] === "admin") {
@@ -542,7 +593,7 @@ function parseRoleGrants(
     if (only === undefined || more.length > 0) {
       invalid(
         "`grants` needs a credential with one role: use `read_grants`, `publish_grants`, " +
-          "`yank_grants` and `delete_grants`.",
+          "`yank_grants`, `delete_grants` and `deprecate_grants`.",
       );
     }
     next[only as GrantRole] = check(body.grants);
@@ -689,7 +740,7 @@ export async function updateGrants(
   ];
   if (!fields.some((field) => field in body)) {
     invalid(
-      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants`, `roles` or `include_public` is required.",
+      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants`, `deprecate_grants`, `roles` or `include_public` is required.",
     );
   }
   // Before the checks that read other credentials: a malformed value is always `400`.

@@ -21,6 +21,7 @@ interface FeedFile {
 interface FeedVersion {
   published: string;
   yanked: boolean;
+  deprecated?: { message: string; at: string };
   meta: Record<string, unknown>;
   files: FeedFile[];
 }
@@ -361,6 +362,25 @@ describe("generic feed", () => {
     // The body depends on the credential, and so does the ETag.
     const other = await call("GET", PATH, { token: narrow });
     expect(other.headers.get("etag")).not.toBe(etag);
+  });
+
+  it("carries a deprecation in the feed and keeps the version selectable", async () => {
+    await publish(ci, "acme/dep", "1.0.0", [{ name: "a.bin", content: "a" }]);
+    await publish(ci, "acme/dep", "2.0.0", [{ name: "b.bin", content: "b" }]);
+    const url = "/api/v1/packages/generic/acme%2Fdep/2.0.0/deprecate";
+    const set = await call("POST", url, { token: admin, body: { message: "Broken on arm" } });
+    expect(set.status).toBe(200);
+    const doc = await json<PackageDoc>("/generic/acme%2Fdep");
+    expect(doc.latest).toBe("2.0.0");
+    expect(doc.versions["2.0.0"]).toMatchObject({ deprecated: { message: "Broken on arm" } });
+    expect(doc.versions["2.0.0"]?.deprecated).not.toHaveProperty("by");
+    expect(doc.versions["1.0.0"]).not.toHaveProperty("deprecated");
+    const one = await json<VersionDoc>("/generic/acme%2Fdep/2.0.0?label=missing:x");
+    expect(one).toMatchObject({ deprecated: { message: "Broken on arm" } });
+    expect((await call("DELETE", url, { token: admin })).status).toBe(200);
+    expect((await json<PackageDoc>("/generic/acme%2Fdep")).versions["2.0.0"]).not.toHaveProperty(
+      "deprecated",
+    );
   });
 
   it("hides yanked versions unless include=yanked", async () => {
