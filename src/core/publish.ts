@@ -10,7 +10,6 @@ import type {
   Adapter,
   DigestAlgorithm,
   Eco,
-  IndexContext,
   Manifest,
   ManifestFile,
   PublishInit,
@@ -23,29 +22,24 @@ import { ValidationError } from "./errors";
 import { foldCase, isAllowed } from "./grants";
 import { presignPut, sha256HexToBase64 } from "./presign";
 import {
-  addPackageToMeta,
-  packageMetaEntry,
   appendFilesToManifest,
   deleteVersion,
   headStaged,
   isManifest,
-  listManifests,
-  listManifestsWithFingerprint,
   manifestExists,
   manifestKey,
   promoteStagedWithDigests,
   readManifest,
   readStagingMeta,
   readStagingResult,
-  setVersionDeps,
   stagingKey,
   updateJson,
-  writeIndexFiles,
   writeManifest,
   writeStagingMeta,
   writeStagingResult,
   type StagingMeta,
 } from "./storage";
+import { settlePackage } from "./settle";
 import { rfc3339 } from "./time";
 
 export type PublishEnv = Pick<
@@ -258,44 +252,6 @@ async function checkAppend(env: PublishEnv, m: Manifest, now: Date): Promise<Man
     throw new ValidationError("file_exists", `File ${clash.name} already exists.`);
   }
   return existing;
-}
-
-/**
- * Rebuilds the index of one package from all its manifests and returns them (lowest version
- * first). Nothing is written when the package has no manifests.
- */
-export async function rebuildIndex(
-  env: Pick<Env, "R2_BUCKET">,
-  adapter: Adapter,
-  name: string,
-  ctx: IndexContext,
-): Promise<Manifest[]> {
-  const manifests = await listManifests(env, adapter.eco, name, adapter.compareVersions);
-  if (manifests.length > 0) await writeIndexFiles(env, adapter.buildIndex(name, manifests, ctx));
-  return manifests;
-}
-
-/**
- * {@link rebuildIndex} that also returns the fingerprint of the manifest listing it was built
- * from (taken before the manifests were read), and can skip index files that are unchanged.
- */
-export async function rebuildIndexChecked(
-  env: Pick<Env, "R2_BUCKET">,
-  adapter: Adapter,
-  name: string,
-  ctx: IndexContext,
-  options: { skipUnchanged?: boolean } = {},
-): Promise<{ manifests: Manifest[]; fingerprint: string }> {
-  const listed = await listManifestsWithFingerprint(
-    env,
-    adapter.eco,
-    name,
-    adapter.compareVersions,
-  );
-  if (listed.manifests.length > 0) {
-    await writeIndexFiles(env, adapter.buildIndex(name, listed.manifests, ctx), options);
-  }
-  return listed;
 }
 
 /**
@@ -543,20 +499,12 @@ export async function commit(
   }
   manifest = await recordDigests(env, manifest, computed);
 
-  const manifests = await rebuildIndex(env, adapter, manifest.name, { publicUrl });
-  await addPackageToMeta(
-    env,
-    manifest.eco,
-    manifest.name,
-    packageMetaEntry(adapter, manifests, rfc3339(now)),
-  );
-  await setVersionDeps(
-    env,
-    manifest.eco,
-    manifest.name,
-    manifest.version,
-    adapter.dependencies(manifest),
-  );
+  // Success even when the version is deleted concurrently: the derived state follows it.
+  await settlePackage(env, adapter, manifest.name, { publicUrl }, now, {
+    target: { version: manifest.version, sample: manifest },
+    deps: "target",
+    touch: true,
+  });
 
   const response: CommitResponse = {
     eco: manifest.eco,

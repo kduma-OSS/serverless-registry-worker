@@ -18,6 +18,16 @@ out breaking changes and changes that require a data migration in their own sect
   `sreg login --unyank`) whose token allows only the listed unyanks; a yank token does not allow
   an unyank, nor the other way round. Existing credentials need no migration.
 
+### Fixed
+
+- Overlapping publish, yank, unyank, delete and reindex requests on one package can no longer
+  leave its index, dependency graph or `_meta/packages.json` entry out of date. Each request
+  checks after its writes that the manifests it built from are still the stored ones (by their
+  etags) and rebuilds again when they are not. A failed read of a manifest aborts the request
+  before anything is written or deleted.
+- A yank or unyank that changes nothing writes nothing, and the `updated` time of a package
+  never moves backwards when requests overlap.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

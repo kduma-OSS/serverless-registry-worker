@@ -376,7 +376,7 @@ const routes = new Router<ApiRoute>()
     ops: { op: "delete", version: false },
     handler: async (c) => {
       requireMayModify(c, "delete", p(c, "eco"), p(c, "name"));
-      return ok(await deletePackage(c.env, p(c, "eco"), p(c, "name"), c.publicUrl));
+      return ok(await deletePackage(c.env, p(c, "eco"), p(c, "name"), c.publicUrl, c.now));
     },
   })
   .add("POST", "/api/v1/packages/:eco/:name/reindex", {

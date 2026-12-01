@@ -314,25 +314,28 @@ function fingerprintOf(objects: readonly { key: string; etag: string }[]): strin
  * Like {@link listManifests}, with a fingerprint of what was read: the keys of a listing made
  * BEFORE the reads, with the etags of the objects the reads returned. Compared with a later
  * {@link manifestFingerprint}, it tells whether any manifest was added, removed or rewritten
- * since the listing.
+ * since the listing. `keys` are the manifest keys that were present when read, valid or not
+ * (a key whose read found nothing is left out). Read errors are thrown; only a body that is
+ * not JSON counts as an invalid manifest.
  */
 export async function listManifestsWithFingerprint(
   env: StorageEnv,
   eco: Eco,
   name: string,
   compare: (a: string, b: string) => number = compareVersionStrings,
-): Promise<{ manifests: Manifest[]; fingerprint: string }> {
+): Promise<{ manifests: Manifest[]; fingerprint: string; keys: string[] }> {
   const objects = await listManifestObjects(env, eco, name);
   // The fingerprint is made of the etags of the objects the reads returned (R2 etags are
   // content hashes), not of the listing's: a manifest rewritten between the listing and its
-  // read must not be taken for the one listed. A key that is gone is left out.
+  // read must not be taken for the one listed.
   const read = await Promise.all(
     objects.map(async ({ key }) => {
       const object = await env.R2_BUCKET.get(key);
       if (object === null) return null;
+      const text = await object.text();
       let value: unknown = null;
       try {
-        value = JSON.parse(await object.text()) as unknown;
+        value = JSON.parse(text) as unknown;
       } catch {
         // Not JSON: no manifest, but the key still takes part in the fingerprint.
       }
@@ -346,6 +349,7 @@ export async function listManifestsWithFingerprint(
       .filter(isManifest)
       .sort((a, b) => compare(a.version, b.version)),
     fingerprint: fingerprintOf(present),
+    keys: present.map((r) => r.key),
   };
 }
 
@@ -661,26 +665,27 @@ export async function readPackagesMeta(env: StorageEnv): Promise<PackagesMeta> {
 }
 
 /**
- * Sets (adds or replaces) the entry of one package. With `keepUpdatedIfUnchanged` the stored
- * entry is left as it is (so nothing is written) when it equals the new one except for
- * `updated`.
+ * Sets (adds or replaces) the entry of one package. With `touch` given (a rebuild from the
+ * manifests): when `touch` is false and the stored entry equals the new one except for
+ * `updated`, the stored entry is kept (nothing is written); otherwise the entry is set with the
+ * later of the stored and the new `updated` (RFC 3339 in UTC with a fixed layout, so strings
+ * compare as instants), so overlapping rebuilds never move it backwards.
  */
 export function addPackageToMeta(
   env: StorageEnv,
   eco: Eco,
   name: string,
   entry: PackageMetaEntry,
-  options: { keepUpdatedIfUnchanged?: boolean } = {},
+  options: { touch?: boolean } = {},
 ): Promise<PackagesMeta> {
   return updateMeta(env, (meta) => {
     const next = toMetaEntry(entry);
     const current = meta[eco][name];
-    if (
-      options.keepUpdatedIfUnchanged === true &&
-      current !== undefined &&
-      JSON.stringify({ ...current, updated: "" }) === JSON.stringify({ ...next, updated: "" })
-    ) {
-      return;
+    if (options.touch !== undefined && current !== undefined) {
+      const same =
+        JSON.stringify({ ...current, updated: "" }) === JSON.stringify({ ...next, updated: "" });
+      if (same && !options.touch) return;
+      if (current.updated > next.updated) next.updated = current.updated;
     }
     meta[eco][name] = next;
   });

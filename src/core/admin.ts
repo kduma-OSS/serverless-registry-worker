@@ -43,22 +43,16 @@ import {
 import { ValidationError } from "./errors";
 import { syncGhRepoIndex } from "./ghindex";
 import { validateGrants } from "./grants";
-import { rebuildIndex, rebuildIndexChecked } from "./publish";
+import { settlePackage } from "./settle";
 import {
-  addPackageToMeta,
-  packageMetaEntry,
-  deleteIndexFiles,
   deleteVersion as deleteVersionObjects,
   isManifest,
   listManifests,
-  manifestFingerprint,
   manifestKey,
   readManifest,
   readPackagesMeta,
   removePackageFromMeta,
-  removeVersionDeps,
   replacePackageDeps,
-  setVersionDeps,
   updateJson,
 } from "./storage";
 import { parseTimestamp, rfc3339 } from "./time";
@@ -114,27 +108,6 @@ function storedName(adapter: Adapter, name: string): string {
   return adapter.storedName?.(name) ?? name;
 }
 
-/** Updates (or, without versions, removes) the package's meta entry from its manifests. */
-async function refreshMeta(
-  env: PackageAdminEnv,
-  adapter: Adapter,
-  name: string,
-  manifests: readonly Manifest[],
-  now: Date,
-  options: { keepUpdatedIfUnchanged?: boolean } = {},
-): Promise<void> {
-  if (manifests.length === 0) await removePackageFromMeta(env, adapter.eco, name);
-  else {
-    await addPackageToMeta(
-      env,
-      adapter.eco,
-      name,
-      packageMetaEntry(adapter, manifests, rfc3339(now)),
-      options,
-    );
-  }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Packages
 // ---------------------------------------------------------------------------------------------
@@ -165,47 +138,15 @@ async function setYanked(
     },
     { isValid: isManifest },
   );
-  // Settle loop. Everything derived from the manifests (index, dependency graph, meta entry)
-  // is rebuilt from manifests read after a listing and before anything is written. The
-  // fingerprint holds the etags of the objects those reads returned (content hashes); after the
-  // writes it is compared with a fresh listing. Any manifest change made after our reads alters
-  // it (bytes restored later by another request are the same bytes we built from), so the round
-  // is redone with fresh data. A change made after our final check is followed by that writer's
-  // own rebuild, whose writes come after all of ours. Hence the last write of the index and the
-  // meta entry always reflects the final manifests, however requests overlap. Unchanged files
-  // are not written, and a repeated request still repairs state a crashed one left behind.
-  const ctx = { publicUrl };
-  for (let round = 0; round < 5; round++) {
-    const { manifests, fingerprint } = await rebuildIndexChecked(env, adapter, name, ctx, {
-      skipUnchanged: true,
-    });
-    const listed = manifests.find((m) => m.version === version);
-    if (manifests.length === 0) {
-      // The last version was deleted meanwhile: no index file may stay.
-      await deleteIndexFiles(
-        env,
-        adapter.buildIndex(name, [manifest], ctx).map((f) => f.key),
-      );
-    }
-    if (listed === undefined) {
-      await removeVersionDeps(env, adapter.eco, name, version);
-    } else {
-      // Yanked versions stay in the graph unmarked (they keep taking part in transitive
-      // access); setting the entry again only repairs a graph that missed the version.
-      await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(listed));
-    }
-    // The entry only holds the newest version's flag, so a change to another version is
-    // recorded by `updated` as well.
-    await refreshMeta(env, adapter, name, manifests, now, { keepUpdatedIfUnchanged: !changed });
-    if ((await manifestFingerprint(env, adapter.eco, name)) === fingerprint) {
-      if (listed === undefined) throw notFound("Version not found.");
-      return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
-    }
-  }
-  throw new ValidationError(
-    "internal_error",
-    `Concurrent changes of ${adapter.eco} ${name} did not settle; try again.`,
-  );
+  // The entry only holds the newest version's flag, so a change to another version is
+  // recorded by `updated` as well (`touch`).
+  const settled = await settlePackage(env, adapter, name, { publicUrl }, now, {
+    target: { version, sample: manifest },
+    deps: "target",
+    touch: changed,
+  });
+  if (!settled.targetPresent) throw notFound("Version not found.");
+  return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
 }
 
 /** `POST /api/v1/packages/<eco>/<name>/<version>/yank` (idempotent). */
@@ -247,16 +188,11 @@ export async function deleteVersion(
   const manifest = await readManifest(env, adapter.eco, name, version);
   if (manifest === null) throw notFound("Version not found.");
   await deleteVersionObjects(env, adapter.eco, name, version);
-  const ctx = { publicUrl };
-  const manifests = await rebuildIndex(env, adapter, name, ctx);
-  if (manifests.length === 0) {
-    await deleteIndexFiles(
-      env,
-      adapter.buildIndex(name, [manifest], ctx).map((f) => f.key),
-    );
-  }
-  await removeVersionDeps(env, adapter.eco, name, version);
-  await refreshMeta(env, adapter, name, manifests, now);
+  await settlePackage(env, adapter, name, { publicUrl }, now, {
+    target: { version, sample: manifest },
+    deps: "target",
+    touch: true,
+  });
   return { eco: adapter.eco, name, version, deleted: true };
 }
 
@@ -266,6 +202,7 @@ export async function deletePackage(
   eco: string,
   rawName: string,
   publicUrl: string,
+  now: Date,
 ): Promise<{ eco: Eco; name: string; deletedVersions: string[] }> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
@@ -273,14 +210,18 @@ export async function deletePackage(
   const listed = Object.hasOwn((await readPackagesMeta(env))[adapter.eco], name);
   if (manifests.length === 0 && !listed) throw notFound("Package not found.");
   for (const m of manifests) await deleteVersionObjects(env, adapter.eco, name, m.version);
-  if (manifests.length > 0) {
-    await deleteIndexFiles(
-      env,
-      adapter.buildIndex(name, manifests, { publicUrl }).map((f) => f.key),
-    );
+  const first = manifests[0];
+  if (first === undefined) {
+    await removePackageFromMeta(env, adapter.eco, name);
+    await replacePackageDeps(env, adapter.eco, name, new Map());
+  } else {
+    // A version published meanwhile stays visible: the rebuild goes by what is left.
+    await settlePackage(env, adapter, name, { publicUrl }, now, {
+      deps: "all",
+      touch: true,
+      sample: first,
+    });
   }
-  await removePackageFromMeta(env, adapter.eco, name);
-  await replacePackageDeps(env, adapter.eco, name, new Map());
   return {
     eco: adapter.eco,
     name,
@@ -301,15 +242,11 @@ export async function reindex(
 ): Promise<{ eco: Eco; name: string; manifests: number }> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
-  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
+  const { manifests } = await settlePackage(env, adapter, name, { publicUrl }, now, {
+    deps: "all",
+    touch: true,
+  });
   if (manifests.length === 0) throw notFound("Package not found.");
-  await replacePackageDeps(
-    env,
-    adapter.eco,
-    name,
-    new Map(manifests.map((m) => [m.version, adapter.dependencies(m)])),
-  );
-  await refreshMeta(env, adapter, name, manifests, now);
   return { eco: adapter.eco, name, manifests: manifests.length };
 }
 

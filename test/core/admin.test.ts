@@ -27,6 +27,7 @@ import {
 } from "../../src/core/auth";
 import { ValidationError } from "../../src/core/errors";
 import {
+  PACKAGES_META_KEY,
   fileKey,
   manifestKey,
   readIndex,
@@ -160,7 +161,7 @@ describe("the dependency graph", () => {
       "2.0.0": { "acme/other": "^3.0" },
     });
 
-    await deletePackage(env, "composer", name, BASE);
+    await deletePackage(env, "composer", name, BASE, NOW);
     expect(await versions()).toEqual([]);
   });
 
@@ -403,6 +404,87 @@ describe("yank and unyank against concurrent changes", () => {
   });
 });
 
+describe("rebuilds against read errors and concurrent changes", () => {
+  const once = (fn: () => Promise<unknown>) => {
+    let fired = false;
+    return async () => {
+      if (fired) return;
+      fired = true;
+      await fn();
+    };
+  };
+
+  it("aborts without writing or deleting when a manifest cannot be read", async () => {
+    const name = unique("acme/readerr");
+    await seed(name, ["1.0.0"]);
+    const manifestOf = manifestKey("composer", name, "1.0.0");
+    const indexOf = `composer/index/p2/${name}.json`;
+    const manifestBefore = (await env.R2_BUCKET.head(manifestOf))?.etag;
+    const indexBefore = (await env.R2_BUCKET.head(indexOf))?.etag;
+    let reads = 0;
+    const bucket = new Proxy(env.R2_BUCKET, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target) as unknown;
+        if (typeof value !== "function") return value;
+        if (prop === "get") {
+          return async (key: string) => {
+            const object = await target.get(key);
+            if (key !== manifestOf || object === null) return object;
+            reads += 1;
+            // The first read is the one of updateJson; the next one belongs to the rebuild.
+            if (reads < 2) return object;
+            return {
+              etag: object.etag,
+              text: () => Promise.reject(new Error("read failed")),
+            } as unknown as R2ObjectBody;
+          };
+        }
+        return value.bind(target) as unknown;
+      },
+    });
+    const failing = { ...env, R2_BUCKET: bucket };
+    await expect(unyank(failing, "composer", name, "1.0.0", NOW, BASE)).rejects.toThrow(
+      "read failed",
+    );
+    expect((await env.R2_BUCKET.head(manifestOf))?.etag).toBe(manifestBefore);
+    expect((await env.R2_BUCKET.head(indexOf))?.etag).toBe(indexBefore);
+  });
+
+  it("reindex does not hide a version restored by a concurrent unyank", async () => {
+    const name = unique("acme/reindexrace");
+    await seed(name, ["1.0.0", "1.1.0"]);
+    await yank(env, "composer", name, "1.1.0", NOW, BASE);
+    const indexOf = `composer/index/p2/${name}.json`;
+    const restore = once(() => unyank(env, "composer", name, "1.1.0", NOW, BASE));
+    let manifestReads = 0;
+    const { counted } = wrapBucket(undefined, async (key) => {
+      if (key === manifestKey("composer", name, "1.1.0")) manifestReads += 1;
+      // The rebuild has read the yanked manifest when it looks at the index.
+      if (key === indexOf && manifestReads > 0) await restore();
+    });
+    await reindex(counted, "composer", name, NOW, BASE);
+    expect((await readManifest(env, "composer", name, "1.1.0"))?.yanked).toBe(false);
+    expect(((await p2Versions(name)) ?? []).sort()).toEqual(["1.0.0", "1.1.0"]);
+    expect((await readPackagesMeta(env)).composer[name]?.latestYanked).toBe(false);
+  });
+
+  it("never moves `updated` backwards when yanks overlap", async () => {
+    const name = unique("acme/stampback");
+    const at = (n: number) => new Date(Date.UTC(2026, 10, n, 10));
+    await seed(name, ["1.0.0", "1.1.0", "2.0.0"]);
+    const later = once(() => yank(env, "composer", name, "1.1.0", at(3), BASE));
+    let paused = false;
+    const { counted } = wrapBucket(async (key) => {
+      if (key !== PACKAGES_META_KEY || paused) return;
+      paused = true;
+      await later();
+    });
+    await yank(counted, "composer", name, "1.0.0", at(2), BASE);
+    expect(paused).toBe(true);
+    expect((await readPackagesMeta(env)).composer[name]?.updated).toBe("2026-11-03T10:00:00Z");
+  });
+});
+
 describe("yank without changes", () => {
   it("writes nothing for a version that is already yanked", async () => {
     const name = unique("acme/noop");
@@ -463,7 +545,7 @@ describe("deletePackage", () => {
   it("deletes every version, the indexes and the meta entry", async () => {
     const name = unique("acme/pkg");
     await seed(name, ["1.0.0", "1.2.0", "1.1.0"]);
-    expect(await deletePackage(env, "composer", name, BASE)).toEqual({
+    expect(await deletePackage(env, "composer", name, BASE, NOW)).toEqual({
       eco: "composer",
       name,
       deletedVersions: ["1.2.0", "1.1.0", "1.0.0"],
@@ -471,7 +553,7 @@ describe("deletePackage", () => {
     expect(await readManifest(env, "composer", name, "1.0.0")).toBeNull();
     expect(await p2Versions(name)).toBeNull();
     expect((await readPackagesMeta(env)).composer[name]).toBeUndefined();
-    expect(await code(deletePackage(env, "composer", name, BASE))).toBe("not_found");
+    expect(await code(deletePackage(env, "composer", name, BASE, NOW))).toBe("not_found");
   });
 });
 
