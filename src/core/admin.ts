@@ -136,12 +136,13 @@ async function refreshMeta(
 // Packages
 // ---------------------------------------------------------------------------------------------
 
-/** `POST /api/v1/packages/<eco>/<name>/<version>/yank` (idempotent). */
-export async function yank(
+/** Sets `manifest.yanked` of a version and rebuilds everything derived from the manifests. */
+async function setYanked(
   env: PackageAdminEnv,
   eco: string,
   rawName: string,
   rawVersion: string,
+  yanked: boolean,
   now: Date,
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
@@ -153,7 +154,8 @@ export async function yank(
     manifestKey(adapter.eco, name, version),
     (current) => {
       if (current === null) throw notFound("Version not found.");
-      return current.yanked ? current : { ...current, yanked: true };
+      // Already in the requested state: `current` is returned, so nothing is written.
+      return current.yanked === yanked ? current : { ...current, yanked };
     },
     { isValid: isManifest },
   );
@@ -163,6 +165,30 @@ export async function yank(
   await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(manifest));
   await refreshMeta(env, adapter, name, manifests, now);
   return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+}
+
+/** `POST /api/v1/packages/<eco>/<name>/<version>/yank` (idempotent). */
+export async function yank(
+  env: PackageAdminEnv,
+  eco: string,
+  rawName: string,
+  rawVersion: string,
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string } & PackageVersion> {
+  return setYanked(env, eco, rawName, rawVersion, true, now, publicUrl);
+}
+
+/** `POST /api/v1/packages/<eco>/<name>/<version>/unyank` (idempotent): the reverse of yank. */
+export async function unyank(
+  env: PackageAdminEnv,
+  eco: string,
+  rawName: string,
+  rawVersion: string,
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string } & PackageVersion> {
+  return setYanked(env, eco, rawName, rawVersion, false, now, publicUrl);
 }
 
 /** `DELETE /api/v1/packages/<eco>/<name>/<version>`: the version can be published again. */

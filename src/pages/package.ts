@@ -4,8 +4,8 @@
  * yanked marker and the number of files), the dependencies its grant opens transitively (for
  * an admin those of every version; collapsed, omitted when there are none) and the ready-to-paste configuration for this package
  * with copy buttons (collapsed; alternatives such as two ways to authenticate in a chooser). For an admin the same page also manages the
- * package: "Yank" and "Delete" on every version, "Reindex" in the header and "Delete package"
- * (typing its name) in the danger zone, all `fetch` calls to `/api/v1` made by `public/app.js`.
+ * package: "Yank" (or "Unyank" on a yanked version) and "Delete" on every version, "Reindex" in
+ * the header and "Delete package" (typing its name) in the danger zone, all `fetch` calls to `/api/v1` made by `public/app.js`.
  */
 
 import type { Snippet } from "../adapters/types";
@@ -46,7 +46,7 @@ export interface PackagePageData extends PackageDetails {
   /** Show the admin actions. */
   admin?: boolean;
   /**
-   * Which versions the viewer may yank and delete, and whether the whole package: an admin
+   * Which versions the viewer may yank, unyank and delete, and whether the whole package: an admin
    * everything, a `yank` or `delete` credential what its grants cover. Absent: derived from
    * `admin`.
    */
@@ -65,10 +65,12 @@ export interface PackagePageData extends PackageDetails {
 
 type Version = PackageView["versions"][number];
 
-/** What the viewer may yank and delete on a package page. */
+/** What the viewer may yank, unyank and delete on a package page. */
 export interface PackageActions {
   /** The versions that may be yanked. */
   yank: readonly string[];
+  /** The versions that may be unyanked (the same rule as `yank`: the `yank` role). */
+  unyank: readonly string[];
   /** The versions that may be deleted. */
   delete: readonly string[];
   /** Whether the whole package may be deleted. */
@@ -78,13 +80,15 @@ export interface PackageActions {
 /** An admin may do everything with every version. */
 export function allActions(view: PackageView): PackageActions {
   const versions = view.versions.map((v) => v.version);
-  return { yank: versions, delete: versions, deletePackage: true };
+  return { yank: versions, unyank: versions, delete: versions, deletePackage: true };
 }
 
 /**
- * The "Actions" cell of one version: "Yank" and "Delete", right-aligned. A yanked version has
- * an invisible placeholder where "Yank" would be, so the dates and "Delete" of every row line
- * up. Deleting the last version opens the package list.
+ * The "Actions" cell of one version: "Yank" or "Unyank", and "Delete", right-aligned. A version
+ * that is not yanked offers "Yank", a yanked one "Unyank", both in the same slot. Where the
+ * viewer may do neither, an invisible placeholder fills the slot, so the dates and "Delete" of
+ * every row line up (the slot has a minimum width in `app.css`, as "Unyank" is the wider label).
+ * Deleting the last version opens the package list.
  */
 function versionActions(
   view: PackageView,
@@ -94,16 +98,26 @@ function versionActions(
 ): SafeHtml {
   const url = apiPath("packages", view.eco, view.name, v.version);
   const label = `${view.name} ${v.version}`;
-  const yank =
-    v.yanked || !actions.yank.includes(v.version)
-      ? markup`<span class="button secondary small action-placeholder" aria-hidden="true">Yank</span>`
-      : apiButton(
+  const placeholder = markup`<span class="button secondary small action-placeholder" aria-hidden="true">Yank</span>`;
+  const yank = v.yanked
+    ? actions.unyank.includes(v.version)
+      ? apiButton(
+          "Unyank",
+          "POST",
+          `${url}/unyank`,
+          { message: `Unyank ${label}? It is offered for new installs again.` },
+          { ariaLabel: `Unyank ${label}` },
+        )
+      : placeholder
+    : actions.yank.includes(v.version)
+      ? apiButton(
           "Yank",
           "POST",
           `${url}/yank`,
           { message: `Yank ${label}? It disappears from the indexes; lockfiles keep working.` },
           { ariaLabel: `Yank ${label}` },
-        );
+        )
+      : placeholder;
   const last = view.versions.length === 1 ? { next: home } : {};
   const remove = actions.delete.includes(v.version)
     ? apiButton(
@@ -123,7 +137,7 @@ function versionList(
   canRead: boolean,
   home: string,
 ): SafeHtml {
-  const manage = actions.yank.length > 0 || actions.delete.length > 0;
+  const manage = actions.yank.length > 0 || actions.unyank.length > 0 || actions.delete.length > 0;
   const items = view.versions.map(
     (v) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
@@ -230,7 +244,8 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
   const admin = data.admin === true;
   const canRead = data.canRead !== false;
   const actions =
-    data.actions ?? (admin ? allActions(view) : { yank: [], delete: [], deletePackage: false });
+    data.actions ??
+    (admin ? allActions(view) : { yank: [], unyank: [], delete: [], deletePackage: false });
   const home = homeHref(ctx);
   const reindex = admin
     ? markup`<div class="pkg-header-actions">${apiButton(

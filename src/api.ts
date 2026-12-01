@@ -18,6 +18,7 @@ import {
   reindex,
   removeCredential,
   updateGrants,
+  unyank,
   yank,
 } from "./core/admin";
 import {
@@ -26,8 +27,10 @@ import {
   hasRole,
   includesPublicGrants,
   legacyGrants,
+  opRole,
   primaryKind,
   sessionIdentity,
+  type AdminOp,
   type Identity,
   type Kind,
   type KindHint,
@@ -104,7 +107,7 @@ interface ApiRoute {
    * route answers `403`. `"any"`: the route is open to it. Otherwise the operation the token
    * must have approved for the `eco`, `name` (and, with `version`, `version`) of the path.
    */
-  ops?: "any" | { op: "yank" | "delete"; version: boolean };
+  ops?: "any" | { op: AdminOp["op"]; version: boolean };
   handler: (c: ApiContext) => Promise<ApiResult> | ApiResult;
 }
 
@@ -165,7 +168,7 @@ async function requireRepository(env: Env, id: string): Promise<PublicRepository
 /**
  * The kind a `_:gh.<jwt>` login must resolve to for a route (docs/api.md 2.5): `publish` for the
  * publishing endpoints, `admin` for routes that need the `admin` role alone, the roles of the
- * route for yank and delete (`admin` or `yank` / `delete`), otherwise `read`.
+ * route for yank, unyank and delete (`admin` or `yank` / `delete`), otherwise `read`.
  */
 function kindHintFor(auth: ApiRoute["auth"]): KindHint {
   if (auth === "none" || auth === "any") return "read";
@@ -175,13 +178,14 @@ function kindHintFor(auth: ApiRoute["auth"]): KindHint {
 }
 
 /**
- * Throws `403 forbidden` unless the caller's grants allow the yank or delete: an `admin` may do
- * both anywhere, a `yank` or `delete` credential only what its grants of that role cover. A
- * login token was checked when it was approved and by the router against its operations.
+ * Throws `403 forbidden` unless the caller's grants allow the yank, unyank or delete: an `admin`
+ * may do all of them anywhere, a `yank` (also for unyank) or `delete` credential only what its
+ * grants of that role cover. A login token was checked when it was approved and by the router
+ * against its operations.
  */
 function requireMayModify(
   c: ApiContext,
-  op: "yank" | "delete",
+  op: AdminOp["op"],
   eco: string,
   name: string,
   version?: string,
@@ -195,7 +199,7 @@ function requireMayModify(
   if (!identityMayModify(c.env, c.identity, target)) {
     throw new ValidationError(
       "forbidden",
-      `This credential's ${op} grants do not cover ${version === undefined ? "this package" : "this version"}.`,
+      `This credential's ${opRole(op)} grants do not cover ${version === undefined ? "this package" : "this version"}.`,
     );
   }
 }
@@ -347,6 +351,16 @@ const routes = new Router<ApiRoute>()
       return ok(await yank(c.env, p(c, "eco"), p(c, "name"), p(c, "version"), c.now, c.publicUrl));
     },
   })
+  .add("POST", "/api/v1/packages/:eco/:name/:version/unyank", {
+    auth: YANKERS,
+    ops: { op: "unyank", version: true },
+    handler: async (c) => {
+      requireMayModify(c, "unyank", p(c, "eco"), p(c, "name"), p(c, "version"));
+      return ok(
+        await unyank(c.env, p(c, "eco"), p(c, "name"), p(c, "version"), c.now, c.publicUrl),
+      );
+    },
+  })
   .add("DELETE", "/api/v1/packages/:eco/:name/:version", {
     auth: DELETERS,
     ops: { op: "delete", version: true },
@@ -472,8 +486,8 @@ async function identify(
 }
 
 /**
- * An admin login token (docs/api.md 2.6) carries the `admin` role but may only perform the yank
- * and delete operations it was approved for, and `whoami`: every other route answers `403`.
+ * An admin login token (docs/api.md 2.6) carries the `admin` role but may only perform the yank,
+ * unyank and delete operations it was approved for, and `whoami`: every other route answers `403`.
  */
 function checkOps(
   env: Env,

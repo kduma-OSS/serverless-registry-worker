@@ -163,8 +163,8 @@ export function handoverBlocks(input: HandoverInput): Block[] {
         );
       }
     } else if (role === "yank" || role === "delete") {
-      const verb = role === "yank" ? "yank" : "permanently delete";
-      blocks.push({ t: "h", text: `${role === "yank" ? "Yank" : "Delete"} access` });
+      const verb = role === "yank" ? "yank and unyank" : "permanently delete";
+      blocks.push({ t: "h", text: `${role === "yank" ? "Yank and unyank" : "Delete"} access` });
       if (grants[role].length === 0) {
         blocks.push({ t: "p", text: `No packages are granted to this login for ${role} yet.` });
       } else {
@@ -229,6 +229,13 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
         title: `${role === "yank" ? "Yank" : "Delete"}, signing in through the browser`,
         text: `sreg ${role} <ecosystem> <package> <version> --login --registry ${server}`,
       });
+      if (role === "yank") {
+        out.push({
+          t: "code",
+          title: "Unyank, signing in through the browser",
+          text: `sreg unyank <ecosystem> <package> <version> --login --registry ${server}`,
+        });
+      }
     }
     if (roles.some((role) => role !== "admin")) out.push({ t: "note", text: sreg });
     return out;
@@ -269,14 +276,14 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
   for (const role of ["yank", "delete"] as const) {
     if (!roles.includes(role)) continue;
     out.push(
-      { t: "h", text: role === "yank" ? "Yanking versions" : "Deleting versions" },
+      { t: "h", text: role === "yank" ? "Yanking and unyanking versions" : "Deleting versions" },
       {
         t: "p",
-        text: `Give sreg the address and the token, then ${role} a version of a package you were granted:`,
+        text: `Give sreg the address and the token, then ${role === "yank" ? "yank (or unyank)" : role} a version of a package you were granted:`,
       },
       {
         t: "code",
-        text: `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}\nsreg ${role} <ecosystem> <package> <version>`,
+        text: `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}\nsreg ${role} <ecosystem> <package> <version>${role === "yank" ? "\nsreg unyank <ecosystem> <package> <version>" : ""}`,
       },
       { t: "note", text: sreg },
     );
@@ -286,7 +293,7 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
       { t: "h", text: "Using the token" },
       {
         t: "p",
-        text: "With sreg the token manages packages (yank, delete, reindex) when it is set as REGISTRY_TOKEN:",
+        text: "With sreg the token manages packages (yank, unyank, delete, reindex) when it is set as REGISTRY_TOKEN:",
       },
       {
         t: "code",

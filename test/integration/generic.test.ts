@@ -393,6 +393,24 @@ describe("generic feed", () => {
     expect((await append.json<ErrorBody>()).error).toBe("version_closed");
   });
 
+  it("lists a version again and accepts appends within the window after an unyank", async () => {
+    await publish(ci, "acme/unyanked", "1.0.0", [{ name: "a.bin", content: "a" }]);
+    const base = "/api/v1/packages/generic/acme%2Funyanked/1.0.0";
+    expect((await call("POST", `${base}/yank`, { token: admin })).status).toBe(200);
+    const closed = await publish(ci, "acme/unyanked", "1.0.0", [{ name: "b.bin", content: "b" }], {
+      append: true,
+    });
+    expect(closed.status).toBe(409);
+    expect((await call("POST", `${base}/unyank`, { token: admin })).status).toBe(200);
+    expect(Object.keys((await json<PackageDoc>("/generic/acme%2Funyanked")).versions)).toEqual([
+      "1.0.0",
+    ]);
+    const append = await publish(ci, "acme/unyanked", "1.0.0", [{ name: "b.bin", content: "b" }], {
+      append: true,
+    });
+    expect(append.status).toBe(201);
+  });
+
   it("answers 404 for unknown packages, paths and methods", async () => {
     expect(await statusOf("/generic/acme%2Fnothing")).toBe(404);
     expect(await statusOf("/generic/acme-tool")).toBe(404);

@@ -138,6 +138,8 @@ describe("authentication and kinds", () => {
     ["read", "POST", "/api/v1/publish/commit"],
     ["read", "GET", "/api/v1/credentials"],
     ["read", "POST", "/api/v1/packages/composer/acme%2Fsdk/1.0.0/yank"],
+    ["read", "POST", "/api/v1/packages/composer/acme%2Fsdk/1.0.0/unyank"],
+    ["publish", "POST", "/api/v1/packages/composer/acme%2Fsdk/1.0.0/unyank"],
     ["publish", "GET", "/api/v1/packages"],
     ["publish", "GET", "/api/v1/packages/composer/acme%2Fsdk"],
     ["publish", "DELETE", "/api/v1/packages/composer/acme%2Fsdk"],

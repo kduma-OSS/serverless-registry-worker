@@ -518,3 +518,194 @@ describe("the panel for yank and delete accounts", () => {
     ).toBe(403);
   });
 });
+
+describe("unyank with the yank role", () => {
+  const unyankUrl = (name: string, version: string) =>
+    `/api/v1/packages/composer/${encodeURIComponent(name)}/${version}/unyank`;
+  let unyanker = "";
+  let onlyDeleter = "";
+
+  beforeAll(async () => {
+    for (const name of ["acme/unyank", "other/unyank"]) {
+      const token = await credential(`mod-unyank-pub-${name.replace("/", "-")}`, "publish", [
+        { eco: "composer", package: name, versions: "*" },
+      ]);
+      expect((await publishComposer(token, name, "1.0.0")).status).toBe(201);
+      expect((await call("POST", yankUrl(name, "1.0.0"), { token: admin })).status).toBe(200);
+    }
+    const yankRes = await create({
+      project: "unyanker",
+      roles: ["yank"],
+      yank_grants: [{ eco: "composer", package: "acme/*", versions: "*" }],
+      secret: { type: "key", scope: ["yank"] },
+    });
+    unyanker = (await yankRes.json<{ token: string }>()).token;
+    const delRes = await create({
+      project: "only-deleter",
+      roles: ["delete"],
+      delete_grants: [ALL],
+      secret: { type: "key" },
+    });
+    onlyDeleter = (await delRes.json<{ token: string }>()).token;
+  });
+
+  it("answers 403 to a credential with only the delete role", async () => {
+    expect(
+      (await call("POST", unyankUrl("acme/unyank", "1.0.0"), { token: onlyDeleter })).status,
+    ).toBe(403);
+    expect(await yanked("acme/unyank")).toEqual({ "1.0.0": true });
+  });
+
+  it("answers 403 outside the yank grants and names them", async () => {
+    const res = await call("POST", unyankUrl("other/unyank", "1.0.0"), { token: unyanker });
+    expect(res.status).toBe(403);
+    expect((await res.json<ErrorBody>()).message).toBe(
+      "This credential's yank grants do not cover this version.",
+    );
+    expect(await yanked("other/unyank")).toEqual({ "1.0.0": true });
+  });
+
+  it("unyanks a version its yank grants cover", async () => {
+    const res = await call("POST", unyankUrl("acme/unyank", "1.0.0"), { token: unyanker });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      name: "acme/unyank",
+      version: "1.0.0",
+      yanked: false,
+    });
+    expect(await yanked("acme/unyank")).toEqual({ "1.0.0": false });
+  });
+
+  it("lets an admin unyank anywhere", async () => {
+    expect((await call("POST", unyankUrl("other/unyank", "1.0.0"), { token: admin })).status).toBe(
+      200,
+    );
+    expect(await yanked("other/unyank")).toEqual({ "1.0.0": false });
+  });
+
+  it("keeps the yank role from deleting even after an unyank", async () => {
+    expect(
+      (await call("DELETE", versionUrl("acme/unyank", "1.0.0"), { token: unyanker })).status,
+    ).toBe(403);
+  });
+
+  describe("with a login token", () => {
+    interface Created {
+      session: string;
+      url: string;
+      poll_token: string;
+    }
+
+    async function loginToken(
+      purpose: "yank" | "unyank",
+      version: string,
+    ): Promise<{ token: string; kind: string }> {
+      const project = `unyank-op-${purpose}-${Math.random().toString(36).slice(2, 8)}`;
+      await createCredential(
+        env,
+        {
+          project,
+          roles: ["yank"],
+          yank_grants: [ALL],
+          secret: { type: "login", password: PASSWORD },
+        },
+        new Date(),
+      );
+      const created = await (
+        await call("POST", "/api/v1/auth/sessions", {
+          body: {
+            purpose,
+            scopes: [{ eco: "composer", package: "acme/unyank", version }],
+          },
+        })
+      ).json<Created>();
+      const path = new URL(created.url).pathname;
+      const post = (action: string, form: Record<string, string>, cookie = "") =>
+        exports.default.fetch(
+          new Request(`${ORIGIN}${path}/${action}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/x-www-form-urlencoded",
+              origin: ORIGIN,
+              ...(cookie === "" ? {} : { cookie }),
+            },
+            body: new URLSearchParams(form).toString(),
+            redirect: "manual",
+          }),
+        );
+      const signedIn = await post("login", { project, password: PASSWORD });
+      expect(signedIn.status).toBe(303);
+      const cookie = (
+        signedIn.headers.getSetCookie().find((c) => c.startsWith("sreg_session=")) ?? ""
+      ).split(";")[0];
+      expect((await post("approve", {}, cookie ?? "")).status).toBe(200);
+      const polled = await call("POST", "/api/v1/auth/sessions/poll", {
+        body: { session: created.session, poll_token: created.poll_token },
+      });
+      expect(polled.status).toBe(200);
+      return polled.json<{ token: string; kind: string }>();
+    }
+
+    it("allows only the unyank of the approved version", async () => {
+      expect((await publishComposer(ci, "acme/unyank", "1.1.0")).status).toBe(201);
+      expect((await call("POST", yankUrl("acme/unyank", "1.1.0"), { token: admin })).status).toBe(
+        200,
+      );
+      const issued = await loginToken("unyank", "1.1.0");
+      expect(issued.kind).toBe("yank");
+      const who = await call("GET", "/api/v1/whoami", { token: issued.token });
+      expect(await who.json()).toMatchObject({
+        roles: ["yank"],
+        ops: [{ op: "unyank", eco: "composer", package: "acme/unyank", version: "1.1.0" }],
+      });
+      // Neither another version, nor a yank, is approved by this token.
+      expect(
+        (await call("POST", unyankUrl("acme/unyank", "1.0.0"), { token: issued.token })).status,
+      ).toBe(403);
+      expect(
+        (await call("POST", yankUrl("acme/unyank", "1.1.0"), { token: issued.token })).status,
+      ).toBe(403);
+      expect(
+        (await call("POST", unyankUrl("acme/unyank", "1.1.0"), { token: issued.token })).status,
+      ).toBe(200);
+      expect((await yanked("acme/unyank"))["1.1.0"]).toBe(false);
+    });
+
+    it("does not let a yank login token unyank", async () => {
+      const issued = await loginToken("yank", "1.1.0");
+      expect(
+        (await call("POST", unyankUrl("acme/unyank", "1.1.0"), { token: issued.token })).status,
+      ).toBe(403);
+      expect(
+        (await call("POST", yankUrl("acme/unyank", "1.1.0"), { token: issued.token })).status,
+      ).toBe(200);
+      expect((await yanked("acme/unyank"))["1.1.0"]).toBe(true);
+    });
+  });
+
+  it("resolves a _:gh.<jwt> login to the yank credential for an unyank", async () => {
+    expect((await publishComposer(ci, "acme/gh-unyank", "1.0.0")).status).toBe(201);
+    expect((await call("POST", yankUrl("acme/gh-unyank", "1.0.0"), { token: admin })).status).toBe(
+      200,
+    );
+    const res = await create({
+      project: "gh-unyanker",
+      roles: ["yank"],
+      yank_grants: [{ eco: "composer", package: "acme/gh-unyank", versions: "*" }],
+      secret: { type: "gh", repository: "acme/ghunyank" },
+    });
+    expect(res.status).toBe(201);
+    const jwt = await githubJwt("acme/ghunyank");
+    const callGh = (method: string, path: string) =>
+      callWithPublicUrl(
+        new Request(`${ORIGIN}${path}`, {
+          method,
+          headers: { authorization: `Bearer _:gh.${jwt}`, "content-type": "application/json" },
+          body: method === "GET" ? undefined : "{}",
+        }),
+      );
+    expect((await callGh("POST", unyankUrl("acme/other", "1.1.0"))).status).toBe(403);
+    expect((await callGh("POST", unyankUrl("acme/gh-unyank", "1.0.0"))).status).toBe(200);
+    expect(await yanked("acme/gh-unyank")).toEqual({ "1.0.0": false });
+  });
+});

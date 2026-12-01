@@ -1741,6 +1741,13 @@ td.num {
   min-width: 7.5rem;
 }
 
+/* "Yank" and "Unyank" share the first slot: a fixed minimum width keeps the columns aligned. */
+.version-actions > :first-child {
+  box-sizing: border-box;
+  min-width: 5em;
+  text-align: center;
+}
+
 .version-actions .action-placeholder {
   margin: 0;
   visibility: hidden;

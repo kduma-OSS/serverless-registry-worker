@@ -15,6 +15,7 @@ import {
   reindex,
   removeCredential,
   updateGrants,
+  unyank,
   yank,
 } from "../../src/core/admin";
 import {
@@ -27,6 +28,7 @@ import {
 import { ValidationError } from "../../src/core/errors";
 import {
   fileKey,
+  manifestKey,
   readIndex,
   readManifest,
   readDepsGraph,
@@ -181,6 +183,61 @@ describe("yank", () => {
     expect(await code(yank(env, "pypi", name, "1.0.0", NOW, BASE))).toBe("not_found");
     const disabled = { ...env, ECOSYSTEMS: "npm" };
     expect(await code(yank(disabled, "composer", name, "1.0.0", NOW, BASE))).toBe("not_found");
+  });
+});
+
+describe("unyank", () => {
+  it("offers a yanked version in the index again", async () => {
+    const name = unique("acme/unyank");
+    await seed(name, ["1.0.0", "1.1.0"]);
+    await yank(env, "composer", name, "1.1.0", NOW, BASE);
+    expect(await p2Versions(name)).toEqual(["1.0.0"]);
+
+    const res = await unyank(env, "composer", name, "1.1.0", NOW, BASE);
+    expect(res).toEqual({
+      eco: "composer",
+      name,
+      version: "1.1.0",
+      published: "2026-10-01T00:00:00Z",
+      yanked: false,
+      files: [{ name: "a.zip", size: 3, sha256: "a".repeat(64), role: "archive" }],
+    });
+    expect((await readManifest(env, "composer", name, "1.1.0"))?.yanked).toBe(false);
+    expect(((await p2Versions(name)) ?? []).sort()).toEqual(["1.0.0", "1.1.0"]);
+    expect((await readPackagesMeta(env)).composer[name]?.versions).toBe(2);
+  });
+
+  it("is idempotent and writes nothing for a version that is not yanked", async () => {
+    const name = unique("acme/unyank");
+    await seed(name, ["1.0.0"]);
+    const before = await env.R2_BUCKET.head(manifestKey("composer", name, "1.0.0"));
+    const res = await unyank(env, "composer", name, "1.0.0", NOW, BASE);
+    expect(res.yanked).toBe(false);
+    const after = await env.R2_BUCKET.head(manifestKey("composer", name, "1.0.0"));
+    expect(after?.etag).toBe(before?.etag);
+    await expect(unyank(env, "composer", name, "1.0.0", NOW, BASE)).resolves.toMatchObject({
+      yanked: false,
+    });
+  });
+
+  it("brings latestYanked of the meta entry back to false", async () => {
+    const name = unique("acme/unyank");
+    await seed(name, ["1.0.0", "1.2.0"]);
+    const entry = async () => (await readPackagesMeta(env)).composer[name];
+    await yank(env, "composer", name, "1.2.0", NOW, BASE);
+    expect((await entry())?.latestYanked).toBe(true);
+    await unyank(env, "composer", name, "1.2.0", NOW, BASE);
+    expect((await entry())?.latestYanked).toBe(false);
+  });
+
+  it("answers 404 for unknown versions and ecosystems", async () => {
+    const name = unique("acme/unyank");
+    await seed(name, ["1.0.0"]);
+    expect(await code(unyank(env, "composer", name, "2.0.0", NOW, BASE))).toBe("not_found");
+    expect(await code(unyank(env, "composer", name, "1.0/0", NOW, BASE))).toBe("not_found");
+    expect(await code(unyank(env, "pypi", name, "1.0.0", NOW, BASE))).toBe("not_found");
+    const disabled = { ...env, ECOSYSTEMS: "npm" };
+    expect(await code(unyank(disabled, "composer", name, "1.0.0", NOW, BASE))).toBe("not_found");
   });
 });
 

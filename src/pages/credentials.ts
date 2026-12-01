@@ -53,7 +53,7 @@ const ROLE_TOGGLES: readonly Toggle[] = [
   {
     value: "yank",
     label: "yank",
-    hint: "Yanks versions of the packages of its yank grants, with a key, a GitHub Actions secret or a login. It cannot install, publish or delete.",
+    hint: "Yanks and unyanks versions of the packages of its yank grants, with a key, a GitHub Actions secret or a login. It cannot install, publish or delete.",
   },
   {
     value: "delete",
@@ -63,7 +63,7 @@ const ROLE_TOGGLES: readonly Toggle[] = [
   {
     value: "admin",
     label: "admin",
-    hint: "Manages packages and credentials in this panel and through the API; sees every package and may yank and delete anything. It has no grants of its own.",
+    hint: "Manages packages and credentials in this panel and through the API; sees every package and may yank, unyank and delete anything. It has no grants of its own.",
   },
 ];
 
@@ -190,7 +190,7 @@ export function grantsFieldset(
 const SCOPE_HINTS: Readonly<Record<Kind, string>> = {
   read: "May install packages within the credential's read grants.",
   publish: "May publish new versions within the credential's publish grants.",
-  yank: "May yank versions within the credential's yank grants.",
+  yank: "May yank and unyank versions within the credential's yank grants.",
   delete: "May delete versions within the credential's delete grants.",
   admin:
     "May administer the registry: packages, credentials and secrets, in the panel and through the API. Keep it off for tokens committed to a repository or used in CI.",

@@ -269,6 +269,27 @@ describe("npm dist-tags", () => {
     expect((await call("GET", "/npm/@acme/yanked/1.1.0", { token: admin })).status).toBe(404);
   });
 
+  it("restores latest and the version in the packument after an unyank", async () => {
+    await publishNpm(ci, "@acme/unyanked", "1.0.0");
+    await publishNpm(ci, "@acme/unyanked", "1.1.0");
+    const before = await packument("@acme/unyanked", admin);
+    const yank = await call("POST", "/api/v1/packages/npm/%40acme%2Funyanked/1.1.0/yank", {
+      token: admin,
+    });
+    expect(yank.status).toBe(200);
+    expect((await packument("@acme/unyanked", admin))["dist-tags"]).toEqual({ latest: "1.0.0" });
+
+    const res = await call("POST", "/api/v1/packages/npm/%40acme%2Funyanked/1.1.0/unyank", {
+      token: admin,
+    });
+    expect(res.status).toBe(200);
+    const body = await packument("@acme/unyanked", admin);
+    expect(body["dist-tags"]).toEqual({ latest: "1.1.0" });
+    expect(Object.keys(body.versions)).toEqual(["1.0.0", "1.1.0"]);
+    expect(Object.keys(body.versions)).toEqual(Object.keys(before.versions));
+    expect((await call("GET", "/npm/@acme/unyanked/1.1.0", { token: admin })).status).toBe(200);
+  });
+
   it("rebuilds the same packument on reindex", async () => {
     const before = await packument("@acme/tags", admin);
     await env.R2_BUCKET.delete("npm/index/@acme__tags.json");

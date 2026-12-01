@@ -18,6 +18,7 @@ import {
   emptyGrants,
   getCredential,
   issueLoginToken,
+  opRole,
   timingSafeEqual,
   verifyLoginPassword,
   writeCredential,
@@ -71,11 +72,11 @@ export type LoginEnv = Pick<
 >;
 
 /** The purposes that ask for an admin token limited to named operations. */
-export type AdminPurpose = "yank" | "delete";
+export type AdminPurpose = "yank" | "unyank" | "delete";
 
-/** Whether a purpose is a yank or a delete. */
+/** Whether a purpose is a yank, an unyank or a delete. */
 export function isAdminPurpose(purpose: LoginSession["purpose"]): purpose is AdminPurpose {
-  return purpose === "yank" || purpose === "delete";
+  return purpose === "yank" || purpose === "unyank" || purpose === "delete";
 }
 
 /** What a login session asks for. */
@@ -85,7 +86,7 @@ export interface LoginSession {
   eco?: Eco;
   /** For a publish: the operations to approve. */
   scopes?: PublishScope[];
-  /** For a yank or delete: the operations to approve. */
+  /** For a yank, unyank or delete: the operations to approve. */
   ops?: AdminOp[];
   nonce: string;
   /** Expiry, seconds since the epoch. */
@@ -96,7 +97,10 @@ function invalid(message: string): never {
   throw new ValidationError("invalid_request", message);
 }
 
-/** A package version, or (`version` absent) a whole package, named by a yank or delete login. */
+/**
+ * A package version, or (`version` absent) a whole package, named by a yank, unyank or delete
+ * login.
+ */
 interface Target {
   eco: Eco;
   package: string;
@@ -111,8 +115,8 @@ function parseScopes(
 }
 
 /**
- * Validates the `scopes` of a login. A publish and a yank name an exact `version` in every
- * scope; a delete may leave it out (or send `null`) for the whole package.
+ * Validates the `scopes` of a login. A publish, a yank and an unyank name an exact `version` in
+ * every scope; a delete may leave it out (or send `null`) for the whole package.
  */
 function parseTargets(
   env: Pick<Env, "ECOSYSTEMS" | "MAX_PUBLISH_SCOPES">,
@@ -211,14 +215,14 @@ export async function createLoginSession(
   } else if (purpose === "publish") {
     if (eco !== undefined) invalid("`eco` only applies to a pull login.");
     payload.scopes = parseScopes(env, scopes);
-  } else if (purpose === "yank" || purpose === "delete") {
+  } else if (purpose === "yank" || purpose === "unyank" || purpose === "delete") {
     if (eco !== undefined) invalid("`eco` only applies to a pull login.");
     payload.ops = parseTargets(env, scopes, purpose).map((target): AdminOp => ({
       op: purpose,
       ...target,
     }));
   } else {
-    invalid("`purpose` must be `pull`, `publish`, `yank` or `delete`.");
+    invalid("`purpose` must be `pull`, `publish`, `yank`, `unyank` or `delete`.");
   }
   const exp = Math.floor(now.getTime() / 1000) + LOGIN_SESSION_TTL;
   const nonce = crypto.randomUUID();
@@ -254,7 +258,11 @@ export async function readLoginSession(
   if (payload === null) return null;
   const { purpose, nonce, exp, eco, scopes, ops } = payload;
   if (
-    (purpose !== "pull" && purpose !== "publish" && purpose !== "yank" && purpose !== "delete") ||
+    (purpose !== "pull" &&
+      purpose !== "publish" &&
+      purpose !== "yank" &&
+      purpose !== "unyank" &&
+      purpose !== "delete") ||
     typeof nonce !== "string"
   ) {
     return null;
@@ -266,7 +274,7 @@ export async function readLoginSession(
     if (!Array.isArray(scopes)) return null;
     session.scopes = scopes as PublishScope[];
   }
-  if (purpose === "yank" || purpose === "delete") {
+  if (purpose === "yank" || purpose === "unyank" || purpose === "delete") {
     if (!Array.isArray(ops)) return null;
     session.ops = ops as AdminOp[];
   }
@@ -339,9 +347,9 @@ export function approvalProblem(
   entry?: Pick<AuthRecordEntry, "scope">,
 ): string | null {
   // A pull login carries the `read` role and a publish login the `publish` role: the credential
-  // must hold it and, when the `login` secret has a scope, the scope must include it. A yank or
-  // delete login is approved by an `admin` credential, or by one that holds the `yank` or
-  // `delete` role and whose grants of that role cover every operation.
+  // must hold it and, when the `login` secret has a scope, the scope must include it. A yank,
+  // unyank or delete login is approved by an `admin` credential, or by one that holds the
+  // `yank` (also for unyank) or `delete` role and whose grants of that role cover every operation.
   if (isAdminPurpose(session.purpose)) return adminApprovalProblem(env, session, record, entry);
   const role: Kind = session.purpose === "pull" ? "read" : "publish";
   const verb = role === "read" ? "download" : "publish";
@@ -365,12 +373,13 @@ function adminApprovalProblem(
   entry?: Pick<AuthRecordEntry, "scope">,
 ): string | null {
   const purpose = session.purpose as AdminPurpose;
-  if (!record.roles.includes("admin") && !record.roles.includes(purpose)) {
-    return `This login cannot ${purpose}: it belongs to a credential that has neither the admin nor the ${purpose} role.`;
+  const role = opRole(purpose);
+  if (!record.roles.includes("admin") && !record.roles.includes(role)) {
+    return `This login cannot ${purpose}: it belongs to a credential that has neither the admin nor the ${role} role.`;
   }
   const roles = entry === undefined ? record.roles : effectiveRoles(record, entry);
-  if (!roles.includes("admin") && !roles.includes(purpose)) {
-    return `This login cannot ${purpose}: its scope includes neither the admin nor the ${purpose} role.`;
+  if (!roles.includes("admin") && !roles.includes(role)) {
+    return `This login cannot ${purpose}: its scope includes neither the admin nor the ${role} role.`;
   }
   const denied = (session.ops ?? []).some((op) => !mayModify(env, roles, record.grants, op));
   return denied ? "This credential's grants do not allow every operation listed above." : null;
@@ -427,7 +436,7 @@ export async function decideLoginSession(
           ? "publish"
           : effectiveRoles(record, entry).includes("admin")
             ? "admin"
-            : session.purpose,
+            : opRole(session.purpose),
   };
   await writeDecision(env, session, { state: "approved", issued }, now);
   return true;
@@ -594,8 +603,8 @@ export async function findLogin(
 }
 
 /**
- * Whether approving needs a fresh one-time code: a publish, yank or delete login with TOTP
- * verified too long ago.
+ * Whether approving needs a fresh one-time code: a publish, yank, unyank or delete login with
+ * TOTP verified too long ago.
  */
 export function needsFreshTotp(
   session: LoginSession,

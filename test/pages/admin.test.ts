@@ -223,6 +223,13 @@ describe("package page for admins", () => {
     expect(page).toContain('<p class="back"><a href="/admin/packages">← All packages</a></p>');
   });
 
+  it("offers unyank, not yank, on a yanked version", () => {
+    expect(page).toContain(
+      'data-api-method="POST" data-api-url="/api/v1/packages/npm/%40acme%2Fsdk/1.0.0/unyank"',
+    );
+    expect(page).not.toContain("2.0.0/unyank");
+  });
+
   it("offers yank and delete per version", () => {
     expect(page).toContain(
       'data-api-method="POST" data-api-url="/api/v1/packages/npm/%40acme%2Fsdk/2.0.0/yank"',
@@ -237,11 +244,11 @@ describe("package page for admins", () => {
     const cells = page.match(/<span class="row-actions version-actions"[^>]*>/g) ?? [];
     expect(cells).toHaveLength(npmSdk.versions.length);
     expect(cells[0]).toContain('role="group" aria-label="Actions"');
-    // The yanked 1.0.0 keeps an invisible stand-in where "Yank" would be.
+    // The yanked 1.0.0 offers "Unyank" in the slot of "Yank": an admin has no placeholder.
     expect(page).toContain(
-      '<span class="button secondary small action-placeholder" aria-hidden="true">Yank</span><button type="button" class="danger small" data-api-method="DELETE" data-api-url="/api/v1/packages/npm/%40acme%2Fsdk/1.0.0"',
+      '<button type="button" class="secondary small" data-api-method="POST" data-api-url="/api/v1/packages/npm/%40acme%2Fsdk/1.0.0/unyank"',
     );
-    expect(page.match(/action-placeholder/g)).toHaveLength(1);
+    expect(page).not.toContain("action-placeholder");
   });
 
   it("goes back to the list after deleting the only version", () => {

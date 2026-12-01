@@ -8,6 +8,16 @@ out breaking changes and changes that require a data migration in their own sect
 
 ## [Unreleased]
 
+### Added
+
+- Unyank: `POST /api/v1/packages/<eco>/<name>/<version>/unyank` reverses a yank. The version is
+  offered again in every index exactly as before the yank, and a generic version accepts
+  appended files again while its append window is open. The `yank` role (within its grants) or
+  `admin` may unyank. The panel shows an "Unyank" button on yanked versions for viewers allowed
+  to unyank them. Browser login has a new `unyank` purpose (`sreg unyank --login`,
+  `sreg login --unyank`) whose token allows only the listed unyanks; a yank token does not allow
+  an unyank, nor the other way round. Existing credentials need no migration.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

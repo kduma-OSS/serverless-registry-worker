@@ -432,7 +432,7 @@ ${content}
 
 /**
  * The home of a `yank` or `delete` credential without `read`: the packages its grants cover,
- * each linking to the package page where its versions can be yanked or deleted.
+ * each linking to the package page where its versions can be yanked, unyanked or deleted.
  */
 export function managePage(ctx: PageContext, packages: readonly PackageSummary[]): string {
   const content =
@@ -441,7 +441,7 @@ export function managePage(ctx: PageContext, packages: readonly PackageSummary[]
 <p>${NO_PACKAGES}</p>
 <p class="hint">Ask an administrator for access.</p>
 </div>`
-      : packageList(packages, "Open a package to yank or delete its versions.");
+      : packageList(packages, "Open a package to yank, unyank or delete its versions.");
   return layout(
     ctx,
     "Packages",

@@ -9,7 +9,7 @@ const grant = (versions: string, name = "acme/*"): Grant => ({
   package: name,
   versions,
 });
-const op = (kind: "yank" | "delete", version?: string, name = "acme/sdk") => ({
+const op = (kind: "yank" | "unyank" | "delete", version?: string, name = "acme/sdk") => ({
   op: kind,
   eco: "composer" as const,
   package: name,
@@ -32,6 +32,17 @@ describe("mayModify", () => {
     expect(mayModify(env, ["delete"], g, op("yank", "1.0.0"))).toBe(false);
     expect(mayModify(env, ["delete"], g, op("delete", "1.0.0", "acme/sdk"))).toBe(false);
     expect(mayModify(env, ["delete"], g, op("delete", "1.0.0", "other/x"))).toBe(true);
+  });
+
+  it("lets the yank role and its grants unyank, and nothing else", () => {
+    const g = grants({ yank: [grant("^1.0")], delete: [grant("*")] });
+    expect(mayModify(env, ["yank"], g, op("unyank", "1.2.0"))).toBe(true);
+    expect(mayModify(env, ["yank"], g, op("unyank", "2.0.0"))).toBe(false);
+    expect(mayModify(env, ["yank"], g, op("unyank", "1.2.0", "other/x"))).toBe(false);
+    // Only the delete role: no unyank, whatever its grants say.
+    expect(mayModify(env, ["delete"], g, op("unyank", "1.2.0"))).toBe(false);
+    expect(mayModify(env, ["read"], g, op("unyank", "1.2.0"))).toBe(false);
+    expect(mayModify(env, ["admin"], emptyGrants(), op("unyank", "1.2.0"))).toBe(true);
   });
 
   it("ignores the grants of a role the secret may not use", () => {
