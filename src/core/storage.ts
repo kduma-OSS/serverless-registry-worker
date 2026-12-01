@@ -311,8 +311,8 @@ function fingerprintOf(objects: readonly { key: string; etag: string }[]): strin
 }
 
 /**
- * Like {@link listManifests}, with a fingerprint of the manifest listing made BEFORE the
- * manifests were read: the sorted keys with their etags. Compared with a later
+ * Like {@link listManifests}, with a fingerprint of what was read: the keys of a listing made
+ * BEFORE the reads, with the etags of the objects the reads returned. Compared with a later
  * {@link manifestFingerprint}, it tells whether any manifest was added, removed or rewritten
  * since the listing.
  */
@@ -323,10 +323,29 @@ export async function listManifestsWithFingerprint(
   compare: (a: string, b: string) => number = compareVersionStrings,
 ): Promise<{ manifests: Manifest[]; fingerprint: string }> {
   const objects = await listManifestObjects(env, eco, name);
-  const values = await Promise.all(objects.map((o) => readJson(env, o.key)));
+  // The fingerprint is made of the etags of the objects the reads returned (R2 etags are
+  // content hashes), not of the listing's: a manifest rewritten between the listing and its
+  // read must not be taken for the one listed. A key that is gone is left out.
+  const read = await Promise.all(
+    objects.map(async ({ key }) => {
+      const object = await env.R2_BUCKET.get(key);
+      if (object === null) return null;
+      let value: unknown = null;
+      try {
+        value = JSON.parse(await object.text()) as unknown;
+      } catch {
+        // Not JSON: no manifest, but the key still takes part in the fingerprint.
+      }
+      return { key, etag: object.etag, value };
+    }),
+  );
+  const present = read.filter((r) => r !== null);
   return {
-    manifests: values.filter(isManifest).sort((a, b) => compare(a.version, b.version)),
-    fingerprint: fingerprintOf(objects),
+    manifests: present
+      .map((r) => r.value)
+      .filter(isManifest)
+      .sort((a, b) => compare(a.version, b.version)),
+    fingerprint: fingerprintOf(present),
   };
 }
 

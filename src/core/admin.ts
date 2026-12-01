@@ -152,38 +152,53 @@ async function setYanked(
   const adapter = requireAdapter(env, eco);
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
+  let changed = false;
   const manifest = await updateJson<Manifest>(
     env,
     manifestKey(adapter.eco, name, version),
     (current) => {
       if (current === null) throw notFound("Version not found.");
-      // Already in the requested state: `current` is returned, so nothing is written.
+      // Already in the requested state: `current` is returned, so nothing is written. The
+      // last invocation is the one that was written (or skipped).
+      changed = current.yanked !== yanked;
       return current.yanked === yanked ? current : { ...current, yanked };
     },
     { isValid: isManifest },
   );
   // Settle loop. Everything derived from the manifests (index, dependency graph, meta entry)
-  // is rebuilt from a listing taken BEFORE its manifests are read and before anything is
-  // written. After the writes the listing is compared with a fresh one (keys and etags): any
-  // manifest change made after our listing alters the fingerprint, so the round is redone with
-  // fresh data. A change made after our final check is followed by that writer's own rebuild,
-  // whose writes come after all of ours. Hence the last write of the index and the meta entry
-  // always reflects the final manifests, however yanks and unyanks overlap. Unchanged files
+  // is rebuilt from manifests read after a listing and before anything is written. The
+  // fingerprint holds the etags of the objects those reads returned (content hashes); after the
+  // writes it is compared with a fresh listing. Any manifest change made after our reads alters
+  // it (bytes restored later by another request are the same bytes we built from), so the round
+  // is redone with fresh data. A change made after our final check is followed by that writer's
+  // own rebuild, whose writes come after all of ours. Hence the last write of the index and the
+  // meta entry always reflects the final manifests, however requests overlap. Unchanged files
   // are not written, and a repeated request still repairs state a crashed one left behind.
+  const ctx = { publicUrl };
   for (let round = 0; round < 5; round++) {
-    const { manifests, fingerprint } = await rebuildIndexChecked(
-      env,
-      adapter,
-      name,
-      { publicUrl },
-      { skipUnchanged: true },
-    );
-    // Yanked versions stay in the graph unmarked (they keep taking part in transitive access);
-    // setting the entry again only repairs a graph that missed the version. `updateJson` skips
-    // the write when the entry is identical.
-    await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(manifest));
-    await refreshMeta(env, adapter, name, manifests, now, { keepUpdatedIfUnchanged: true });
+    const { manifests, fingerprint } = await rebuildIndexChecked(env, adapter, name, ctx, {
+      skipUnchanged: true,
+    });
+    const listed = manifests.find((m) => m.version === version);
+    if (manifests.length === 0) {
+      // The last version was deleted meanwhile: no index file may stay.
+      await deleteIndexFiles(
+        env,
+        adapter.buildIndex(name, [manifest], ctx).map((f) => f.key),
+      );
+    }
+    if (listed === undefined) {
+      await removeVersionDeps(env, adapter.eco, name, version);
+    } else {
+      // Yanked versions stay in the graph unmarked (they keep taking part in transitive
+      // access); setting the entry again only repairs a graph that missed the version.
+      await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(listed));
+    }
+    // The entry only holds the newest version's flag, so a change to another version is
+    // recorded by `updated` as well.
+    await refreshMeta(env, adapter, name, manifests, now, { keepUpdatedIfUnchanged: !changed });
     if ((await manifestFingerprint(env, adapter.eco, name)) === fingerprint) {
+      if (listed === undefined) throw notFound("Version not found.");
       return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
     }
   }

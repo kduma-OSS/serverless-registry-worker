@@ -28,6 +28,7 @@ import {
 import { ValidationError } from "../../src/core/errors";
 import {
   fileKey,
+  manifestKey,
   readIndex,
   readManifest,
   readDepsGraph,
@@ -77,8 +78,11 @@ async function seed(name: string, versions: string[]): Promise<void> {
 
 const LATER = new Date("2026-11-30T10:00:00Z");
 
-/** An env whose bucket counts `put` and `delete` calls and can run a hook before a `put`. */
-function wrapBucket(onPut?: (key: string) => Promise<void>): {
+/** An env whose bucket counts `put` and `delete` calls and can run hooks before a `put` and a `get`. */
+function wrapBucket(
+  onPut?: (key: string) => Promise<void>,
+  onGet?: (key: string) => Promise<void>,
+): {
   counted: typeof env;
   writes: () => number;
 } {
@@ -91,6 +95,12 @@ function wrapBucket(onPut?: (key: string) => Promise<void>): {
         return async (key: string, ...rest: unknown[]) => {
           writes += 1;
           if (onPut !== undefined) await onPut(key);
+          return (value as (...a: unknown[]) => unknown).call(target, key, ...rest);
+        };
+      }
+      if (prop === "get" && onGet !== undefined) {
+        return async (key: string, ...rest: unknown[]) => {
+          await onGet(key);
           return (value as (...a: unknown[]) => unknown).call(target, key, ...rest);
         };
       }
@@ -323,6 +333,73 @@ describe("overlapping yank and unyank", () => {
     expect((await readManifest(env, "composer", name, "1.1.0"))?.yanked).toBe(false);
     expect(await p2Versions(name)).toEqual(["1.1.0"]);
     expect((await readPackagesMeta(env)).composer[name]?.latestYanked).toBe(false);
+  });
+});
+
+describe("yank and unyank against concurrent changes", () => {
+  const once = (fn: () => Promise<unknown>) => {
+    let fired = false;
+    return async () => {
+      if (fired) return;
+      fired = true;
+      await fn();
+    };
+  };
+
+  it("is not fooled by manifest bytes restored between the listing and the index", async () => {
+    const name = unique("acme/aba");
+    await seed(name, ["1.0.0", "1.1.0"]);
+    await yank(env, "composer", name, "1.1.0", NOW, BASE);
+    const manifestOf = manifestKey("composer", name, "1.1.0");
+    const indexOf = `composer/index/p2/${name}.json`;
+    // Our read of the manifest sees the yank of a concurrent request; before the index is
+    // compared, another request restores the very same bytes the listing showed.
+    const yankFirst = once(() => yank(env, "composer", name, "1.1.0", NOW, BASE));
+    const unyankLater = once(() => unyank(env, "composer", name, "1.1.0", NOW, BASE));
+    let manifestReads = 0;
+    const { counted } = wrapBucket(undefined, async (key) => {
+      if (key === manifestOf) {
+        manifestReads += 1;
+        // The first read is the one of updateJson; the next ones belong to the listing.
+        if (manifestReads === 2) await yankFirst();
+      }
+      if (key === indexOf && manifestReads >= 2) await unyankLater();
+    });
+    await unyank(counted, "composer", name, "1.1.0", NOW, BASE);
+    expect((await readManifest(env, "composer", name, "1.1.0"))?.yanked).toBe(false);
+    expect(((await p2Versions(name)) ?? []).sort()).toEqual(["1.0.0", "1.1.0"]);
+    expect((await readPackagesMeta(env)).composer[name]?.latestYanked).toBe(false);
+  });
+
+  it("answers 404 and leaves nothing behind when the last version is deleted meanwhile", async () => {
+    const name = unique("acme/gone");
+    await seed(name, ["1.0.0"]);
+    await yank(env, "composer", name, "1.0.0", NOW, BASE);
+    const deleteFirst = once(() => deleteVersion(env, "composer", name, "1.0.0", NOW, BASE));
+    const { counted } = wrapBucket(async (key) => {
+      if (key === `composer/index/p2/${name}.json`) await deleteFirst();
+    });
+    expect(await code(unyank(counted, "composer", name, "1.0.0", NOW, BASE))).toBe("not_found");
+    const listed = await env.R2_BUCKET.list({ prefix: "composer/index/" });
+    expect(listed.objects.filter((o) => o.key.includes(name))).toEqual([]);
+    expect((await readDepsGraph(env, "composer"))[name]).toBeUndefined();
+    expect((await readPackagesMeta(env)).composer[name]).toBeUndefined();
+  });
+
+  it("advances `updated` when a version other than the newest changes", async () => {
+    const name = unique("acme/stamp");
+    const at = (n: number) => new Date(Date.UTC(2026, 10, n, 10));
+    const stamp = (n: number) => at(n).toISOString().replace(".000Z", "Z");
+    const updated = async () => (await readPackagesMeta(env)).composer[name]?.updated;
+    await seed(name, ["1.0.0", "2.0.0"]);
+    await reindex(env, "composer", name, at(1), BASE);
+    expect(await updated()).toBe(stamp(1));
+    await yank(env, "composer", name, "1.0.0", at(2), BASE);
+    expect(await updated()).toBe(stamp(2));
+    await yank(env, "composer", name, "1.0.0", at(3), BASE);
+    expect(await updated()).toBe(stamp(2));
+    await unyank(env, "composer", name, "1.0.0", at(4), BASE);
+    expect(await updated()).toBe(stamp(4));
   });
 });
 
