@@ -383,9 +383,10 @@ answer `403 forbidden` for anything else, and `whoami` (6.3) returns the scopes.
 
 An admin token carries `ops`, the approved operations, `{ "op": "yank" | "unyank" | "delete", "eco",
 "package", "version"? }` (at most `MAX_PUBLISH_SCOPES`); `version` is absent for the deletion
-of a whole package. It carries the `admin` role (for a credential without it: the `yank` and/or
-`delete` role its operations need) and may call only:
-`POST /api/v1/packages/<eco>/<name>/<version>/yank` for a version in a `yank` operation, `POST /api/v1/packages/<eco>/<name>/<version>/unyank` for a version in an `unyank` operation,
+of a whole package. It carries the `admin` role when the approving login holds it, otherwise
+the `yank` and/or `delete` role its operations need (`yank` for an unyank), and may call only:
+`POST /api/v1/packages/<eco>/<name>/<version>/yank` for a version in a `yank` operation,
+`POST /api/v1/packages/<eco>/<name>/<version>/unyank` for a version in an `unyank` operation,
 `DELETE /api/v1/packages/<eco>/<name>/<version>` for a version in a `delete` operation,
 `DELETE /api/v1/packages/<eco>/<name>` for a `delete` operation without `version`, and `GET
 /api/v1/whoami`. Names and versions are compared in their stored form (1.3). An operation
