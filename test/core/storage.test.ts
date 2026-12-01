@@ -23,6 +23,8 @@ import {
   stagingMetaKey,
   stagingResultKey,
   writeIndexFiles,
+  listManifestsWithFingerprint,
+  manifestFingerprint,
   writeManifest,
 } from "../../src/core/storage";
 
@@ -263,6 +265,53 @@ describe("manifests", () => {
     expect(await listPackageNames(env, "cargo")).toEqual(["acme-core", "foo__bar"]);
     expect(await listPackageNames(env, "npm")).toContain("@acme/cli");
     expect(await listPackageNames(env, "nuget")).toContain("acme__tools.sdk");
+  });
+});
+
+describe("manifest fingerprint", () => {
+  it("changes when a manifest is added, rewritten or removed", async () => {
+    const name = unique("acme/fp");
+    expect(await manifestFingerprint(env, "composer", name)).toBe("");
+    await writeManifest(env, manifest("composer", name, "1.0.0"));
+    const one = await manifestFingerprint(env, "composer", name);
+    const listed = await listManifestsWithFingerprint(env, "composer", name);
+    expect(listed.fingerprint).toBe(one);
+    expect(listed.manifests.map((m) => m.version)).toEqual(["1.0.0"]);
+
+    await writeManifest(env, manifest("composer", name, "1.0.0", { yanked: true }), {
+      overwrite: true,
+    });
+    const rewritten = await manifestFingerprint(env, "composer", name);
+    expect(rewritten).not.toBe(one);
+    expect(await manifestFingerprint(env, "composer", name)).toBe(rewritten);
+
+    await writeManifest(env, manifest("composer", name, "1.1.0"));
+    expect(await manifestFingerprint(env, "composer", name)).not.toBe(rewritten);
+  });
+});
+
+describe("index files, skipping unchanged", () => {
+  it("writes only the files that differ", async () => {
+    const base = unique("acme/skip");
+    const a = {
+      key: indexKey("composer", "p2", `${base}.json`),
+      body: "{}",
+      contentType: "application/json",
+    };
+    const b = {
+      key: indexKey("composer", "p2", `${base}~dev.json`),
+      body: "{}",
+      contentType: "application/json",
+    };
+    expect(await writeIndexFiles(env, [a, b], { skipUnchanged: true })).toBe(2);
+    expect(await writeIndexFiles(env, [a, b], { skipUnchanged: true })).toBe(0);
+    const etag = (await env.R2_BUCKET.head(a.key))?.etag;
+    expect(await writeIndexFiles(env, [{ ...a, body: "[]" }, b], { skipUnchanged: true })).toBe(1);
+    expect((await env.R2_BUCKET.head(a.key))?.etag).not.toBe(etag);
+    expect(
+      await writeIndexFiles(env, [{ ...b, contentType: "text/plain" }], { skipUnchanged: true }),
+    ).toBe(1);
+    expect(await writeIndexFiles(env, [a, b])).toBe(2);
   });
 });
 

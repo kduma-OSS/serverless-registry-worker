@@ -30,6 +30,7 @@ import {
   headStaged,
   isManifest,
   listManifests,
+  listManifestsWithFingerprint,
   manifestExists,
   manifestKey,
   promoteStagedWithDigests,
@@ -272,6 +273,29 @@ export async function rebuildIndex(
   const manifests = await listManifests(env, adapter.eco, name, adapter.compareVersions);
   if (manifests.length > 0) await writeIndexFiles(env, adapter.buildIndex(name, manifests, ctx));
   return manifests;
+}
+
+/**
+ * {@link rebuildIndex} that also returns the fingerprint of the manifest listing it was built
+ * from (taken before the manifests were read), and can skip index files that are unchanged.
+ */
+export async function rebuildIndexChecked(
+  env: Pick<Env, "R2_BUCKET">,
+  adapter: Adapter,
+  name: string,
+  ctx: IndexContext,
+  options: { skipUnchanged?: boolean } = {},
+): Promise<{ manifests: Manifest[]; fingerprint: string }> {
+  const listed = await listManifestsWithFingerprint(
+    env,
+    adapter.eco,
+    name,
+    adapter.compareVersions,
+  );
+  if (listed.manifests.length > 0) {
+    await writeIndexFiles(env, adapter.buildIndex(name, listed.manifests, ctx), options);
+  }
+  return listed;
 }
 
 /**

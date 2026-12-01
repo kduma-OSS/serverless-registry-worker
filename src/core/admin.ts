@@ -43,7 +43,7 @@ import {
 import { ValidationError } from "./errors";
 import { syncGhRepoIndex } from "./ghindex";
 import { validateGrants } from "./grants";
-import { rebuildIndex } from "./publish";
+import { rebuildIndex, rebuildIndexChecked } from "./publish";
 import {
   addPackageToMeta,
   packageMetaEntry,
@@ -51,6 +51,7 @@ import {
   deleteVersion as deleteVersionObjects,
   isManifest,
   listManifests,
+  manifestFingerprint,
   manifestKey,
   readManifest,
   readPackagesMeta,
@@ -120,6 +121,7 @@ async function refreshMeta(
   name: string,
   manifests: readonly Manifest[],
   now: Date,
+  options: { keepUpdatedIfUnchanged?: boolean } = {},
 ): Promise<void> {
   if (manifests.length === 0) await removePackageFromMeta(env, adapter.eco, name);
   else {
@@ -128,6 +130,7 @@ async function refreshMeta(
       adapter.eco,
       name,
       packageMetaEntry(adapter, manifests, rfc3339(now)),
+      options,
     );
   }
 }
@@ -159,12 +162,35 @@ async function setYanked(
     },
     { isValid: isManifest },
   );
-  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
-  // Yanked versions stay in the graph unmarked (they keep taking part in transitive access);
-  // setting the entry again only repairs a graph that missed the version.
-  await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(manifest));
-  await refreshMeta(env, adapter, name, manifests, now);
-  return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+  // Settle loop. Everything derived from the manifests (index, dependency graph, meta entry)
+  // is rebuilt from a listing taken BEFORE its manifests are read and before anything is
+  // written. After the writes the listing is compared with a fresh one (keys and etags): any
+  // manifest change made after our listing alters the fingerprint, so the round is redone with
+  // fresh data. A change made after our final check is followed by that writer's own rebuild,
+  // whose writes come after all of ours. Hence the last write of the index and the meta entry
+  // always reflects the final manifests, however yanks and unyanks overlap. Unchanged files
+  // are not written, and a repeated request still repairs state a crashed one left behind.
+  for (let round = 0; round < 5; round++) {
+    const { manifests, fingerprint } = await rebuildIndexChecked(
+      env,
+      adapter,
+      name,
+      { publicUrl },
+      { skipUnchanged: true },
+    );
+    // Yanked versions stay in the graph unmarked (they keep taking part in transitive access);
+    // setting the entry again only repairs a graph that missed the version. `updateJson` skips
+    // the write when the entry is identical.
+    await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(manifest));
+    await refreshMeta(env, adapter, name, manifests, now, { keepUpdatedIfUnchanged: true });
+    if ((await manifestFingerprint(env, adapter.eco, name)) === fingerprint) {
+      return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+    }
+  }
+  throw new ValidationError(
+    "internal_error",
+    `Concurrent changes of ${adapter.eco} ${name} did not settle; try again.`,
+  );
 }
 
 /** `POST /api/v1/packages/<eco>/<name>/<version>/yank` (idempotent). */

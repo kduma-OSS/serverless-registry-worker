@@ -287,15 +287,56 @@ export async function listManifests(
   name: string,
   compare: (a: string, b: string) => number = compareVersionStrings,
 ): Promise<Manifest[]> {
+  return (await listManifestsWithFingerprint(env, eco, name, compare)).manifests;
+}
+
+/** The listed manifest objects of a package (sorted by key), from one listing. */
+async function listManifestObjects(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+): Promise<{ key: string; etag: string }[]> {
   const prefix = packagePrefix(eco, name);
-  const keys = (await listAll(env, prefix))
-    .map((o) => o.key)
-    .filter((key) => {
-      const rest = key.slice(prefix.length).split("/");
+  return (await listAll(env, prefix))
+    .filter((o) => {
+      const rest = o.key.slice(prefix.length).split("/");
       return rest.length === 2 && rest[1] === MANIFEST_FILE;
-    });
-  const values = await Promise.all(keys.map((key) => readJson(env, key)));
-  return values.filter(isManifest).sort((a, b) => compare(a.version, b.version));
+    })
+    .map((o) => ({ key: o.key, etag: o.etag }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+function fingerprintOf(objects: readonly { key: string; etag: string }[]): string {
+  return objects.map((o) => `${o.key}@${o.etag}`).join("\n");
+}
+
+/**
+ * Like {@link listManifests}, with a fingerprint of the manifest listing made BEFORE the
+ * manifests were read: the sorted keys with their etags. Compared with a later
+ * {@link manifestFingerprint}, it tells whether any manifest was added, removed or rewritten
+ * since the listing.
+ */
+export async function listManifestsWithFingerprint(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+  compare: (a: string, b: string) => number = compareVersionStrings,
+): Promise<{ manifests: Manifest[]; fingerprint: string }> {
+  const objects = await listManifestObjects(env, eco, name);
+  const values = await Promise.all(objects.map((o) => readJson(env, o.key)));
+  return {
+    manifests: values.filter(isManifest).sort((a, b) => compare(a.version, b.version)),
+    fingerprint: fingerprintOf(objects),
+  };
+}
+
+/** The fingerprint of the manifests of a package from a fresh listing (no manifest is read). */
+export async function manifestFingerprint(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+): Promise<string> {
+  return fingerprintOf(await listManifestObjects(env, eco, name));
 }
 
 /**
@@ -357,13 +398,29 @@ export async function readIndex(env: StorageEnv, key: string): Promise<StoredInd
   };
 }
 
-/** Writes generated index files (unconditionally; they are always derived from manifests). */
-export async function writeIndexFiles(env: StorageEnv, files: readonly IndexFile[]): Promise<void> {
-  await Promise.all(
-    files.map((f) =>
-      env.R2_BUCKET.put(f.key, f.body, { httpMetadata: { contentType: f.contentType } }),
-    ),
+/**
+ * Writes generated index files (they are always derived from manifests). With `skipUnchanged`
+ * a file whose stored body and content type already match is not written. Returns how many
+ * files were written.
+ */
+export async function writeIndexFiles(
+  env: StorageEnv,
+  files: readonly IndexFile[],
+  options: { skipUnchanged?: boolean } = {},
+): Promise<number> {
+  const written = await Promise.all(
+    files.map(async (f) => {
+      if (options.skipUnchanged === true) {
+        const stored = await readIndex(env, f.key);
+        if (stored !== null && stored.body === f.body && stored.contentType === f.contentType) {
+          return 0;
+        }
+      }
+      await env.R2_BUCKET.put(f.key, f.body, { httpMetadata: { contentType: f.contentType } });
+      return 1;
+    }),
   );
+  return written.reduce<number>((a, b) => a + b, 0);
 }
 
 /**
@@ -584,15 +641,29 @@ export async function readPackagesMeta(env: StorageEnv): Promise<PackagesMeta> {
   return normaliseMeta(await readJson(env, PACKAGES_META_KEY));
 }
 
-/** Sets (adds or replaces) the entry of one package. */
+/**
+ * Sets (adds or replaces) the entry of one package. With `keepUpdatedIfUnchanged` the stored
+ * entry is left as it is (so nothing is written) when it equals the new one except for
+ * `updated`.
+ */
 export function addPackageToMeta(
   env: StorageEnv,
   eco: Eco,
   name: string,
   entry: PackageMetaEntry,
+  options: { keepUpdatedIfUnchanged?: boolean } = {},
 ): Promise<PackagesMeta> {
   return updateMeta(env, (meta) => {
-    meta[eco][name] = toMetaEntry(entry);
+    const next = toMetaEntry(entry);
+    const current = meta[eco][name];
+    if (
+      options.keepUpdatedIfUnchanged === true &&
+      current !== undefined &&
+      JSON.stringify({ ...current, updated: "" }) === JSON.stringify({ ...next, updated: "" })
+    ) {
+      return;
+    }
+    meta[eco][name] = next;
   });
 }
 

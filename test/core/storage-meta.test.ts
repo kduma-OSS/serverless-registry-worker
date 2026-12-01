@@ -511,3 +511,28 @@ describe("package meta entries with the description of the versions", () => {
     expect(await upgradePackagesMeta(env, [])).toBe(0);
   });
 });
+
+describe("addPackageToMeta keepUpdatedIfUnchanged", () => {
+  const entry = (updated: string, latestYanked = false) => ({
+    versions: 1,
+    updated,
+    names: ["1.0.0"],
+    latestYanked,
+  });
+
+  it("keeps the stored entry when only `updated` differs", async () => {
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-10-01T00:00:00Z"));
+    const before = (await env.R2_BUCKET.head(PACKAGES_META_KEY))?.etag;
+    const opts = { keepUpdatedIfUnchanged: true };
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-11-01T00:00:00Z"), opts);
+    expect((await env.R2_BUCKET.head(PACKAGES_META_KEY))?.etag).toBe(before);
+    expect((await readPackagesMeta(env)).composer["acme/keep"]?.updated).toBe(
+      "2026-10-01T00:00:00Z",
+    );
+
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-11-01T00:00:00Z", true), opts);
+    expect((await readPackagesMeta(env)).composer["acme/keep"]).toEqual(
+      entry("2026-11-01T00:00:00Z", true),
+    );
+  });
+});
