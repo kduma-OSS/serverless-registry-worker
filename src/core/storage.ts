@@ -1009,6 +1009,11 @@ export interface StagingResult {
   committedAt: string;
   /** The response body, returned again on a repeated `commit`. */
   response: Record<string, unknown>;
+  /**
+   * `false` while the derived state (index, graph, meta) of the commit is not rebuilt yet;
+   * absent means settled.
+   */
+  settled?: boolean;
 }
 
 function isStagingMeta(value: unknown): value is StagingMeta {
@@ -1035,7 +1040,8 @@ function isStagingResult(value: unknown): value is StagingResult {
     isRecord(value) &&
     typeof value.publishedBy === "string" &&
     typeof value.committedAt === "string" &&
-    isRecord(value.response)
+    isRecord(value.response) &&
+    (value.settled === undefined || typeof value.settled === "boolean")
   );
 }
 

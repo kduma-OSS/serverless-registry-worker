@@ -185,6 +185,7 @@ describe("cleanup: secrets", () => {
       expiredSecrets: 0,
       updatedCredentials: 0,
       upgradedPackages: 0,
+      repairedPackages: 0,
     });
   });
 });

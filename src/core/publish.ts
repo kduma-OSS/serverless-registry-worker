@@ -38,6 +38,7 @@ import {
   writeStagingMeta,
   writeStagingResult,
   type StagingMeta,
+  type StagingResult,
 } from "./storage";
 import { settlePackage } from "./settle";
 import { rfc3339 } from "./time";
@@ -410,6 +411,50 @@ async function revertAppend(env: PublishEnv, m: Manifest, files: readonly Manife
   );
 }
 
+async function settleCommitted(
+  env: PublishEnv,
+  adapter: Adapter,
+  manifest: Manifest,
+  publicUrl: string,
+  now: Date,
+): Promise<void> {
+  await settlePackage(env, adapter, manifest.name, { publicUrl }, now, {
+    target: { version: manifest.version },
+    deps: "target",
+    touch: true,
+    indexKeys: adapter.buildIndex(manifest.name, [manifest], { publicUrl }).map((f) => f.key),
+  });
+}
+
+/** Finishes the rebuild of a commit whose settle failed, then marks its result settled. */
+async function resumeSettle(
+  env: PublishEnv,
+  uploadId: string,
+  done: StagingResult,
+  now: Date,
+  publicUrl: string,
+): Promise<void> {
+  const { eco, name, version } = done.response;
+  const adapter = typeof eco === "string" ? getAdapter(env, eco) : null;
+  if (adapter !== null && typeof name === "string" && typeof version === "string") {
+    const manifest = await readManifest(env, adapter.eco, name, version);
+    if (manifest !== null) await settleCommitted(env, adapter, manifest, publicUrl, now);
+    else {
+      // Deleted meanwhile: the settle removes what is derived from it.
+      await settlePackage(env, adapter, name, { publicUrl }, now, {
+        target: { version },
+        deps: "target",
+        touch: true,
+      });
+    }
+  }
+  await writeStagingResult(env, uploadId, {
+    publishedBy: done.publishedBy,
+    committedAt: done.committedAt,
+    response: done.response,
+  });
+}
+
 /**
  * `POST /api/v1/publish/commit`: verifies the staged files against the `init` declaration,
  * writes the manifest (or appends the files to it), moves the files, rebuilds the index and
@@ -431,6 +476,7 @@ export async function commit(
   const done = await readStagingResult(env, uploadId);
   if (done !== null) {
     if (done.publishedBy !== identity.project) throw unknown();
+    if (done.settled === false) await resumeSettle(env, uploadId, done, now, publicUrl);
     return done.response as unknown as CommitResponse;
   }
   const meta = await readStagingMeta(env, uploadId);
@@ -499,13 +545,6 @@ export async function commit(
   }
   manifest = await recordDigests(env, manifest, computed);
 
-  // Success even when the version is deleted concurrently: the derived state follows it.
-  await settlePackage(env, adapter, manifest.name, { publicUrl }, now, {
-    target: { version: manifest.version, sample: manifest },
-    deps: "target",
-    touch: true,
-  });
-
   const response: CommitResponse = {
     eco: manifest.eco,
     name: manifest.name,
@@ -516,10 +555,12 @@ export async function commit(
       url: adapter.fileUrl(manifest, f, publicUrl),
     })),
   };
-  await writeStagingResult(env, uploadId, {
-    publishedBy: identity.project,
-    committedAt: rfc3339(now),
-    response: { ...response },
-  });
+  // The result is stored before the derived state is rebuilt, marked unsettled: when the
+  // rebuild fails, a retry finds the manifest stored and finishes the rebuild instead of
+  // answering `version_exists`. Success even when the version is deleted concurrently.
+  const result = { publishedBy: identity.project, committedAt: rfc3339(now) };
+  await writeStagingResult(env, uploadId, { ...result, response: { ...response }, settled: false });
+  await settleCommitted(env, adapter, manifest, publicUrl, now);
+  await writeStagingResult(env, uploadId, { ...result, response: { ...response } });
   return response;
 }

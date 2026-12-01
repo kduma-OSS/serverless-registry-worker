@@ -51,8 +51,6 @@ import {
   manifestKey,
   readManifest,
   readPackagesMeta,
-  removePackageFromMeta,
-  replacePackageDeps,
   updateJson,
 } from "./storage";
 import { parseTimestamp, rfc3339 } from "./time";
@@ -112,6 +110,11 @@ function storedName(adapter: Adapter, name: string): string {
 // Packages
 // ---------------------------------------------------------------------------------------------
 
+/** The keys of the index files of a package, from one of its manifests. */
+function indexKeysOf(adapter: Adapter, name: string, m: Manifest, publicUrl: string): string[] {
+  return adapter.buildIndex(name, [m], { publicUrl }).map((f) => f.key);
+}
+
 /** Sets `manifest.yanked` of a version and rebuilds everything derived from the manifests. */
 async function setYanked(
   env: PackageAdminEnv,
@@ -141,9 +144,10 @@ async function setYanked(
   // The entry only holds the newest version's flag, so a change to another version is
   // recorded by `updated` as well (`touch`).
   const settled = await settlePackage(env, adapter, name, { publicUrl }, now, {
-    target: { version, sample: manifest },
+    target: { version },
     deps: "target",
     touch: changed,
+    indexKeys: indexKeysOf(adapter, name, manifest, publicUrl),
   });
   if (!settled.targetPresent) throw notFound("Version not found.");
   return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
@@ -189,9 +193,10 @@ export async function deleteVersion(
   if (manifest === null) throw notFound("Version not found.");
   await deleteVersionObjects(env, adapter.eco, name, version);
   await settlePackage(env, adapter, name, { publicUrl }, now, {
-    target: { version, sample: manifest },
+    target: { version },
     deps: "target",
     touch: true,
+    indexKeys: indexKeysOf(adapter, name, manifest, publicUrl),
   });
   return { eco: adapter.eco, name, version, deleted: true };
 }
@@ -210,18 +215,12 @@ export async function deletePackage(
   const listed = Object.hasOwn((await readPackagesMeta(env))[adapter.eco], name);
   if (manifests.length === 0 && !listed) throw notFound("Package not found.");
   for (const m of manifests) await deleteVersionObjects(env, adapter.eco, name, m.version);
-  const first = manifests[0];
-  if (first === undefined) {
-    await removePackageFromMeta(env, adapter.eco, name);
-    await replacePackageDeps(env, adapter.eco, name, new Map());
-  } else {
-    // A version published meanwhile stays visible: the rebuild goes by what is left.
-    await settlePackage(env, adapter, name, { publicUrl }, now, {
-      deps: "all",
-      touch: true,
-      sample: first,
-    });
-  }
+  // A version published meanwhile stays visible: the rebuild goes by what is left.
+  await settlePackage(env, adapter, name, { publicUrl }, now, {
+    deps: "all",
+    touch: true,
+    indexKeys: manifests.flatMap((m) => indexKeysOf(adapter, name, m, publicUrl)),
+  });
   return {
     eco: adapter.eco,
     name,

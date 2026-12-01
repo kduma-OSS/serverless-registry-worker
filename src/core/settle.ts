@@ -3,12 +3,14 @@
  * `_meta/packages.json` entry) so that it stays correct when requests overlap.
  */
 
-import type { Adapter, IndexContext, Manifest } from "../adapters/types";
+import { getAdapter } from "../adapters/index";
+import type { Adapter, Eco, IndexContext, Manifest } from "../adapters/types";
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
 import {
   addPackageToMeta,
   deleteIndexFiles,
+  encodePackageName,
   listManifestsWithFingerprint,
   manifestFingerprint,
   manifestKey,
@@ -22,14 +24,18 @@ import {
 import { rfc3339 } from "./time";
 
 export interface SettleOptions {
-  /** The version the request is about, with any manifest of the package for index keys. */
-  target?: { version: string; sample: Manifest } | undefined;
+  /** The version the request is about. */
+  target?: { version: string } | undefined;
   /** `target`: only the target's graph entry is set or removed; `all`: the whole package's. */
   deps: "target" | "all";
   /** Advance `updated` of the meta entry even when nothing else in it changed. */
   touch: boolean;
-  /** Any manifest of the package, to find the index keys to delete (none: never delete). */
-  sample?: Manifest | undefined;
+  /**
+   * Index file keys known to belong to the package (`adapter.buildIndex(...)` of any manifest
+   * the caller had). Every key built in any round is added; once no manifest object is left,
+   * all of them are deleted.
+   */
+  indexKeys?: readonly string[] | undefined;
 }
 
 export interface Settled {
@@ -40,6 +46,33 @@ export interface Settled {
 }
 
 const ROUNDS = 5;
+
+/** Prefix of the repair markers left by a rebuild that did not settle. */
+export const REPAIR_PREFIX = "_meta/repair/";
+
+/** A rebuild that ran out of rounds; a repair marker was left for the scheduled cleanup. */
+export class SettleExhaustedError extends ValidationError {}
+
+interface RepairMarker {
+  eco: Eco;
+  name: string;
+  publicUrl: string;
+  indexKeys: string[];
+  at: string;
+}
+
+function isRepairMarker(value: unknown): value is RepairMarker {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.eco === "string" &&
+    typeof v.name === "string" &&
+    typeof v.publicUrl === "string" &&
+    Array.isArray(v.indexKeys) &&
+    v.indexKeys.every((k) => typeof k === "string") &&
+    typeof v.at === "string"
+  );
+}
 
 /**
  * Rebuilds the index, the dependency graph entries and the meta entry of a package from its
@@ -54,7 +87,8 @@ const ROUNDS = 5;
  * and the meta entry always reflects the final manifests, however requests overlap. Unchanged
  * files are not written, and a repeated request still repairs state a crashed one left behind.
  * Read errors abort the round before anything is deleted; derived state is only deleted when no
- * manifest object is present at all.
+ * manifest object is present at all. When the rounds run out, the last one may have left a stale
+ * write, so a repair marker is stored (see {@link repairPackages}) before the error is thrown.
  */
 export async function settlePackage(
   env: Pick<Env, "R2_BUCKET">,
@@ -66,7 +100,7 @@ export async function settlePackage(
 ): Promise<Settled> {
   const { eco } = adapter;
   const target = options.target;
-  const sample = target?.sample ?? options.sample;
+  const known = new Set(options.indexKeys ?? []);
   for (let round = 0; round < ROUNDS; round++) {
     const { manifests, fingerprint, keys } = await listManifestsWithFingerprint(
       env,
@@ -84,16 +118,16 @@ export async function settlePackage(
         `The manifest of ${eco} ${name} ${target.version} is not valid.`,
       );
     }
+    if (options.deps === "all" && keys.length > 0 && manifests.length === 0) {
+      throw new ValidationError("internal_error", `The manifests of ${eco} ${name} are not valid.`);
+    }
 
     if (manifests.length > 0) {
-      await writeIndexFiles(env, adapter.buildIndex(name, manifests, ctx), {
-        skipUnchanged: true,
-      });
-    } else if (keys.length === 0 && sample !== undefined) {
-      await deleteIndexFiles(
-        env,
-        adapter.buildIndex(name, [sample], ctx).map((f) => f.key),
-      );
+      const files = adapter.buildIndex(name, manifests, ctx);
+      for (const f of files) known.add(f.key);
+      await writeIndexFiles(env, files, { skipUnchanged: true });
+    } else if (keys.length === 0 && known.size > 0) {
+      await deleteIndexFiles(env, [...known]);
     }
 
     if (options.deps === "all") {
@@ -122,8 +156,80 @@ export async function settlePackage(
       return { manifests, targetPresent };
     }
   }
-  throw new ValidationError(
+  const marker: RepairMarker = {
+    eco,
+    name,
+    publicUrl: ctx.publicUrl,
+    indexKeys: [...known],
+    at: rfc3339(now),
+  };
+  await env.R2_BUCKET.put(
+    `${REPAIR_PREFIX}${eco}/${encodePackageName(name)}/${crypto.randomUUID()}.json`,
+    JSON.stringify(marker),
+    { httpMetadata: { contentType: "application/json" } },
+  );
+  throw new SettleExhaustedError(
     "internal_error",
     `Concurrent changes of ${eco} ${name} did not settle; try again.`,
   );
+}
+
+/**
+ * Settles the packages that have repair markers (left by rebuilds that ran out of rounds),
+ * at most `limit` markers per call, and deletes the markers it handled. A package whose repair
+ * fails keeps its markers, except when the failure is another exhaustion (it left a newer
+ * marker); markers of disabled ecosystems are kept. Returns how many packages were repaired.
+ */
+export async function repairPackages(
+  env: Pick<Env, "R2_BUCKET" | "ECOSYSTEMS">,
+  now: Date,
+  limit = 50,
+): Promise<number> {
+  const page = await env.R2_BUCKET.list({ prefix: REPAIR_PREFIX, limit });
+  const groups = new Map<string, { keys: string[]; markers: RepairMarker[] }>();
+  for (const { key } of page.objects) {
+    // A marker that cannot be read is kept for the next run; only text that does not parse is
+    // not a marker and is removed below.
+    let text: string;
+    try {
+      const object = await env.R2_BUCKET.get(key);
+      if (object === null) continue;
+      text = await object.text();
+    } catch {
+      continue;
+    }
+    let value: unknown = null;
+    try {
+      value = JSON.parse(text) as unknown;
+    } catch {
+      // Not a marker: removed below.
+    }
+    if (!isRepairMarker(value)) {
+      await env.R2_BUCKET.delete(key);
+      continue;
+    }
+    const id = `${value.eco}\n${value.name}`;
+    const group = groups.get(id) ?? { keys: [], markers: [] };
+    group.keys.push(key);
+    group.markers.push(value);
+    groups.set(id, group);
+  }
+  let repaired = 0;
+  for (const { keys, markers } of groups.values()) {
+    const newest = markers.reduce((a, b) => (b.at > a.at ? b : a));
+    const adapter = getAdapter(env, newest.eco);
+    if (adapter === null) continue;
+    try {
+      await settlePackage(env, adapter, newest.name, { publicUrl: newest.publicUrl }, now, {
+        deps: "all",
+        touch: false,
+        indexKeys: [...new Set(markers.flatMap((m) => m.indexKeys))],
+      });
+      repaired += 1;
+    } catch (err) {
+      if (!(err instanceof SettleExhaustedError)) continue;
+    }
+    await env.R2_BUCKET.delete(keys);
+  }
+  return repaired;
 }
