@@ -38,6 +38,7 @@ import {
   sessionCookie,
   sessionIdentity,
   sessionValueFrom,
+  type AdminOp,
   type Authentication,
   type Kind,
   type CredentialRecord,
@@ -503,12 +504,12 @@ function packageRoute(
 }
 
 /**
- * The versions of a package the identity may yank and delete, and whether it may delete the
- * whole package: the same rule as the API (`mayModify`), so a button is shown only where the
+ * The versions of a package the identity may yank, unyank and delete, and whether it may delete
+ * the whole package: the same rule as the API (`mayModify`), so a button is shown only where the
  * request would be allowed.
  */
 function packageActions(env: Env, identity: Identity, view: PackageView): PackageActions {
-  const allowed = (op: "yank" | "delete", version?: string) =>
+  const allowed = (op: AdminOp["op"], version?: string) =>
     mayModify(env, identity.roles, identity.grants, {
       op,
       eco: view.eco,
@@ -518,6 +519,7 @@ function packageActions(env: Env, identity: Identity, view: PackageView): Packag
   const versions = view.versions.map((v) => v.version);
   return {
     yank: versions.filter((version) => allowed("yank", version)),
+    unyank: versions.filter((version) => allowed("unyank", version)),
     delete: versions.filter((version) => allowed("delete", version)),
     deletePackage: allowed("delete"),
   };
@@ -547,7 +549,7 @@ async function publicPackageView(
       ...visible.details,
       admin: false,
       canRead: true,
-      actions: { yank: [], delete: [], deletePackage: false },
+      actions: { yank: [], unyank: [], delete: [], deletePackage: false },
     }),
   );
 }
@@ -1393,7 +1395,7 @@ const login: PanelHandler = async (r) => {
     if (!(err instanceof ValidationError) || err.code !== "unauthorized") throw err;
     error = err.message;
   }
-  // A yank or delete login token is not a panel login.
+  // A yank, unyank or delete login token is not a panel login.
   if (auth !== null && auth.identity.ops !== undefined) auth = null;
   // A secret limited to `publish` does not open the panel of a credential that can also read.
   if (auth !== null && !opensPanel(auth.identity.record, auth.identity.roles)) auth = null;
@@ -1545,7 +1547,7 @@ async function authorizePending(r: PanelRequest, state: AuthorizeState) {
   if (record === null) return null;
   const entry = await findLogin(record, pending.entry, r.now.getTime());
   // A pull or publish login token carries `read` or `publish`, so a login with neither signs in
-  // on those pages no more than it issues such a token; a yank or delete is for any login.
+  // on those pages no more than it issues such a token; a yank, unyank or delete is for any login.
   if (
     entry === null ||
     (!isAdminPurpose(state.session.purpose) &&

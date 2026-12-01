@@ -287,15 +287,79 @@ export async function listManifests(
   name: string,
   compare: (a: string, b: string) => number = compareVersionStrings,
 ): Promise<Manifest[]> {
+  return (await listManifestsWithFingerprint(env, eco, name, compare)).manifests;
+}
+
+/** The listed manifest objects of a package (sorted by key), from one listing. */
+async function listManifestObjects(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+): Promise<{ key: string; etag: string }[]> {
   const prefix = packagePrefix(eco, name);
-  const keys = (await listAll(env, prefix))
-    .map((o) => o.key)
-    .filter((key) => {
-      const rest = key.slice(prefix.length).split("/");
+  return (await listAll(env, prefix))
+    .filter((o) => {
+      const rest = o.key.slice(prefix.length).split("/");
       return rest.length === 2 && rest[1] === MANIFEST_FILE;
-    });
-  const values = await Promise.all(keys.map((key) => readJson(env, key)));
-  return values.filter(isManifest).sort((a, b) => compare(a.version, b.version));
+    })
+    .map((o) => ({ key: o.key, etag: o.etag }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+function fingerprintOf(objects: readonly { key: string; etag: string }[]): string {
+  return objects.map((o) => `${o.key}@${o.etag}`).join("\n");
+}
+
+/**
+ * Like {@link listManifests}, with a fingerprint of what was read: the keys of a listing made
+ * BEFORE the reads, with the etags of the objects the reads returned. Compared with a later
+ * {@link manifestFingerprint}, it tells whether any manifest was added, removed or rewritten
+ * since the listing. `keys` are the manifest keys that were present when read, valid or not
+ * (a key whose read found nothing is left out). Read errors are thrown; only a body that is
+ * not JSON counts as an invalid manifest.
+ */
+export async function listManifestsWithFingerprint(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+  compare: (a: string, b: string) => number = compareVersionStrings,
+): Promise<{ manifests: Manifest[]; fingerprint: string; keys: string[] }> {
+  const objects = await listManifestObjects(env, eco, name);
+  // The fingerprint is made of the etags of the objects the reads returned (R2 etags are
+  // content hashes), not of the listing's: a manifest rewritten between the listing and its
+  // read must not be taken for the one listed.
+  const read = await Promise.all(
+    objects.map(async ({ key }) => {
+      const object = await env.R2_BUCKET.get(key);
+      if (object === null) return null;
+      const text = await object.text();
+      let value: unknown = null;
+      try {
+        value = JSON.parse(text) as unknown;
+      } catch {
+        // Not JSON: no manifest, but the key still takes part in the fingerprint.
+      }
+      return { key, etag: object.etag, value };
+    }),
+  );
+  const present = read.filter((r) => r !== null);
+  return {
+    manifests: present
+      .map((r) => r.value)
+      .filter(isManifest)
+      .sort((a, b) => compare(a.version, b.version)),
+    fingerprint: fingerprintOf(present),
+    keys: present.map((r) => r.key),
+  };
+}
+
+/** The fingerprint of the manifests of a package from a fresh listing (no manifest is read). */
+export async function manifestFingerprint(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+): Promise<string> {
+  return fingerprintOf(await listManifestObjects(env, eco, name));
 }
 
 /**
@@ -357,13 +421,29 @@ export async function readIndex(env: StorageEnv, key: string): Promise<StoredInd
   };
 }
 
-/** Writes generated index files (unconditionally; they are always derived from manifests). */
-export async function writeIndexFiles(env: StorageEnv, files: readonly IndexFile[]): Promise<void> {
-  await Promise.all(
-    files.map((f) =>
-      env.R2_BUCKET.put(f.key, f.body, { httpMetadata: { contentType: f.contentType } }),
-    ),
+/**
+ * Writes generated index files (they are always derived from manifests). With `skipUnchanged`
+ * a file whose stored body and content type already match is not written. Returns how many
+ * files were written.
+ */
+export async function writeIndexFiles(
+  env: StorageEnv,
+  files: readonly IndexFile[],
+  options: { skipUnchanged?: boolean } = {},
+): Promise<number> {
+  const written = await Promise.all(
+    files.map(async (f) => {
+      if (options.skipUnchanged === true) {
+        const stored = await readIndex(env, f.key);
+        if (stored !== null && stored.body === f.body && stored.contentType === f.contentType) {
+          return 0;
+        }
+      }
+      await env.R2_BUCKET.put(f.key, f.body, { httpMetadata: { contentType: f.contentType } });
+      return 1;
+    }),
   );
+  return written.reduce<number>((a, b) => a + b, 0);
 }
 
 /**
@@ -584,15 +664,30 @@ export async function readPackagesMeta(env: StorageEnv): Promise<PackagesMeta> {
   return normaliseMeta(await readJson(env, PACKAGES_META_KEY));
 }
 
-/** Sets (adds or replaces) the entry of one package. */
+/**
+ * Sets (adds or replaces) the entry of one package. With `touch` given (a rebuild from the
+ * manifests): when `touch` is false and the stored entry equals the new one except for
+ * `updated`, the stored entry is kept (nothing is written); otherwise the entry is set with the
+ * later of the stored and the new `updated` (RFC 3339 in UTC with a fixed layout, so strings
+ * compare as instants), so overlapping rebuilds never move it backwards.
+ */
 export function addPackageToMeta(
   env: StorageEnv,
   eco: Eco,
   name: string,
   entry: PackageMetaEntry,
+  options: { touch?: boolean } = {},
 ): Promise<PackagesMeta> {
   return updateMeta(env, (meta) => {
-    meta[eco][name] = toMetaEntry(entry);
+    const next = toMetaEntry(entry);
+    const current = meta[eco][name];
+    if (options.touch !== undefined && current !== undefined) {
+      const same =
+        JSON.stringify({ ...current, updated: "" }) === JSON.stringify({ ...next, updated: "" });
+      if (same && !options.touch) return;
+      if (current.updated > next.updated) next.updated = current.updated;
+    }
+    meta[eco][name] = next;
   });
 }
 
@@ -914,6 +1009,11 @@ export interface StagingResult {
   committedAt: string;
   /** The response body, returned again on a repeated `commit`. */
   response: Record<string, unknown>;
+  /**
+   * `false` while the derived state (index, graph, meta) of the commit is not rebuilt yet;
+   * absent means settled.
+   */
+  settled?: boolean;
 }
 
 function isStagingMeta(value: unknown): value is StagingMeta {
@@ -940,7 +1040,8 @@ function isStagingResult(value: unknown): value is StagingResult {
     isRecord(value) &&
     typeof value.publishedBy === "string" &&
     typeof value.committedAt === "string" &&
-    isRecord(value.response)
+    isRecord(value.response) &&
+    (value.settled === undefined || typeof value.settled === "boolean")
   );
 }
 

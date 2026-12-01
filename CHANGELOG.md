@@ -8,6 +8,29 @@ out breaking changes and changes that require a data migration in their own sect
 
 ## [Unreleased]
 
+### Added
+
+- Unyank: `POST /api/v1/packages/<eco>/<name>/<version>/unyank` reverses a yank. The version is
+  offered again in every index exactly as before the yank, and a generic version accepts
+  appended files again while its append window is open. The `yank` role (within its grants) or
+  `admin` may unyank. The panel shows an "Unyank" button on yanked versions for viewers allowed
+  to unyank them. Browser login has a new `unyank` purpose (`sreg unyank --login`,
+  `sreg login --unyank`) whose token allows only the listed unyanks; a yank token does not allow
+  an unyank, nor the other way round. Existing credentials need no migration.
+
+### Fixed
+
+- Overlapping publish, yank, unyank, delete and reindex requests on one package can no longer
+  leave its index, dependency graph or `_meta/packages.json` entry out of date. Each request
+  checks after its writes that the manifests it built from are still the stored ones (by their
+  etags) and rebuilds again when they are not. A failed read of a manifest aborts the request
+  before anything is written or deleted. A request whose rebuild does not settle answers `500`
+  and leaves a repair marker under `_meta/repair/` that the hourly cleanup settles, and a
+  `commit` that answered `500` that way finishes its rebuild when repeated with the same
+  `uploadId` instead of answering `409 version_exists`.
+- A yank or unyank that changes nothing writes nothing, and the `updated` time of a package
+  never moves backwards when requests overlap.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

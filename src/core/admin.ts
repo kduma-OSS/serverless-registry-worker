@@ -43,21 +43,14 @@ import {
 import { ValidationError } from "./errors";
 import { syncGhRepoIndex } from "./ghindex";
 import { validateGrants } from "./grants";
-import { rebuildIndex } from "./publish";
+import { settlePackage } from "./settle";
 import {
-  addPackageToMeta,
-  packageMetaEntry,
-  deleteIndexFiles,
   deleteVersion as deleteVersionObjects,
   isManifest,
   listManifests,
   manifestKey,
   readManifest,
   readPackagesMeta,
-  removePackageFromMeta,
-  removeVersionDeps,
-  replacePackageDeps,
-  setVersionDeps,
   updateJson,
 } from "./storage";
 import { parseTimestamp, rfc3339 } from "./time";
@@ -113,28 +106,52 @@ function storedName(adapter: Adapter, name: string): string {
   return adapter.storedName?.(name) ?? name;
 }
 
-/** Updates (or, without versions, removes) the package's meta entry from its manifests. */
-async function refreshMeta(
-  env: PackageAdminEnv,
-  adapter: Adapter,
-  name: string,
-  manifests: readonly Manifest[],
-  now: Date,
-): Promise<void> {
-  if (manifests.length === 0) await removePackageFromMeta(env, adapter.eco, name);
-  else {
-    await addPackageToMeta(
-      env,
-      adapter.eco,
-      name,
-      packageMetaEntry(adapter, manifests, rfc3339(now)),
-    );
-  }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Packages
 // ---------------------------------------------------------------------------------------------
+
+/** The keys of the index files of a package, from one of its manifests. */
+function indexKeysOf(adapter: Adapter, name: string, m: Manifest, publicUrl: string): string[] {
+  return adapter.buildIndex(name, [m], { publicUrl }).map((f) => f.key);
+}
+
+/** Sets `manifest.yanked` of a version and rebuilds everything derived from the manifests. */
+async function setYanked(
+  env: PackageAdminEnv,
+  eco: string,
+  rawName: string,
+  rawVersion: string,
+  yanked: boolean,
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string } & PackageVersion> {
+  const adapter = requireAdapter(env, eco);
+  const version = requireVersion(adapter, rawVersion);
+  const name = storedName(adapter, rawName);
+  let changed = false;
+  const manifest = await updateJson<Manifest>(
+    env,
+    manifestKey(adapter.eco, name, version),
+    (current) => {
+      if (current === null) throw notFound("Version not found.");
+      // Already in the requested state: `current` is returned, so nothing is written. The
+      // last invocation is the one that was written (or skipped).
+      changed = current.yanked !== yanked;
+      return current.yanked === yanked ? current : { ...current, yanked };
+    },
+    { isValid: isManifest },
+  );
+  // The entry only holds the newest version's flag, so a change to another version is
+  // recorded by `updated` as well (`touch`).
+  const settled = await settlePackage(env, adapter, name, { publicUrl }, now, {
+    target: { version },
+    deps: "target",
+    touch: changed,
+    indexKeys: indexKeysOf(adapter, name, manifest, publicUrl),
+  });
+  if (!settled.targetPresent) throw notFound("Version not found.");
+  return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+}
 
 /** `POST /api/v1/packages/<eco>/<name>/<version>/yank` (idempotent). */
 export async function yank(
@@ -145,24 +162,19 @@ export async function yank(
   now: Date,
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
-  const adapter = requireAdapter(env, eco);
-  const version = requireVersion(adapter, rawVersion);
-  const name = storedName(adapter, rawName);
-  const manifest = await updateJson<Manifest>(
-    env,
-    manifestKey(adapter.eco, name, version),
-    (current) => {
-      if (current === null) throw notFound("Version not found.");
-      return current.yanked ? current : { ...current, yanked: true };
-    },
-    { isValid: isManifest },
-  );
-  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
-  // Yanked versions stay in the graph unmarked (they keep taking part in transitive access);
-  // setting the entry again only repairs a graph that missed the version.
-  await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(manifest));
-  await refreshMeta(env, adapter, name, manifests, now);
-  return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+  return setYanked(env, eco, rawName, rawVersion, true, now, publicUrl);
+}
+
+/** `POST /api/v1/packages/<eco>/<name>/<version>/unyank` (idempotent): the reverse of yank. */
+export async function unyank(
+  env: PackageAdminEnv,
+  eco: string,
+  rawName: string,
+  rawVersion: string,
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string } & PackageVersion> {
+  return setYanked(env, eco, rawName, rawVersion, false, now, publicUrl);
 }
 
 /** `DELETE /api/v1/packages/<eco>/<name>/<version>`: the version can be published again. */
@@ -180,16 +192,12 @@ export async function deleteVersion(
   const manifest = await readManifest(env, adapter.eco, name, version);
   if (manifest === null) throw notFound("Version not found.");
   await deleteVersionObjects(env, adapter.eco, name, version);
-  const ctx = { publicUrl };
-  const manifests = await rebuildIndex(env, adapter, name, ctx);
-  if (manifests.length === 0) {
-    await deleteIndexFiles(
-      env,
-      adapter.buildIndex(name, [manifest], ctx).map((f) => f.key),
-    );
-  }
-  await removeVersionDeps(env, adapter.eco, name, version);
-  await refreshMeta(env, adapter, name, manifests, now);
+  await settlePackage(env, adapter, name, { publicUrl }, now, {
+    target: { version },
+    deps: "target",
+    touch: true,
+    indexKeys: indexKeysOf(adapter, name, manifest, publicUrl),
+  });
   return { eco: adapter.eco, name, version, deleted: true };
 }
 
@@ -199,6 +207,7 @@ export async function deletePackage(
   eco: string,
   rawName: string,
   publicUrl: string,
+  now: Date,
 ): Promise<{ eco: Eco; name: string; deletedVersions: string[] }> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
@@ -206,14 +215,12 @@ export async function deletePackage(
   const listed = Object.hasOwn((await readPackagesMeta(env))[adapter.eco], name);
   if (manifests.length === 0 && !listed) throw notFound("Package not found.");
   for (const m of manifests) await deleteVersionObjects(env, adapter.eco, name, m.version);
-  if (manifests.length > 0) {
-    await deleteIndexFiles(
-      env,
-      adapter.buildIndex(name, manifests, { publicUrl }).map((f) => f.key),
-    );
-  }
-  await removePackageFromMeta(env, adapter.eco, name);
-  await replacePackageDeps(env, adapter.eco, name, new Map());
+  // A version published meanwhile stays visible: the rebuild goes by what is left.
+  await settlePackage(env, adapter, name, { publicUrl }, now, {
+    deps: "all",
+    touch: true,
+    indexKeys: manifests.flatMap((m) => indexKeysOf(adapter, name, m, publicUrl)),
+  });
   return {
     eco: adapter.eco,
     name,
@@ -234,15 +241,11 @@ export async function reindex(
 ): Promise<{ eco: Eco; name: string; manifests: number }> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
-  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
+  const { manifests } = await settlePackage(env, adapter, name, { publicUrl }, now, {
+    deps: "all",
+    touch: true,
+  });
   if (manifests.length === 0) throw notFound("Package not found.");
-  await replacePackageDeps(
-    env,
-    adapter.eco,
-    name,
-    new Map(manifests.map((m) => [m.version, adapter.dependencies(m)])),
-  );
-  await refreshMeta(env, adapter, name, manifests, now);
   return { eco: adapter.eco, name, manifests: manifests.length };
 }
 

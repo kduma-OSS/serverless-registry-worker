@@ -30,7 +30,7 @@ archives go straight to and from R2 through presigned URLs, never through the Wo
   of a stored secret, matched on the repository, its IDs, the ref, the workflow and the
   environment.
 - **Immutable versions**: a published version never changes; an admin can yank it (hidden
-  from resolution, lockfiles keep working) or delete it.
+  from resolution, lockfiles keep working), unyank it again, or delete it.
 - **Admin panel**: credentials, grants and secrets, packages and versions, settings and an
   update check, with no framework and no external resources.
 - **Nothing to run**: one Worker, one R2 bucket and one KV namespace; the free plan is enough
@@ -109,7 +109,7 @@ without any framework or external resource.
 - **Publish credentials** see a note that they publish with the `sreg` CLI.
 - **Admin credentials** get four pages in the header:
   - _Packages_: the same list with "Reindex" and "Delete" on each row; a package's page also
-    yanks or deletes its versions.
+    yanks, unyanks or deletes its versions.
   - _Credentials_: every project in a table; a page per credential with the tabs Overview,
     Grants, Secrets (add `key` or GitHub Actions `gh` secrets, expire them) and Danger zone
     (delete it); a "New credential" form that shows the new token once.

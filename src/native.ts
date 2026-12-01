@@ -361,7 +361,7 @@ async function dispatch(
   const route = adapter.route(request, url);
   if (route === null) throw notFound();
   const { identity: caller, credential } = await identityFor(request, env, mode);
-  // A yank or delete login token carries the `admin` role but only for those operations.
+  // A yank, unyank or delete login token carries the `admin` role but only for those operations.
   if (credential?.ops !== undefined) {
     throw new ValidationError("forbidden", "This login token may not read packages.");
   }

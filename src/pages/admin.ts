@@ -178,7 +178,7 @@ export function adminPackagesPage(
   };
   const hint = organize
     ? "Check the packages to move, then choose where they go."
-    : "Open a package to yank or delete its versions.";
+    : "Open a package to yank, unyank or delete its versions.";
   const content =
     packages.length === 0
       ? markup`<div class="pkg-empty"><p>${NO_PACKAGES_PUBLISHED}</p></div>`

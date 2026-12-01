@@ -514,11 +514,12 @@ describe("browser login for yank and delete", () => {
     await bad({ purpose: "yank", scopes: [] });
     await bad({ purpose: "yank", scopes: [target("acme/lib")] });
     await bad({ purpose: "yank", scopes: [{ ...target("acme/lib"), version: null }] });
+    await bad({ purpose: "unyank", scopes: [target("acme/lib")] });
     await bad({ purpose: "delete", scopes: [{ ...target("acme/lib"), version: 3 }] });
     await bad({ purpose: "delete", scopes: [{ eco: "rpm", package: "a", version: "1" }] });
     await bad({ purpose: "delete", scopes: [target("acme/lib", "not a version")] });
     await bad({ purpose: "yank", scopes: [target("acme/lib", "1.0.0")], eco: "composer" });
-    expect(await bad({ purpose: "nope" })).toContain("`yank` or `delete`");
+    expect(await bad({ purpose: "nope" })).toContain("`yank`, `unyank` or `delete`");
     const tooMany = Array.from({ length: 101 }, (_, i) => target("acme/lib", `1.0.${i}`));
     await bad({ purpose: "yank", scopes: tooMany });
 
