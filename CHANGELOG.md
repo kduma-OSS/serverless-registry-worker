@@ -8,6 +8,25 @@ out breaking changes and changes that require a data migration in their own sect
 
 ## [Unreleased]
 
+### Added
+
+- Release channels: every version has a `channel` (`publish/init` field, default derived from
+  the prerelease part of the version: `stable`, or a label such as `beta` or `rc`), and `read`
+  grants take `channels` (default `["stable"]`, `*` for every channel; shorthand suffix
+  `:channels=stable,beta`). The index filters, the transitive closure and direct file URLs drop
+  versions of channels a grant does not open (`404` for their files). The panel shows a badge on
+  versions outside `stable` and a "channels" box in the grant editor and its text view;
+  `GET /api/v1/packages` returns `channel` on every version. Non-derived channels are kept in
+  `_meta/channels/<eco>.json` (docs/api.md 5.1, 6.4).
+
+### Changed
+
+- Existing `read` grants (and public grants) without `channels` open the `stable` channel only,
+  so a prerelease such as `2.0.0-beta.3` published before this release is no longer listed or
+  downloadable through them. Add `channels` (`*` for the old behaviour) to the grants that
+  should keep seeing prereleases. No data migration is needed: versions without a stored
+  channel read as the one derived from their version.
+
 ## [0.5.0-beta.3] - 2026-11-30
 
 ### Changed

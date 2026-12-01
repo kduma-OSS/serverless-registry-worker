@@ -485,6 +485,7 @@ interface Grant {
   versions: string; // version constraint in the ecosystem's syntax, "*" = all
   transitive?: boolean; // default true; only meaningful in "read" grants (see 5.3)
   dependency?: boolean; // default false, stored only when true; "read" and public grants (see 5.1)
+  channels?: string[]; // release channels a "read" grant opens, "*" = all; absent = ["stable"] (see 5.1)
 }
 
 interface KeyAuthEntry {
@@ -551,6 +552,7 @@ interface PackageVersion {
   version: string;
   published: string; // RFC 3339, the first publish of the version (appends do not change it)
   yanked: boolean;
+  channel: string; // release channel (5.1): the one sent at init, else derived from the version
   files: PackageFile[]; // in upload order; appended files come last
 }
 
@@ -563,6 +565,7 @@ interface Manifest {
   published: string; // RFC 3339
   publishedBy: string; // [<source>.]<project> of the credential that published it
   yanked: boolean;
+  channel?: string; // release channel; absent in manifests stored before channels, read as derived (5.1)
   native: Record<string, unknown>; // the init `manifest` as normalised by the adapter (generic: `meta`)
 }
 
@@ -629,19 +632,38 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
   dependency grants cover carries `dependency: true` in the package listings (6.6, 6.7), the
   panel's lists leave it out, and it appears in the `dependencies` of the packages
   whose visible versions depend on it. "Add to public" (6.24) adds dependency grants.
+- `channels` (optional list of channel names, or `*`; default `["stable"]`): for `read` and the
+  public grants, the release channels the grant opens. Every version belongs to one channel:
+  the `channel` sent to `publish/init` (6.4), otherwise the one derived from the version, which
+  is `stable` for a version without a prerelease part and the first alphabetic label of the
+  prerelease part, lower-cased, for the others (`2.0.0-beta.3` → `beta`, `1.0.0-RC1` → `rc`,
+  `1.0-SNAPSHOT` → `snapshot`; `1.0.0-1` → `preview`; labels that mark final or post releases,
+  such as `final`, `ga` and `patch`, stay `stable`). A channel is a slug `[a-z0-9][a-z0-9._-]{0,31}`;
+  a list has at most 20 entries and `*` opens every channel. A `read` grant covers a version
+  only when its `versions` constraint matches **and** its `channels` include the version's
+  channel: a version of another channel is left out of the indexes and feeds, of the
+  `GET /packages` listings and of the closure (5.3), and its files and metadata answer `404`
+  like those of any version no grant covers. Channels are an additional filter, not a
+  replacement: the adapters keep their own prerelease rules (an npm range still skips
+  prereleases unless it names one). They are accepted on input for every role and ignored for
+  `publish`, `yank` and `delete`, which see every channel. Versions published before channels
+  existed have no stored channel and read as derived, so a grant without `channels` stops
+  listing their prereleases until it names their channel (`*` restores the old behaviour).
 - A credential without a grant for an ecosystem has no access to it. For `read` a grant means
   "may install", for `publish` "may publish", for `yank` "may yank" and for `delete` "may
   delete" the versions it covers (`versions`, as for the other roles). Deleting a whole package
   (6.10) needs a `delete` grant for the package with `versions` `*`, because a narrower
   constraint would not cover versions published later; an `admin` needs no grant.
 
-Shorthand: `eco:package[:versions[:transitive]][:dependency]`, split at the first two `:` (for
+Shorthand: `eco:package[:versions[:transitive]][:dependency][:channels=a,b]`, split at the first two `:` (for
 maven, whose package names contain one `:`, at the first three); `versions` defaults to `*`.
-A rest ending with `:dependency` is a dependency grant (that suffix is removed first). When the
+A rest ending with `:channels=<list>` (comma-separated, no spaces; `*` for every channel) sets
+`channels` (that suffix is removed first). A rest ending with `:dependency` is a dependency grant (removed next). When the
 rest then ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
 defaults to `true`. Examples: `composer:acme/*:*`,
 `npm:@acme/sdk:^2.0:false`, `cargo:acme-core:>=1.4, <2`, `generic:acme/*:^1.0`,
-`nuget:Acme.*:[1.0,2.0)`, `maven:com.acme:sdk:[1.0,2.0)`.
+`nuget:Acme.*:[1.0,2.0)`, `maven:com.acme:sdk:[1.0,2.0)`,
+`npm:@acme/sdk:^2.0:channels=stable,beta`, `composer:acme/*:channels=*`.
 
 ### 5.2 Versions
 
@@ -684,6 +706,10 @@ packages depend on, as long as they are in this registry:
   adapter), and repeats for those versions until nothing new is added. Example: A `1.x`
   declaring `"B": "^1.1"` opens B 1.1.0 and 1.4.0 but not B 2.0.0; once A 1.5.0 declares
   `"B": "^2.0"`, B 2.x is opened too.
+- The closure only admits versions of the channels the credential's transitive grants open
+  (the union of their `channels`): a stable-only grant never opens `2.0.0-beta.3` of a
+  dependency, even when the constraint admits it. The versions a grant opens as a source are
+  limited to its channels too.
 - Yanked versions take part like any other version, so lockfiles that pin a yanked version
   and its dependencies keep working (6.8).
 - Optional, dev and peer dependencies count like normal ones, except where the table below
@@ -833,6 +859,7 @@ Request:
 | `files`    | object[] | yes      | the files of this upload, see below; 1 to 64 entries, names unique                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `manifest` | object   | yes      | ecosystem-native metadata, or the free-form `meta` for generic; see below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `tag`      | string   | no       | npm only: dist-tag to point at this version. Default `latest`; for a prerelease version without `tag` the default is `next`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `channel`  | string   | no       | release channel slug `[a-z0-9][a-z0-9._-]{0,31}` (5.1). Default: derived from the version (`stable`, or the prerelease label such as `beta`, `rc`). Stored in the manifest and returned as `channel` in the package listings (6.6); ignored by `append` to an existing version.                                                                                                                                                                                                                                                                                                                                      |
 | `append`   | boolean  | no       | default `false`; `true` adds files to an existing version, generic only (6.4.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 `tag` must match `^[a-z][a-z0-9._-]{0,63}$` and must not itself be a valid semver range (for
