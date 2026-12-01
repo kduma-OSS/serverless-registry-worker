@@ -68,7 +68,7 @@ okta.ci-acme-sdk:gh.eyJ…                                provider "okta", OIDC
 
 **Parsing**: 1) split at the first colon into login and password; 2) login: one segment → project, two → `source.project`; 3) password: no dot → type `key`, with a dot → the first segment is the type, the rest is the secret. The lists of providers and types are used only for validation, not for determining boundaries.
 
-**Login `_` (identity from the JWT)**: the reserved login `_` (not allowed by the slug regex) means "the project follows from the credential" and is allowed only with the `gh` type: `_:gh.<jwt>`. The Worker verifies the JWT as usual and then, using the `gh-repo:<owner/repo>` index in KV (a list of projects, maintained on every credential write in the panel/API), picks the credential whose `gh` entry matches the `repository`/`ref`/`workflow` claims. Ambiguity is resolved by the role the request needs: the publishing endpoints pick credentials with the `publish` role, the routes that need the `admin` role alone (yank, delete, reindex, credentials, secrets, the GitHub lookup, bucket accept) pick the `admin` role, every other route picks the `read` role, and only an entry whose `scope` covers that role counts, so one repository can be a consumer and a publisher at the same time, in two credentials or in one. When more than one project matches for the given role → `401` with a message saying that the project must be given. `whoami` and `publishedBy` record the resolved name, never `_`.
+**Login `_` (identity from the JWT)**: the reserved login `_` (not allowed by the slug regex) means "the project follows from the credential" and is allowed only with the `gh` type: `_:gh.<jwt>`. The Worker verifies the JWT as usual and then, using the `gh-repo:<owner/repo>` index in KV (a list of projects, maintained on every credential write in the panel/API), picks the credential whose `gh` entry matches the `repository`/`ref`/`workflow` claims. Ambiguity is resolved by the role the request needs: the publishing endpoints pick credentials with the `publish` role, the routes that need the `admin` role alone (reindex, credentials, secrets, the GitHub lookup, bucket accept, public access) pick the `admin` role, a yank or an unyank picks the `yank` or the `admin` role, a delete picks the `delete` or the `admin` role, every other route picks the `read` role, and only an entry whose `scope` covers that role counts, so one repository can be a consumer and a publisher at the same time, in two credentials or in one. When more than one project matches for the given role → `401` with a message saying that the project must be given. `whoami` and `publishedBy` record the resolved name, never `_`.
 
 **Authentication forms accepted by the Worker**
 
@@ -518,17 +518,17 @@ Client: any HTTP client with the `Authorization: Bearer <token>` header (or Basi
 
 **Own API** (`/api/v1/…`, JSON, Bearer)
 
-| Endpoint                                                                              | Role      | Description                                                       |
-| ------------------------------------------------------------------------------------- | --------- | ----------------------------------------------------------------- |
-| `POST /api/v1/publish/init`, `POST /api/v1/publish/commit`                            | `publish` | see Publishing                                                    |
-| `GET /api/v1/packages`                                                                | `read`    | packages and versions available to the credential (home page)     |
-| `GET /api/v1/packages/<eco>/<name>`                                                   | `read`    | versions of one package                                           |
-| `POST /api/v1/packages/<eco>/<name>/<version>/yank`, `…/unyank`, `DELETE …/<version>` | `admin`   | yank, unyank, delete                                              |
-| `POST /api/v1/packages/<eco>/<name>/reindex`                                          | `admin`   | rebuild the index from manifests                                  |
-| `GET/POST /api/v1/credentials`, `GET/PATCH/DELETE /api/v1/credentials/<project>`      | `admin`   | list, create, edit grants and roles, delete                       |
-| `POST /api/v1/credentials/<project>/secrets`, `DELETE …/secrets/<hash-prefix>`        | `admin`   | add a new secret (returns the full token once), expire an old one |
-| `GET /api/v1/whoami`                                                                  | any       | project name, roles, grants                                       |
-| `GET /api/v1/version`                                                                 | none      | Worker version, `minClientVersion`, `schema_version`              |
+| Endpoint                                                                              | Role                                                           | Description                                                       |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `POST /api/v1/publish/init`, `POST /api/v1/publish/commit`                            | `publish`                                                      | see Publishing                                                    |
+| `GET /api/v1/packages`                                                                | `read`                                                         | packages and versions available to the credential (home page)     |
+| `GET /api/v1/packages/<eco>/<name>`                                                   | `read`                                                         | versions of one package                                           |
+| `POST /api/v1/packages/<eco>/<name>/<version>/yank`, `…/unyank`, `DELETE …/<version>` | `yank` or `admin` (yank, unyank), `delete` or `admin` (delete) | yank, unyank, delete                                              |
+| `POST /api/v1/packages/<eco>/<name>/reindex`                                          | `admin`                                                        | rebuild the index from manifests                                  |
+| `GET/POST /api/v1/credentials`, `GET/PATCH/DELETE /api/v1/credentials/<project>`      | `admin`                                                        | list, create, edit grants and roles, delete                       |
+| `POST /api/v1/credentials/<project>/secrets`, `DELETE …/secrets/<hash-prefix>`        | `admin`                                                        | add a new secret (returns the full token once), expire an old one |
+| `GET /api/v1/whoami`                                                                  | any                                                            | project name, roles, grants                                       |
+| `GET /api/v1/version`                                                                 | none                                                           | Worker version, `minClientVersion`, `schema_version`              |
 
 All native-protocol responses have `Cache-Control: private, no-store` – indexes depend on the credential.
 

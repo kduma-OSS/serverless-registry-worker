@@ -223,10 +223,11 @@ session started with it carries those roles (never `publish`), so the panel's "Y
 only the packages the grants cover, their versions with those buttons and "Delete package"
 (with a grant for all versions), and no version pages, downloads, configuration or `/admin/*`.
 
-A login token approved for a yank, unyank or delete (2.6) carries the `admin` role, or for a credential
-that holds `yank` and/or `delete` instead of it, those roles, but only the operations it
-names: it may call `whoami` and those yank, unyank and delete routes and nothing else (the table above
-does not apply to it).
+A login token approved for a yank, unyank or delete (2.6) carries the `admin` role when the
+approving login holds `admin`; otherwise it carries the `yank` role (for a yank or an unyank) or
+the `delete` role (for a delete). It holds only the operations it names: it may call `whoami`
+and those yank, unyank and delete routes and nothing else (the table above does not apply to
+it).
 
 Any role may hold `key` and `gh` entries; a `publish` credential usually has `gh` entries and
 may also have `key` entries (for publishing from outside GitHub Actions). Any credential may also
@@ -1816,11 +1817,14 @@ A yank, unyank or delete names what to approve the same way, with the purpose in
 }
 ```
 
-Every scope of a `yank` or `unyank` needs a `version`. A scope of a `delete` may leave `version` out (or
-send `null`) to mean the whole package with every version; a version and the whole package of
-the same package may both be listed. `eco` is not allowed for them. The session is approved
-by a credential with the `admin` role (2.6), and the poll (6.21) then returns a token with
-`"kind": "admin"` that lasts 15 minutes.
+Every scope of a `yank` or `unyank` needs a `version`. A scope of a `delete` may leave
+`version` out (or send `null`) to mean the whole package with every version; a version and the
+whole package of the same package may both be listed. `eco` is not allowed for them. The
+session is approved by a credential with the `admin` role or the role the operation needs
+(`yank` for a yank or an unyank, `delete` for a delete), within its grants (2.6). The poll
+(6.21) then returns a token that lasts 15 minutes, with `"kind": "admin"` when the approving
+login holds `admin`, otherwise `"kind": "yank"` for a yank or an unyank and `"kind": "delete"`
+for a delete.
 
 `scopes` has 1 to `MAX_PUBLISH_SCOPES` entries (default 20, at most 100), and the resulting `url`
 may be at most 8000 characters (the signed session, scopes included, is in it); `eco` must be enabled, `version` valid for it, and `package` and
@@ -1859,7 +1863,9 @@ one returned with the session (`401 unauthorized` otherwise). Responses:
   }
   ```
 
-  `kind` is `read` for a pull, `publish` for a publish and `admin` for a yank, unyank or delete.
+  `kind` is `read` for a pull and `publish` for a publish. For a yank, unyank or delete it is
+  `admin` when the approving login holds `admin`, otherwise `yank` (a yank or an unyank) or
+  `delete` (a delete).
   `token` includes `TOKEN_PREFIX` when it is set.
 
 - `403 forbidden`: the person refused. `404 not_found`: the session has expired.
