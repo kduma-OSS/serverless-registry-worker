@@ -275,16 +275,31 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
   }
   for (const role of ["yank", "delete"] as const) {
     if (!roles.includes(role)) continue;
+    const exports = `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}`;
+    if (role === "yank") {
+      out.push(
+        { t: "h", text: "Yanking and unyanking versions" },
+        {
+          t: "p",
+          text: "Give sreg the address and the token, then yank a version of a package you were granted. To undo a yank later, unyank the version with the same address and token:",
+        },
+        { t: "code", title: "Yank", text: `${exports}\nsreg yank <ecosystem> <package> <version>` },
+        {
+          t: "code",
+          title: "Unyank",
+          text: "sreg unyank <ecosystem> <package> <version>",
+        },
+        { t: "note", text: sreg },
+      );
+      continue;
+    }
     out.push(
-      { t: "h", text: role === "yank" ? "Yanking and unyanking versions" : "Deleting versions" },
+      { t: "h", text: "Deleting versions" },
       {
         t: "p",
-        text: `Give sreg the address and the token, then ${role === "yank" ? "yank (or unyank)" : role} a version of a package you were granted:`,
+        text: "Give sreg the address and the token, then delete a version of a package you were granted:",
       },
-      {
-        t: "code",
-        text: `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}\nsreg ${role} <ecosystem> <package> <version>${role === "yank" ? "\nsreg unyank <ecosystem> <package> <version>" : ""}`,
-      },
+      { t: "code", text: `${exports}\nsreg delete <ecosystem> <package> <version>` },
       { t: "note", text: sreg },
     );
   }

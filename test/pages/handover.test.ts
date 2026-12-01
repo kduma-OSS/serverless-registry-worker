@@ -139,6 +139,26 @@ describe("the message for a key secret", () => {
     expect(login).toContain("sreg unyank <ecosystem> <package> <version> --login");
   });
 
+  it("puts yank and unyank in separate code blocks, unyank titled and without the yank", () => {
+    const yankGrants: Grant[] = [{ eco: "composer", package: "acme/sdk", versions: "*" }];
+    const blocks = handoverBlocks(
+      input({ roles: ["yank"], grants: { read: [], publish: [], yank: yankGrants, delete: [] } }),
+    );
+    const codes = blocks.filter((b): b is Extract<Block, { t: "code" }> => b.t === "code");
+    const yank = codes.find((b) => b.text.includes("sreg yank <ecosystem>"));
+    const unyank = codes.find((b) => b.text.includes("sreg unyank <ecosystem>"));
+    expect(yank).toBeDefined();
+    expect(unyank).toBeDefined();
+    expect(yank).not.toBe(unyank);
+    expect(yank?.title).toBe("Yank");
+    expect(yank?.text).toContain("export REGISTRY_TOKEN=");
+    expect(unyank?.title).toBe("Unyank");
+    expect(unyank?.text).not.toContain("sreg yank");
+    for (const code of codes) {
+      expect(code.text.includes("sreg yank") && code.text.includes("sreg unyank")).toBe(false);
+    }
+  });
+
   it("explains administrator access", () => {
     const message = text({ roles: ["admin"] });
     expect(message).toContain("Administrator access");
