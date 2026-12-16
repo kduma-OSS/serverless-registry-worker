@@ -412,8 +412,8 @@ operation."), every other route is `403 forbidden` ("This login token may not pe
 operation."): the package listing, `reindex`, credentials, secrets, the GitHub lookup, bucket
 accept, the public grants and publishing, and so are the native protocol routes and the panel
 login. A delete of
-a whole package does not approve deleting one of its versions, nor the other way round. A yank does not approve an unyank, and an unyank does not approve a yank.
-A login token with the `yank` or `delete` role is checked on every request against the
+a whole package does not approve deleting one of its versions, nor the other way round. A yank does not approve an unyank, and an unyank does not approve a yank; a deprecate approves neither, and neither approves a deprecate.
+A login token with the `yank`, `delete` or `deprecate` role is checked on every request against the
 credential's current grants of that role, like a key; an operation they no longer cover is
 `403 forbidden` (for example "This credential's yank grants do not cover this version."), so
 narrowing the grants after an approval takes effect within the cache time of 2.4. A token
@@ -558,7 +558,7 @@ interface Credential {
   delete_grants: Grant[]; // [] without the "delete" role
   deprecate_grants: Grant[]; // [] without the "deprecate" role
   include_public: boolean; // read with the public grants too (2.4); false without the "read" role
-  /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank" or "delete" (in that order). */
+  /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank", "delete" or "deprecate" (in that order). */
   kind: Kind;
   /** Deprecated: the grants of `kind` ([] for "admin"). */
   grants: Grant[];
