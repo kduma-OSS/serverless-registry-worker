@@ -10,10 +10,17 @@ import { ECOS } from "../adapters/types";
 import type { Env } from "../env";
 import { SCHEMA_VERSION } from "../version";
 import { listCredentials, putCredential } from "./auth";
+import { configuredPublicUrl } from "./config";
 import { rebuildGhRepoIndex } from "./ghindex";
-import { PACKAGES_META_KEY, rebuildDepsGraph, rebuildPackagesMeta } from "./storage";
+import { writeRepairMarker } from "./settle";
+import {
+  PACKAGES_META_KEY,
+  readPackagesMeta,
+  rebuildDepsGraph,
+  rebuildPackagesMeta,
+} from "./storage";
 
-export type MigrateEnv = Pick<Env, "AUTH" | "R2_BUCKET">;
+export type MigrateEnv = Pick<Env, "AUTH" | "R2_BUCKET" | "PUBLIC_URL">;
 
 /** KV key of the data schema version (an integer; missing = 0). */
 export const SCHEMA_VERSION_KEY = "schema_version";
@@ -22,10 +29,15 @@ export const MIGRATE_LOCK_KEY = "migrate:lock";
 /** Lifetime of the lock in seconds, so a crashed run never blocks migrations for long. */
 export const MIGRATE_LOCK_TTL = 300;
 
-/** One step that brings the data to schema version `to`. */
+/** KV key of where migration 5 stopped: `<eco>/<name>` of the last package of a whole chunk. */
+export const MIGRATE5_CURSOR_KEY = "migrate:5:cursor";
+/** How many repair markers migration 5 writes between two stores of its cursor. */
+export const MIGRATE5_CHUNK = 100;
+
+/** One step that brings the data to schema version `to`; `now` is the time of the run. */
 export interface Migration {
   to: number;
-  run(env: MigrateEnv): Promise<void>;
+  run(env: MigrateEnv, now: Date): Promise<void>;
 }
 
 /** Every migration, in ascending `to` order. */
@@ -65,6 +77,37 @@ export const MIGRATIONS: readonly Migration[] = [
       for (const record of await listCredentials(env)) await putCredential(env, record);
     },
   },
+  {
+    // 5: every composer and cargo package has a repair marker, so the hourly repair rebuilds
+    // their indexes with the publication time (`published-time`/`time` in p2, `pubtime` in the
+    // sparse index; docs/spec.md "Publishing"). Disabled ecosystems are included: the repair
+    // keeps their markers until they are enabled. The repair rebuilds with the current
+    // `PUBLIC_URL`, and the URL in the marker is only its fallback; without `PUBLIC_URL` there
+    // is no URL to record (the indexes hold the origin of the request that built them), so no
+    // markers are written and the indexes gain the fields on the next change of each package.
+    // Packages are handled in a stable order and a cursor is stored after every chunk, so a run
+    // cut short (the subrequest limit of a large registry) is continued by the retry instead of
+    // starting over; the retry may write the markers of at most one chunk again, which is
+    // harmless (the repair consumes a package's markers together).
+    to: 5,
+    async run(env, now) {
+      const publicUrl = configuredPublicUrl(env);
+      if (publicUrl === undefined) return;
+      const meta = await readPackagesMeta(env);
+      const after = (await env.AUTH.get(MIGRATE5_CURSOR_KEY)) ?? "";
+      const pending = (["cargo", "composer"] as const)
+        .flatMap((eco) =>
+          Object.keys(meta[eco]).map((name) => ({ eco, name, id: `${eco}/${name}` })),
+        )
+        .filter((p) => p.id > after)
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      for (const [i, { eco, name, id }] of pending.entries()) {
+        await writeRepairMarker(env, eco, name, publicUrl, [], now);
+        if ((i + 1) % MIGRATE5_CHUNK === 0) await env.AUTH.put(MIGRATE5_CURSOR_KEY, id);
+      }
+      await env.AUTH.delete(MIGRATE5_CURSOR_KEY);
+    },
+  },
 ];
 
 /** The stored schema version; 0 when missing or not a non-negative integer. */
@@ -86,11 +129,12 @@ export interface MigrationResult {
 /**
  * Runs the migrations above the stored schema version up to `target` (default
  * {@link SCHEMA_VERSION}), storing the version after each step. A stored version above the
- * target (an older Worker deployed over newer data) is left alone.
+ * target (an older Worker deployed over newer data) is left alone. `now` (default: the clock)
+ * is passed to every migration.
  */
 export async function runMigrations(
   env: MigrateEnv,
-  options: { migrations?: readonly Migration[]; target?: number } = {},
+  options: { migrations?: readonly Migration[]; target?: number; now?: Date } = {},
 ): Promise<MigrationResult> {
   const migrations = [...(options.migrations ?? MIGRATIONS)].sort((a, b) => a.to - b.to);
   const target = options.target ?? SCHEMA_VERSION;
@@ -103,11 +147,12 @@ export async function runMigrations(
   const token = crypto.randomUUID();
   await env.AUTH.put(MIGRATE_LOCK_KEY, token, { expirationTtl: MIGRATE_LOCK_TTL });
 
+  const now = options.now ?? new Date();
   const ran: number[] = [];
   try {
     for (const migration of migrations) {
       if (migration.to <= from || migration.to > target) continue;
-      await migration.run(env);
+      await migration.run(env, now);
       await env.AUTH.put(SCHEMA_VERSION_KEY, String(migration.to));
       ran.push(migration.to);
     }
