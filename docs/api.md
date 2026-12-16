@@ -918,7 +918,7 @@ Rules per ecosystem:
   `_id` and `dist` (`tarball` pointing to the Worker, see 12.1, and `integrity` as
   `sha256-<base64>` of the verified digest) itself; fields starting with `_` are dropped.
 - **cargo**: one cargo sparse-index line without the fields the Worker computes (`cksum`,
-  `yanked`, `v`), produced by the CLI from `cargo metadata`:
+  `yanked`, `v`, `pubtime`), produced by the CLI from `cargo metadata`:
 
   ```json
   {
@@ -2873,7 +2873,8 @@ answers `404` in both cases, and the single-version endpoint `/npm/<name>/<versi
 - **Index files**: one JSON line per version, in ascending version order, yanked versions
   included (`"yanked": true`). The keys of a line, in this order: `name`, `vers`, `deps`,
   `cksum`, `features`, `features2` (when present), `yanked`, `links` (when present),
-  `rust_version` (when present), `v` (always `2`).
+  `rust_version` (when present), `v` (always `2`), `pubtime` (the registry's publication time,
+  RFC 3339).
 - **`GET /cargo/api/v1/crates/<name>`**:
   `{ "crate": { "name", "max_version", "versions": [ { "num", "yanked" } ] } }`, versions
   highest first.
