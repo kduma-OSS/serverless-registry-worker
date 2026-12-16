@@ -88,6 +88,18 @@ out breaking changes and changes that require a data migration in their own sect
   admin approval (`roles` `["admin"]`, `kind` `admin`) from a yank or delete role approval
   (that role, its current grants and `access` with that one key).
 
+### Security
+
+- The client configuration snippets pin private package names to the registry against
+  dependency confusion (#44): Composer repositories are `"canonical": true`, NuGet's
+  `nuget.config` (now the first alternative) maps the package IDs to the registry with
+  `<packageSourceMapping>`, and Gradle takes the group only from the registry through
+  `exclusiveContent`. The npm (scope only), cargo (`registry = "sreg"`) and Swift (`--scope`)
+  snippets were already pinned and are now covered by tests. Each ecosystem's package page and
+  the message for a new secret's owner also show a warning naming what to reserve on the public
+  registry (the vendor on Packagist, the scope on npmjs.com, the crate on crates.io, the ID
+  prefix on nuget.org, the namespace on Maven Central).
+
 ## [0.5.0] - 2026-11-30
 
 ### Added
