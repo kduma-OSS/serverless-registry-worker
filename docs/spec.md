@@ -368,13 +368,13 @@ The Worker: runs `head()` on every object in staging, compares the size and `che
 
 **Deprecation** is the softer counterpart of yank: `POST /api/v1/packages/<eco>/<name>/<version>/deprecate` (`admin`, or the `deprecate` role within its grants; body `{ message }`; `DELETE` clears it) stores `deprecated: { message, at }` in the manifest and rebuilds the index. The version stays visible, selectable and downloadable, and it is independent of `yanked`: yank and unyank leave it as it is. Deprecating again with the same message, or clearing a version that is not deprecated, changes nothing. Clients are warned only where the ecosystem supports it:
 
-| Ecosystem           | What a deprecation looks like                                                                                                                          |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| npm                 | native: `deprecated` string on the version entry of the packument (npm prints it)                                                                      |
-| NuGet               | native: `deprecation` (`reasons`, `message`) on the registration's catalog entry                                                                       |
-| generic             | `deprecated: { message, at }` in the version JSON                                                                                                      |
-| Composer            | `abandoned: true` on every version in `p2/<name>.json` once all non-yanked versions are deprecated (derived, no separate setting; no replacement name) |
-| cargo, Swift, Maven | no native concept; shown in the panel only                                                                                                             |
+| Ecosystem           | What a deprecation looks like                                                                                                                                                                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| npm                 | native: `deprecated` string on the version entry of the packument (npm prints it)                                                                                                                                                                                 |
+| NuGet               | native: `deprecation` (`reasons`, `message`) on the registration's catalog entry                                                                                                                                                                                  |
+| generic             | `deprecated: { message, at }` in the version JSON                                                                                                                                                                                                                 |
+| Composer            | `abandoned: true` on every version in `p2/<name>.json` once all non-yanked versions are deprecated (derived, no separate setting; no replacement name), unless the newest non-yanked version's `composer.json` sets `abandoned` itself, which Composer then reads |
+| cargo, Swift, Maven | no native concept; shown in the panel only                                                                                                                                                                                                                        |
 
 In npm and Composer a yanked version is invisible, not marked – the client gets no warning, it simply stops seeing it; this is deliberately closer to the cargo semantics than to npm's `deprecated`, which only warns and still lets the version be chosen.
 

@@ -187,6 +187,28 @@ function p2Key(name: string, dev: boolean): string {
   return indexKey("composer", "p2", vendor, `${pkg}${dev ? "~dev" : ""}.json`);
 }
 
+/** The versions `p2` lists: not yanked, of this package, newest first. */
+function liveVersions(name: string, manifests: Manifest[]): Manifest[] {
+  return manifests
+    .filter((m) => !m.yanked && m.name === name)
+    .sort((a, b) => compareComposerVersions(b.version, a.version));
+}
+
+/**
+ * Composer has no per-version deprecation, only `abandoned`, which it takes from the newest
+ * version. The registry derives `abandoned: true` when every live version is deprecated and the
+ * newest one's own composer.json does not set `abandoned` (a value of its own, `false` or a
+ * replacement package, decides instead). `live` is newest first ({@link liveVersions}).
+ */
+function derivedAbandoned(live: readonly Manifest[]): boolean {
+  const newest = live[0];
+  return (
+    newest !== undefined &&
+    newest.native.abandoned === undefined &&
+    live.every((m) => m.deprecated !== undefined)
+  );
+}
+
 /** One expanded metadata entry: `composer.json` plus the fields the registry computes. */
 function indexEntry(m: Manifest, publicUrl: string, abandoned = false): Json {
   const entry: Json = {};
@@ -250,13 +272,9 @@ function parseManifest(input: PublishInit): Manifest {
 }
 
 function buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): IndexFile[] {
-  const visible = manifests.filter((m) => !m.yanked && m.name === name);
-  // Composer has no per-version deprecation, only a package that is `abandoned`: a package is
-  // marked so when every one of its versions is deprecated.
-  const abandoned = visible.length > 0 && visible.every((m) => m.deprecated !== undefined);
-  const entries = visible
-    .sort((a, b) => compareComposerVersions(b.version, a.version))
-    .map((m) => indexEntry(m, ctx.publicUrl, abandoned));
+  const live = liveVersions(name, manifests);
+  const abandoned = derivedAbandoned(live);
+  const entries = live.map((m) => indexEntry(m, ctx.publicUrl, abandoned));
   return [
     {
       key: p2Key(name, false),
@@ -537,6 +555,7 @@ export const composerAdapter: Adapter = {
   parseManifest,
   fileKey: (m, file) => fileKey("composer", m.name, m.version, file.name),
   buildIndex,
+  abandoned: (name, manifests) => derivedAbandoned(liveVersions(name, manifests)),
   route,
   buildListing,
   rebaseIndex,

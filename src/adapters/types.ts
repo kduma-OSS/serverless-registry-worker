@@ -374,6 +374,12 @@ export interface Adapter {
   digests?: readonly DigestAlgorithm[];
   /** Rebuilds the index of one package from all its manifests (including yanked ones). */
   buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): IndexFile[];
+  /**
+   * Whether the native index marks the package abandoned because every live version is
+   * deprecated, from all its manifests (including yanked ones), by the same rule as
+   * {@link buildIndex} (Composer). Absent for ecosystems without such a package-level mark.
+   */
+  abandoned?(name: string, manifests: Manifest[]): boolean;
   /** Read routing of the native protocol; `null` when the path is not handled. */
   route(req: Request, url: URL): NativeRoute | null;
   /**

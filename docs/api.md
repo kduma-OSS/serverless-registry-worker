@@ -598,7 +598,7 @@ interface Package {
   eco: Eco;
   name: string; // decoded, e.g. "@acme/sdk"
   versions: PackageVersion[]; // sorted by version precedence, highest first
-  abandoned?: true; // composer: every non-yanked version is deprecated (6.8.2)
+  abandoned?: true; // composer: p2 marks it abandoned as every non-yanked version is deprecated (6.8.2)
   dependencies?: PackageDependency[]; // kind "read" only, see 6.6
 }
 
@@ -1475,11 +1475,13 @@ clearing the deprecation leaves the yanked flag. Clients are warned where the ec
 `deprecated` object on the version (`{ message, at }`, section 8.5). Cargo, Swift and Maven have no
 native concept and show nothing, and the panel marks deprecated versions in every ecosystem.
 
-Composer has only a per-package `abandoned`: a package whose every non-yanked version is deprecated
-gets `abandoned: true` on each entry of its `p2` metadata, with no separate setting. A value the
-published `composer.json` sets itself (`true` or a replacement package) is kept, and the derived
-`true` is added only where there is none; clearing the deprecation of any version removes the
-derived flag again.
+Composer has only a per-package `abandoned`, which it takes from the newest version: a package
+whose every non-yanked version is deprecated gets `abandoned: true` on each entry of its `p2`
+metadata, with no separate setting, unless the newest non-yanked version's published
+`composer.json` sets `abandoned` itself (`false`, `true` or a replacement package), which then
+decides alone. A value an older version's `composer.json` sets is kept on that entry, and the
+derived `true` is added only where there is none; clearing the deprecation of any version removes
+the derived flag again. The package's `abandoned` in the listing (6.7) follows the same rule.
 
 Response `200`: the `PackageVersion` (with `deprecated` while set) plus `eco` and `name`.
 

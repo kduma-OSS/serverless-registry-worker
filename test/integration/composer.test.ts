@@ -323,6 +323,26 @@ describe("composer administration", () => {
     expect(await view.json()).toMatchObject({ abandoned: true });
   });
 
+  it("does not mark a package abandoned whose newest composer.json says it is not", async () => {
+    await publishComposer(ci, "acme/kept", "1.0.0");
+    await publishComposer(ci, "acme/kept", "2.0.0", undefined, { abandoned: false });
+    for (const version of ["1.0.0", "2.0.0"]) {
+      const res = await call("POST", `/api/v1/packages/composer/acme%2Fkept/${version}/deprecate`, {
+        token: admin,
+        body: { message: "old" },
+      });
+      expect(res.status).toBe(200);
+    }
+    const p2 = await call("GET", "/composer/p2/acme/kept.json", { token: admin });
+    const entries = expand((await p2.json<P2>()).packages["acme/kept"] ?? []);
+    expect(entries.map((v) => [v.version, v.abandoned])).toEqual([
+      ["2.0.0", false],
+      ["1.0.0", undefined],
+    ]);
+    const view = await call("GET", "/api/v1/packages/composer/acme%2Fkept", { token: admin });
+    expect(await view.json()).not.toHaveProperty("abandoned");
+  });
+
   it("marks a package abandoned while every one of its versions is deprecated", async () => {
     await publishComposer(ci, "acme/old", "1.0.0");
     await publishComposer(ci, "acme/old", "1.1.0");
@@ -339,8 +359,11 @@ describe("composer administration", () => {
     const second = await call("POST", url("1.1.0"), { token: admin, body: { message: "Moved" } });
     expect(second.status).toBe(200);
     expect(await abandoned()).toEqual([true, true]);
+    const view = () => call("GET", "/api/v1/packages/composer/acme%2Fold", { token: admin });
+    expect(await (await view()).json()).toMatchObject({ abandoned: true });
     expect((await call("DELETE", url("1.0.0"), { token: admin })).status).toBe(200);
     expect(await abandoned()).toEqual([undefined, undefined]);
+    expect(await (await view()).json()).not.toHaveProperty("abandoned");
   });
 
   it("hides a yanked version from p2 but keeps its dist downloadable", async () => {
