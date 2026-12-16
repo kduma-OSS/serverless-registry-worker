@@ -534,24 +534,46 @@ describe("buildListing", () => {
 });
 
 describe("clientConfig", () => {
+  it("pins the package IDs to sreg and leaves the rest to nuget.org", () => {
+    const [config, , env] = adapter.clientConfig(BASE, "shop-app:x", ["Zed.Pkg", "A&B", "Zed.Pkg"]);
+    for (const body of [config?.body, env?.body]) {
+      expect(body).toContain(
+        '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />',
+      );
+      expect(body).toContain(
+        '    <packageSource key="nuget.org">\n      <package pattern="*" />\n    </packageSource>',
+      );
+      expect(body).toContain(
+        '    <packageSource key="sreg">\n      <package pattern="A&amp;B" />\n      <package pattern="Zed.Pkg" />\n    </packageSource>',
+      );
+      expect(body?.indexOf("</packageSources>")).toBeLessThan(
+        body?.indexOf("<packageSourceMapping>") ?? -1,
+      );
+    }
+    expect(adapter.clientConfig(BASE, "p:x", [])[0]?.body).toContain(
+      '<package pattern="Your.Prefix.*" />',
+    );
+  });
+
   it("shows the dotnet command and nuget.config with the token's two halves", () => {
     const snippets = adapter.clientConfig(`${BASE}/`, "shop-app:s3cr&t", ["acme.sdk"]);
     expect(snippets.map((s) => s.filename)).toEqual([
-      "terminal",
       "nuget.config",
+      "terminal",
       "nuget.config",
       "terminal",
       "terminal",
     ]);
     expect(snippets[2]?.body).toContain('<add key="ClearTextPassword" value="%REGISTRY_TOKEN%" />');
     expect(snippets[3]?.body).toContain('-u shop-app -p "$REGISTRY_TOKEN"');
-    expect(snippets[0]?.body).toBe(
+    expect(snippets[1]?.body).toBe(
       `dotnet nuget add source ${BASE}/nuget/index.json -n sreg -u shop-app -p s3cr&t ` +
         "--store-password-in-clear-text\n",
     );
-    expect(snippets[1]?.body).toContain(`<add key="sreg" value="${BASE}/nuget/index.json"`);
-    expect(snippets[1]?.body).toContain('<add key="Username" value="shop-app" />');
-    expect(snippets[1]?.body).toContain('<add key="ClearTextPassword" value="s3cr&amp;t" />');
+    expect(snippets[0]?.body).toContain(`<add key="sreg" value="${BASE}/nuget/index.json"`);
+    expect(snippets[0]?.body).toContain('<add key="Username" value="shop-app" />');
+    expect(snippets[0]?.body).toContain('<add key="ClearTextPassword" value="s3cr&amp;t" />');
+    for (const i of [1, 3]) expect(snippets[i]?.description).toContain("no package source mapping");
     expect(snippets[4]?.body).toBe("dotnet add package acme.sdk\n");
     expect(adapter.clientConfig(BASE, "p:x", [])).toHaveLength(4);
   });
@@ -609,6 +631,16 @@ describe("public access", () => {
   const PUBLIC = "https://registry.example/public";
 
   const KEY = nugetIndexKey("acme.sdk", "registration.json");
+
+  it("leads with a nuget.config that maps the ids to sreg-public", () => {
+    const [config, command] = adapter.clientConfig(BASE, null, ["Acme.Sdk"]);
+    expect(config?.variant).toBe("nuget.config");
+    expect(config?.body).toContain('<add key="nuget.org"');
+    expect(config?.body).toContain(
+      '<packageSource key="sreg-public">\n      <package pattern="Acme.Sdk" />',
+    );
+    expect(command?.description).toContain("no package source mapping");
+  });
 
   it("moves every URL of a stored registration under the base, also once filtered", () => {
     const files = adapter.buildIndex("acme.sdk", [stored("1.0.0"), stored("1.1.0")], {

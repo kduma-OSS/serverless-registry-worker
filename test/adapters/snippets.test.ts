@@ -42,8 +42,8 @@ const GROUPS: Readonly<Record<Eco, Record<string, string[]>>> = {
   generic: { Download: ["curl", "sreg", "Environment variables"] },
   nuget: {
     "Set up the registry": [
-      "Command",
       "nuget.config",
+      "Command",
       "Environment variables",
       "Environment variables",
     ],

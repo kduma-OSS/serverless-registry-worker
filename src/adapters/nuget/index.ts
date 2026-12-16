@@ -638,12 +638,39 @@ function xmlAttr(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-/** A `nuget.config` with the source `sreg` and its clear-text credentials. */
-function nugetConfig(source: string, login: string, password: string): string {
+const NUGET_ORG = "https://api.nuget.org/v3/index.json";
+
+/** The `<packageSourceMapping>` that pins the package IDs to `key` and leaves the rest to nuget.org. */
+function sourceMapping(key: string, packages: string[]): string {
+  const ids = [...new Set(packages)].sort();
+  const patterns =
+    ids.length > 0
+      ? ids.map((id) => `      <package pattern="${xmlAttr(id)}" />\n`).join("")
+      : `      <package pattern="Your.Prefix.*" />\n`;
+  return (
+    `  <packageSourceMapping>\n` +
+    `    <packageSource key="nuget.org">\n` +
+    `      <package pattern="*" />\n` +
+    `    </packageSource>\n` +
+    `    <packageSource key="${key}">\n` +
+    patterns +
+    `    </packageSource>\n` +
+    `  </packageSourceMapping>\n`
+  );
+}
+
+const NUGET_ORG_SOURCE = `    <add key="nuget.org" value="${NUGET_ORG}" protocolVersion="3" />\n`;
+
+/**
+ * A `nuget.config` with nuget.org, the source `sreg`, its clear-text credentials and the source
+ * mapping that pins the registry's package IDs to `sreg`.
+ */
+function nugetConfig(source: string, login: string, password: string, packages: string[]): string {
   return (
     `<?xml version="1.0" encoding="utf-8"?>\n` +
     `<configuration>\n` +
     `  <packageSources>\n` +
+    NUGET_ORG_SOURCE +
     `    <add key="sreg" value="${xmlAttr(source)}" protocolVersion="3" />\n` +
     `  </packageSources>\n` +
     `  <packageSourceCredentials>\n` +
@@ -652,6 +679,7 @@ function nugetConfig(source: string, login: string, password: string): string {
     `      <add key="ClearTextPassword" value="${xmlAttr(password)}" />\n` +
     `    </sreg>\n` +
     `  </packageSourceCredentials>\n` +
+    sourceMapping("sreg", packages) +
     `</configuration>\n`
   );
 }
@@ -664,19 +692,9 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
   const source = `${baseUrl.replace(/\/+$/, "")}${prefix}/nuget/index.json`;
   const snippets: Snippet[] = [
     {
-      title: "Add the package source",
-      description:
-        "Add the registry's public entry point as the package source sreg-public to your user-wide NuGet configuration; no credentials are needed.",
-      group: "Set up the registry",
-      variant: "Command",
-      filename: "terminal",
-      language: "shell",
-      body: `dotnet nuget add source ${source} -n sreg-public\n`,
-    },
-    {
       title: "nuget.config",
       description:
-        "Or declare the source in a nuget.config next to the solution; it holds no secret and can be committed.",
+        "Declare the source in a nuget.config next to the solution; it maps the registry's package IDs to sreg-public so nuget.org never serves them, holds no secret and can be committed.",
       group: "Set up the registry",
       variant: "nuget.config",
       filename: "nuget.config",
@@ -685,9 +703,21 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
         `<?xml version="1.0" encoding="utf-8"?>\n` +
         `<configuration>\n` +
         `  <packageSources>\n` +
-        `    <add key="sreg-public" value="${source}" />\n` +
+        NUGET_ORG_SOURCE +
+        `    <add key="sreg-public" value="${xmlAttr(source)}" />\n` +
         `  </packageSources>\n` +
+        sourceMapping("sreg-public", packages) +
         `</configuration>\n`,
+    },
+    {
+      title: "Add the package source",
+      description:
+        "Add the registry's public entry point as the package source sreg-public to your user-wide NuGet configuration; no credentials are needed. The command adds no package source mapping, so the nuget.config variant is the safe one.",
+      group: "Set up the registry",
+      variant: "Command",
+      filename: "terminal",
+      language: "shell",
+      body: `dotnet nuget add source ${source} -n sreg-public\n`,
     },
   ];
   if (packages.length > 0) {
@@ -719,9 +749,19 @@ function clientConfig(
   const password = colon === -1 ? "" : token.slice(colon + 1);
   const snippets: Snippet[] = [
     {
+      title: "nuget.config",
+      description:
+        "Declare the source in a nuget.config next to the solution; it maps the registry's package IDs to sreg so nuget.org never serves them. Keep the credentials out of version control.",
+      group: "Set up the registry",
+      variant: "nuget.config",
+      filename: "nuget.config",
+      language: "xml",
+      body: nugetConfig(source, login, password, packages),
+    },
+    {
       title: "Add the package source",
       description:
-        "Add the registry as the package source sreg to your user-wide NuGet configuration.",
+        "Add the registry as the package source sreg to your user-wide NuGet configuration. The command adds no package source mapping, so the nuget.config variant is the safe one.",
       group: "Set up the registry",
       variant: "Command",
       filename: "terminal",
@@ -731,16 +771,6 @@ function clientConfig(
         `--store-password-in-clear-text\n`,
     },
     {
-      title: "nuget.config",
-      description:
-        "Declare the source in a nuget.config next to the solution instead; keep the credentials out of version control.",
-      group: "Set up the registry",
-      variant: "nuget.config",
-      filename: "nuget.config",
-      language: "xml",
-      body: nugetConfig(source, login, password),
-    },
-    {
       title: "nuget.config with the token from the environment",
       description:
         "NuGet expands %REGISTRY_TOKEN% from the environment, so this nuget.config holds no secret and can be committed; set the variable from a CI secret.",
@@ -748,11 +778,12 @@ function clientConfig(
       variant: "Environment variables",
       filename: "nuget.config",
       language: "xml",
-      body: nugetConfig(source, login, "%REGISTRY_TOKEN%"),
+      body: nugetConfig(source, login, "%REGISTRY_TOKEN%", packages),
     },
     {
       title: "Add the package source with the token from the environment",
-      description: "Or add the source from a shell with the token taken from the environment.",
+      description:
+        "Or add the source from a shell with the token taken from the environment. The command adds no package source mapping, so the nuget.config variant is the safe one.",
       group: "Set up the registry",
       variant: "Environment variables",
       filename: "terminal",
