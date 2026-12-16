@@ -411,12 +411,12 @@ interface Adapter {
 
 **Composer** (`/composer/…`)
 
-| Endpoint                                                          | Returns                                                                                                         |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `GET /composer/packages.json`                                     | `{ "metadata-url": "/composer/p2/%package%.json", "available-packages": [...] }` – list filtered by grants      |
-| `GET /composer/p2/<vendor>/<pkg>.json`                            | stable versions in the Composer 2 format (`minified: composer/2.0`), only allowed ones                          |
-| `GET /composer/p2/<vendor>/<pkg>~dev.json` (always an empty list) | Composer 2 asks for this file; the registry does not serve `dev-*` versions, so it returns `{ "packages": {} }` |
-| `GET /composer/dist/<vendor>/<pkg>/<version>.zip`                 | `302` → presigned GET (15 min)                                                                                  |
+| Endpoint                                                          | Returns                                                                                                                                                            |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /composer/packages.json`                                     | `{ "metadata-url": "/composer/p2/%package%.json", "available-packages": [...] }` – list filtered by grants                                                         |
+| `GET /composer/p2/<vendor>/<pkg>.json`                            | stable versions in the Composer 2 format (`minified: composer/2.0`), only allowed ones; each carries `time` and `published-time` (the registry's publication time) |
+| `GET /composer/p2/<vendor>/<pkg>~dev.json` (always an empty list) | Composer 2 asks for this file; the registry does not serve `dev-*` versions, so it returns `{ "packages": {} }`                                                    |
+| `GET /composer/dist/<vendor>/<pkg>/<version>.zip`                 | `302` → presigned GET (15 min)                                                                                                                                     |
 
 Client: `auth.json` with `bearer` or `http-basic` and `repositories: [{ type: composer, url: https://<domain>/composer }]`, or without `auth.json`, with the token in the URL: `https://<token>@<domain>/composer` (Composer extracts the userinfo as `http-basic`). npm and cargo do not support credentials in the URL.
 

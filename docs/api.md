@@ -910,7 +910,9 @@ Rules per ecosystem:
 
 - **composer**: the complete `composer.json` of the version as a JSON object. `name` is
   required and must equal `name`. If it contains `version`, that must equal `version`. The
-  Worker adds `version`, `version_normalized` and `dist` itself when building the index.
+  Worker adds `version`, `version_normalized`, `dist`, `time` and `published-time` itself when
+  building the index (the last two from the registry's publication time; a `time` in
+  `composer.json` is ignored).
 - **npm**: the `package.json` found inside the tarball (`package/package.json`), as a JSON
   object. `name` and `version` must equal the request's `name` and `version`. The Worker adds
   `_id` and `dist` (`tarball` pointing to the Worker, see 12.1, and `integrity` as
