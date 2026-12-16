@@ -5,7 +5,7 @@ import type { Grant } from "../../src/core/grants";
 import { ORIGIN, call, credential, publishComposer, type ErrorBody } from "./helpers";
 import { callWithPublicUrl, githubJwt, installGithubKey } from "./oidc";
 
-// The `deprecate` role (docs/api.md 2.4, 6.8a): a credential may deprecate what its grants of
+// The `deprecate` role (docs/api.md 2.4, 6.8.2): a credential may deprecate what its grants of
 // that role cover, without being an admin. The tests of this file run in order.
 
 const PASSWORD = "correct-horse-battery";
@@ -105,6 +105,29 @@ describe("the deprecate role", () => {
     expect(scoped.status).toBe(403);
   });
 
+  it("rechecks the current deprecate grants of a key on every request", async () => {
+    const other: Grant = { eco: "composer", package: "other/*", versions: "*" };
+    const patch = (grants: Grant[]) =>
+      call("PATCH", "/api/v1/credentials/tidy", {
+        token: admin,
+        body: { deprecate_grants: grants },
+      });
+    expect((await patch([other])).status).toBe(200);
+    const denied = await call("POST", deprecateUrl("acme/one", "1.1.0"), {
+      token: deprecator,
+      body: { message: "x" },
+    });
+    expect(denied.status).toBe(403);
+    expect((await denied.json<ErrorBody>()).message).toBe(
+      "This credential's deprecate grants do not cover this version.",
+    );
+    expect(
+      (await call("DELETE", deprecateUrl("acme/one", "1.1.0"), { token: deprecator })).status,
+    ).toBe(403);
+    expect((await deprecated("acme/one"))["1.1.0"]).toBeUndefined();
+    expect((await patch([ALL])).status).toBe(200);
+  });
+
   it("cannot yank or delete with only the deprecate role", async () => {
     const res = await call("POST", "/api/v1/packages/composer/acme%2Fone/1.0.0/yank", {
       token: deprecator,
@@ -189,6 +212,79 @@ describe("browser login with the deprecate role", () => {
       ).status,
     ).toBe(200);
     expect(await deprecated("acme/one")).toMatchObject({ "1.0.0": "Moved" });
+  });
+  it("rechecks the current deprecate grants for a login token", async () => {
+    await createCredential(
+      env,
+      {
+        project: "dep-login-narrowed",
+        roles: ["deprecate"],
+        deprecate_grants: [ALL],
+        secret: { type: "login", password: PASSWORD },
+      },
+      new Date(),
+    );
+    await call("POST", deprecateUrl("acme/one", "1.1.0"), {
+      token: admin,
+      body: { message: "Before" },
+    });
+    const created = await (
+      await call("POST", "/api/v1/auth/sessions", {
+        body: {
+          purpose: "deprecate",
+          scopes: [{ eco: "composer", package: "acme/one", version: "1.1.0" }],
+        },
+      })
+    ).json<Created>();
+    const signedIn = await authorize(created, "login", {
+      project: "dep-login-narrowed",
+      password: PASSWORD,
+    });
+    const cookie = (
+      signedIn.headers.getSetCookie().find((c) => c.startsWith("sreg_session=")) ?? ""
+    ).split(";")[0];
+    expect((await authorize(created, "approve", {}, cookie)).status).toBe(200);
+    const issued = await (
+      await call("POST", "/api/v1/auth/sessions/poll", {
+        body: { session: created.session, poll_token: created.poll_token },
+      })
+    ).json<{ token: string; kind: string }>();
+    expect(issued.kind).toBe("deprecate");
+
+    const patch = (grants: Grant[]) =>
+      call("PATCH", "/api/v1/credentials/dep-login-narrowed", {
+        token: admin,
+        body: { deprecate_grants: grants },
+      });
+    expect((await patch([{ eco: "composer", package: "acme/else", versions: "*" }])).status).toBe(
+      200,
+    );
+    const denied = await call("POST", deprecateUrl("acme/one", "1.1.0"), {
+      token: issued.token,
+      body: { message: "After" },
+    });
+    expect(denied.status).toBe(403);
+    expect((await denied.json<ErrorBody>()).message).toBe(
+      "This credential's deprecate grants do not cover this version.",
+    );
+    expect(
+      (await call("DELETE", deprecateUrl("acme/one", "1.1.0"), { token: issued.token })).status,
+    ).toBe(403);
+    expect((await deprecated("acme/one"))["1.1.0"]).toBe("Before");
+    expect((await call("GET", "/api/v1/whoami", { token: issued.token })).status).toBe(200);
+
+    expect((await patch([ALL])).status).toBe(200);
+    expect(
+      (await call("DELETE", deprecateUrl("acme/one", "1.1.0"), { token: issued.token })).status,
+    ).toBe(200);
+    expect((await deprecated("acme/one"))["1.1.0"]).toBeUndefined();
+    // The token approves the deprecation only, not a yank or an unyank of the same version.
+    for (const op of ["yank", "unyank"]) {
+      const res = await call("POST", `/api/v1/packages/composer/acme%2Fone/1.1.0/${op}`, {
+        token: issued.token,
+      });
+      expect(res.status).toBe(403);
+    }
   });
 });
 
