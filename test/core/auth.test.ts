@@ -59,6 +59,7 @@ describe("opRole", () => {
     expect(opRole("yank")).toBe("yank");
     expect(opRole("unyank")).toBe("yank");
     expect(opRole("delete")).toBe("delete");
+    expect(opRole("deprecate")).toBe("deprecate");
   });
 });
 

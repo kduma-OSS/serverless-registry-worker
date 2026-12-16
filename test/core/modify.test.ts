@@ -9,7 +9,11 @@ const grant = (versions: string, name = "acme/*"): Grant => ({
   package: name,
   versions,
 });
-const op = (kind: "yank" | "unyank" | "delete", version?: string, name = "acme/sdk") => ({
+const op = (
+  kind: "yank" | "unyank" | "delete" | "deprecate",
+  version?: string,
+  name = "acme/sdk",
+) => ({
   op: kind,
   eco: "composer" as const,
   package: name,
@@ -43,6 +47,16 @@ describe("mayModify", () => {
     expect(mayModify(env, ["delete"], g, op("unyank", "1.2.0"))).toBe(false);
     expect(mayModify(env, ["read"], g, op("unyank", "1.2.0"))).toBe(false);
     expect(mayModify(env, ["admin"], emptyGrants(), op("unyank", "1.2.0"))).toBe(true);
+  });
+
+  it("lets only the deprecate role and its grants deprecate", () => {
+    const g = grants({ deprecate: [grant("^1.0")], yank: [grant("*")] });
+    expect(mayModify(env, ["deprecate"], g, op("deprecate", "1.2.0"))).toBe(true);
+    expect(mayModify(env, ["deprecate"], g, op("deprecate", "2.0.0"))).toBe(false);
+    expect(mayModify(env, ["deprecate"], g, op("yank", "1.2.0"))).toBe(false);
+    expect(mayModify(env, ["deprecate"], g, op("unyank", "1.2.0"))).toBe(false);
+    expect(mayModify(env, ["yank"], g, op("deprecate", "1.2.0"))).toBe(false);
+    expect(mayModify(env, ["admin"], emptyGrants(), op("deprecate", "1.2.0"))).toBe(true);
   });
 
   it("ignores the grants of a role the secret may not use", () => {
