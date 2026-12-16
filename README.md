@@ -119,6 +119,35 @@ without any framework or external resource.
   - _Settings_: the version, the variables and, unless `CHECK_UPDATES` is `false`, whether a
     newer release exists.
 
+## Cooldowns
+
+Package managers can refuse versions that are younger than a set age. For that the registry
+reports the publication time of every version where each client looks: Composer
+`published-time` and `time`, cargo `pubtime`, npm `time`, NuGet `published` and Swift
+`publishedAt`. The time is set when the version is committed and cannot be chosen by the
+publisher. Yanked versions stay hidden as before.
+
+Composer 2.11 fails `require` and `update` for a repository version without `published-time`.
+With the time reported, its cooldown works; exempt your own packages in `composer.json` with
+`ignore`, or skip the cooldown for one run with `--no-cooldown`:
+
+```json
+{
+  "config": {
+    "policy": {
+      "cooldown": {
+        "period": "7 days",
+        "ignore": { "acme/*": "own packages" }
+      }
+    }
+  }
+}
+```
+
+A repository entry with `"require-published-time": false` makes Composer fall back to `time`.
+After upgrading the Worker, reindex Composer and cargo packages (the Packages page, or
+`POST /api/v1/packages/<eco>/<name>/reindex`) so that existing versions get the fields.
+
 ## Compatibility
 
 The Worker and `sreg` are released independently. `sreg` sends its version in
