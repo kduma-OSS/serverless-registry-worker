@@ -367,7 +367,8 @@ function dependencySnippets(crates: string[], registry: string): Snippet[] {
   const snippets: Snippet[] = [
     {
       title: "Cargo.toml",
-      description: "Depend on the crate from this registry in the project's Cargo.toml.",
+      description:
+        "Depend on the crate from this registry in the project's Cargo.toml; every dependency on a crate from this registry needs the registry key shown, otherwise Cargo resolves the name on crates.io.",
       filename: "Cargo.toml",
       language: "toml",
       body: `[dependencies]\n${dependencyLines}`,
@@ -461,7 +462,8 @@ function clientConfig(
     },
     {
       title: "Cargo.toml",
-      description: "Depend on the crates from this registry in the project's Cargo.toml.",
+      description:
+        'Depend on the crates from this registry in the project\'s Cargo.toml; every dependency on a crate from this registry needs registry = "sreg", otherwise Cargo resolves the name on crates.io.',
       filename: "Cargo.toml",
       language: "toml",
       body: `[dependencies]\n${dependencyLines}`,
