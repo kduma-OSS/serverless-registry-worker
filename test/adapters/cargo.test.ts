@@ -283,6 +283,15 @@ describe("buildIndex", () => {
     ]);
   });
 
+  it("ignores a pubtime supplied by the publisher", () => {
+    const m = {
+      ...adapter.parseManifest(withManifest({ pubtime: "1999-01-01T00:00:00Z" })),
+      published: "2026-07-18T23:05:13Z",
+    };
+    const files = adapter.buildIndex("serde", [m], { publicUrl: BASE });
+    expect(lines(files[0]?.body)[0]?.pubtime).toBe("2026-07-18T23:05:13Z");
+  });
+
   it("writes one line per version in version order, yanked ones marked", () => {
     const files = adapter.buildIndex(
       "acme-core",

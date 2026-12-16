@@ -340,7 +340,11 @@ describe("buildIndex", () => {
   });
 
   it("takes time and published-time from the registry, not from composer.json", () => {
-    const m = manifest("1.0.0", { ...native("a"), time: "1999-01-01 00:00:00" });
+    const m = manifest("1.0.0", {
+      ...native("a"),
+      time: "1999-01-01 00:00:00",
+      "published-time": "1999-01-01T00:00:00Z",
+    });
     const [p2] = adapter.buildIndex("acme/x", [m], { publicUrl: BASE });
     const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
     const [entry] = expand(body.packages["acme/x"] ?? []);
@@ -425,6 +429,32 @@ describe("filterIndex", () => {
       expect(e["published-time"]).toBe("2026-10-28T10:00:00Z");
       expect(e.time).toBe("2026-10-28T10:00:00Z");
     }
+  });
+
+  it("keeps each version's own time when the newest version is filtered out", () => {
+    const times: Record<string, string> = {
+      "1.0.0": "2026-01-01T00:00:00Z",
+      "1.1.0": "2026-02-01T00:00:00Z",
+      "2.0.0": "2026-03-01T00:00:00Z",
+    };
+    const timed = manifests.map((m) => ({ ...m, published: times[m.version] ?? "" }));
+    const index = JSON.parse(adapter.buildIndex("acme/x", timed, ctx)[0]?.body ?? "") as {
+      packages: Record<string, Record<string, unknown>[]>;
+    };
+    const filtered = adapter.filterIndex(
+      index,
+      (_name, version) => version !== "2.0.0",
+    ) as typeof index;
+    const raw = filtered.packages["acme/x"] ?? [];
+    expect(raw[0]).toMatchObject({
+      version: "1.1.0",
+      time: times["1.1.0"],
+      "published-time": times["1.1.0"],
+    });
+    expect(expand(raw).map((e) => [e.version, e.time, e["published-time"]])).toEqual([
+      ["1.1.0", times["1.1.0"], times["1.1.0"]],
+      ["1.0.0", times["1.0.0"], times["1.0.0"]],
+    ]);
   });
 
   it("passes the package name and version to the predicate", () => {
