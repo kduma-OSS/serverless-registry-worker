@@ -558,6 +558,40 @@ function settingsXml(username: string, password: string): string {
 }
 
 /**
+ * The Gradle `repositories` block with the registry as exclusive content for the group: Gradle
+ * takes the group only from the registry and never asks Maven Central for it.
+ */
+function gradleRepositories(
+  name: string,
+  repository: string,
+  groupId: string,
+  credentials: [username: string, password: string] | null,
+): string {
+  const creds =
+    credentials === null
+      ? ""
+      : `                credentials {\n` +
+        `                    username = ${credentials[0]}\n` +
+        `                    password = ${credentials[1]}\n` +
+        `                }\n`;
+  return (
+    `repositories {\n` +
+    `    mavenCentral()\n` +
+    `    exclusiveContent {\n` +
+    `        forRepository {\n` +
+    `            maven {\n` +
+    `                name = "${name}"\n` +
+    `                url = uri("${repository}")\n` +
+    creds +
+    `            }\n` +
+    `        }\n` +
+    `        filter { includeGroup("${groupId}") }\n` +
+    `    }\n` +
+    `}\n`
+  );
+}
+
+/**
  * The anonymous configuration (docs/api.md 13.2): the `/public/maven` repository without
  * credentials, for Maven and Gradle.
  */
@@ -571,7 +605,7 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     {
       title: "Maven repository",
       description:
-        "Add the registry's public entry point and the dependency to pom.xml; no credentials are needed.",
+        "Add the registry's public entry point and the dependency to pom.xml; no credentials are needed. Maven cannot limit a repository to a group, so depend on exact versions (no ranges) and use a groupId under a domain you own, whose namespace on Maven Central is verified.",
       group: "Build tool",
       variant: "Maven",
       filename: "pom.xml",
@@ -594,18 +628,14 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     {
       title: "Gradle (Kotlin DSL)",
       description:
-        "With Gradle, add the public entry point and the dependency to build.gradle.kts; limiting the repository to the group keeps Gradle from asking it for other packages.",
+        "With Gradle, add the public entry point and the dependency to build.gradle.kts; exclusive content takes the group only from this registry and keeps Gradle from asking Maven Central for it.",
       group: "Build tool",
       variant: "Gradle",
       filename: "build.gradle.kts",
       language: "kotlin",
       body:
-        `repositories {\n` +
-        `    maven {\n` +
-        `        url = uri("${repository}")\n` +
-        `        content { includeGroup("${coords.groupId}") }\n` +
-        `    }\n` +
-        `}\n\n` +
+        gradleRepositories("sreg-public", repository, coords.groupId, null) +
+        `\n` +
         `dependencies {\n` +
         `    implementation("${coords.groupId}:${coords.artifactId}:1.0.0")\n` +
         `}\n`,
@@ -641,7 +671,8 @@ function clientConfig(
     },
     {
       title: "Maven repository",
-      description: "Add the repository and the dependency to the project's pom.xml.",
+      description:
+        "Add the repository and the dependency to the project's pom.xml. Maven cannot limit a repository to a group, so depend on exact versions (no ranges) and use a groupId under a domain you own, whose namespace on Maven Central is verified.",
       group: "Build tool",
       variant: "Maven",
       filename: "pom.xml",
@@ -664,21 +695,14 @@ function clientConfig(
     {
       title: "Gradle (Kotlin DSL)",
       description:
-        "With Gradle, add the repository with its credentials and the dependency to build.gradle.kts.",
+        "With Gradle, add the repository with its credentials and the dependency to build.gradle.kts; exclusive content takes the group only from this registry and keeps Gradle from asking Maven Central for it.",
       group: "Build tool",
       variant: "Gradle",
       filename: "build.gradle.kts",
       language: "kotlin",
       body:
-        `repositories {\n` +
-        `    maven {\n` +
-        `        url = uri("${repository}")\n` +
-        `        credentials {\n` +
-        `            username = "${login}"\n` +
-        `            password = "${password}"\n` +
-        `        }\n` +
-        `    }\n` +
-        `}\n\n` +
+        gradleRepositories("sreg", repository, coords.groupId, [`"${login}"`, `"${password}"`]) +
+        `\n` +
         `dependencies {\n` +
         `    implementation("${coords.groupId}:${coords.artifactId}:1.0.0")\n` +
         `}\n`,
@@ -696,21 +720,15 @@ function clientConfig(
     {
       title: "Gradle credentials from the environment",
       description:
-        "With Gradle, read the login and the token from the environment in build.gradle.kts.",
+        "With Gradle, read the login and the token from the environment in build.gradle.kts; exclusive content takes the group only from this registry and keeps Gradle from asking Maven Central for it.",
       group: "Build tool",
       variant: "Environment variables",
       filename: "build.gradle.kts",
       language: "kotlin",
-      body:
-        `repositories {\n` +
-        `    maven {\n` +
-        `        url = uri("${repository}")\n` +
-        `        credentials {\n` +
-        `            username = System.getenv("REGISTRY_LOGIN")\n` +
-        `            password = System.getenv("REGISTRY_TOKEN")\n` +
-        `        }\n` +
-        `    }\n` +
-        `}\n`,
+      body: gradleRepositories("sreg", repository, coords.groupId, [
+        `System.getenv("REGISTRY_LOGIN")`,
+        `System.getenv("REGISTRY_TOKEN")`,
+      ]),
     },
   ];
 }
