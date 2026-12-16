@@ -390,6 +390,26 @@ function json(value: unknown): string {
 }
 
 /**
+ * The cooldown policy of Composer 2.11+ with the listed packages exempted: the registry reports
+ * each version's publication time, so the cooldown works, and one `<vendor>/*` entry per vendor
+ * keeps the packages of this registry out of it.
+ */
+function cooldownSnippet(packages: string[]): Snippet {
+  const vendors = [...new Set(packages.map((name) => name.split("/")[0] ?? name))].sort();
+  const ignore = Object.fromEntries(
+    vendors.map((vendor) => [`${vendor}/*`, "packages from this registry"]),
+  );
+  return {
+    title: "Cooldown (Composer 2.11+)",
+    description:
+      "The registry reports each version's publication time (published-time), so Composer's cooldown works. The ignore entry exempts these packages from it; or run once with --no-cooldown.",
+    filename: "composer.json",
+    language: "json",
+    body: json({ config: { policy: { cooldown: { period: "7 days", ignore } } } }),
+  };
+}
+
+/**
  * The anonymous configuration (docs/api.md 13.2): the `/public/composer` repository without
  * `auth.json`.
  */
@@ -425,6 +445,7 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
       language: "shell",
       body: `composer require ${[...packages].sort().join(" ")}\n`,
     });
+    snippets.push(cooldownSnippet(packages));
   }
   return snippets;
 }
@@ -520,6 +541,7 @@ function clientConfig(
       language: "shell",
       body: `composer require ${[...packages].sort().join(" ")}\n`,
     });
+    snippets.push(cooldownSnippet(packages));
   }
   return snippets;
 }

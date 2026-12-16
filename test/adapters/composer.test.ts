@@ -643,6 +643,7 @@ describe("clientConfig", () => {
       "composer.json",
       "terminal",
       "terminal",
+      "composer.json",
     ]);
     expect(snippets[7]?.body).toBe(
       `export COMPOSER_AUTH='{"http-basic":{"packages.example.com":{"username":"shop-frontend","password":"k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e"}}}'\n`,
@@ -682,6 +683,32 @@ describe("clientConfig", () => {
   it("renders the require command for the packages", () => {
     expect(snippets[8]?.body).toBe("composer require acme/http-client acme/sdk\n");
     expect(adapter.clientConfig(BASE, token, [])).toHaveLength(8);
+  });
+
+  it("ends with a cooldown policy that ignores each vendor once, sorted", () => {
+    const cooldown = adapter.clientConfig(BASE, token, ["zeta/a", "acme/sdk", "acme/http-client"]);
+    const last = cooldown.at(-1);
+    expect(last).toMatchObject({
+      title: "Cooldown (Composer 2.11+)",
+      filename: "composer.json",
+      language: "json",
+    });
+    expect(last?.description).toContain("published-time");
+    expect(last?.description).toContain("--no-cooldown");
+    const parsed = JSON.parse(last?.body ?? "") as {
+      config: { policy: { cooldown: { period: string; ignore: Record<string, string> } } };
+    };
+    expect(parsed.config.policy.cooldown.period).toBe("7 days");
+    expect(Object.keys(parsed.config.policy.cooldown.ignore)).toEqual(["acme/*", "zeta/*"]);
+    expect(snippets.at(-1)?.title).toBe("Cooldown (Composer 2.11+)");
+  });
+
+  it("adds the same cooldown snippet to the anonymous configuration, only with packages", () => {
+    const anonymous = adapter.clientConfig(BASE, null, ["acme/sdk"]);
+    expect(anonymous.at(-1)?.title).toBe("Cooldown (Composer 2.11+)");
+    expect(adapter.clientConfig(BASE, null, []).map((s) => s.title)).not.toContain(
+      "Cooldown (Composer 2.11+)",
+    );
   });
 
   it("keeps the port in the host and the token prefix in the login", () => {
