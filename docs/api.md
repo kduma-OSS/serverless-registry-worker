@@ -796,7 +796,7 @@ No authentication, no version check.
 Response `200`:
 
 ```json
-{ "version": "0.4.0", "minClientVersion": "0.1.0", "schemaVersion": 3 }
+{ "version": "0.4.0", "minClientVersion": "0.1.0", "schemaVersion": 5 }
 ```
 
 | Field              | Type    | Description                                                                          |
@@ -910,7 +910,8 @@ Rules per ecosystem:
 
 - **composer**: the complete `composer.json` of the version as a JSON object. `name` is
   required and must equal `name`. If it contains `version`, that must equal `version`. The
-  Worker adds `version`, `version_normalized` and `dist` itself when building the index.
+  Worker adds `version`, `version_normalized`, `time`, `published-time` and `dist` itself when
+  building the index (12); a `time` or `published-time` in the manifest is ignored.
 - **npm**: the `package.json` found inside the tarball (`package/package.json`), as a JSON
   object. `name` and `version` must equal the request's `name` and `version`. The Worker adds
   `_id` and `dist` (`tarball` pointing to the Worker, see 12.1, and `integrity` as
@@ -2602,8 +2603,10 @@ served, so their `@id` values are the URL of this document with a fragment.
 
 `catalogEntry` carries `id` (original casing), `version`, `listed` (not yanked), `published`,
 `packageContent`, `dependencyGroups`, and `description`, `authors` and `tags` when the manifest
-has them. A dependency group whose `targetFramework` is `null` is served without
-`targetFramework`. Errors: `404 not_found`.
+has them. `published` is the version's publication time (RFC 3339 in UTC, `Z`); a yanked
+version keeps it (with `listed: false`) instead of nuget.org's `1900-01-01` marker. A
+dependency group whose `targetFramework` is `null` is served without `targetFramework`. Errors:
+`404 not_found`.
 
 ### 9.7 `GET /nuget/search?q=&skip=&take=&prerelease=`
 
@@ -2718,7 +2721,8 @@ Release metadata:
 }
 ```
 
-`checksum` is the hex SHA-256 of the archive. `metadata.repositoryURLs` and
+`checksum` is the hex SHA-256 of the archive. `publishedAt` is the version's publication time
+(`published`, RFC 3339 in UTC, `Z`). `metadata.repositoryURLs` and
 `metadata.readmeURL` are present only when the manifest had `repositoryURL` / `readmeURL`.
 `Link` headers point at neighbouring releases among the visible, non-yanked ones:
 `rel="latest-version"` (the highest), `rel="successor-version"` (the next higher) and
@@ -2809,7 +2813,8 @@ Generated from the manifests of the visible, non-yanked versions, as
 
 `<versions>` is in ascending `ComparableVersion` order; `<latest>` is the highest version,
 `<release>` the highest non-prerelease version (5.2), omitted when there is none;
-`<lastUpdated>` is the newest `published` of the listed versions as `yyyyMMddHHmmss` in UTC.
+`<lastUpdated>` is the newest `published` of the listed versions as `yyyyMMddHHmmss` in UTC;
+the Maven layout has no per-version publication time.
 `maven-metadata.xml.sha1`, `.md5`, `.sha256` and `.sha512` are computed from the generated XML
 (which depends on the credential) and returned as lower-case hex in `text/plain`. Errors:
 `404` when no version is visible.
@@ -2839,6 +2844,14 @@ empty document: a packument whose `versions`, `dist-tags` and `time` are empty, 
 composer `{ "packages": { "<name>": [] }, "minified": "composer/2.0" }`. The cargo index
 answers `404` in both cases, and the single-version endpoint `/npm/<name>/<version>` answers
 `404` whenever the version is not visible.
+
+Composer p2 entries (`GET /composer/p2/<vendor>/<package>.json`, before minification): the
+version's `composer.json` without `version`, `version_normalized`, `time`, `published-time`,
+`dist` and `source`, plus `name`, `version`, `version_normalized`, `time`, `published-time` and
+`dist` computed by the registry. `time` and `published-time` are both the version's
+`published` in PHP's `DATE_RFC3339` form, `2026-10-28T10:12:00+00:00`; Composer's cooldown
+reads `published-time`. They are omitted only when the stored `published` is not a valid
+timestamp, which never happens for data written by the Worker.
 
 ### 12.1 npm (`/npm/…`)
 
@@ -2871,7 +2884,9 @@ answers `404` in both cases, and the single-version endpoint `/npm/<name>/<versi
 - **Index files**: one JSON line per version, in ascending version order, yanked versions
   included (`"yanked": true`). The keys of a line, in this order: `name`, `vers`, `deps`,
   `cksum`, `features`, `features2` (when present), `yanked`, `links` (when present),
-  `rust_version` (when present), `v` (always `2`).
+  `rust_version` (when present), `pubtime` (when present), `v` (always `2`). `pubtime` is the
+  version's `published` as `yyyy-mm-ddThh:mm:ssZ`, the only form cargo parses, also on yanked
+  lines; it is omitted only when the stored `published` is not a valid timestamp.
 - **`GET /cargo/api/v1/crates/<name>`**:
   `{ "crate": { "name", "max_version", "versions": [ { "num", "yanked" } ] } }`, versions
   highest first.
