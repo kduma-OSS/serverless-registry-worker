@@ -127,9 +127,11 @@ reports the publication time of every version where each client looks: Composer
 `publishedAt`. The time is set when the version is committed and cannot be chosen by the
 publisher. Yanked versions stay hidden as before.
 
-Composer 2.11 fails `require` and `update` for a repository version without `published-time`.
-With the time reported, its cooldown works; exempt your own packages in `composer.json` with
-`ignore` (list exact package names, a vendor wildcard would also exempt public packages), or skip the cooldown for one run with `--no-cooldown`:
+With a cooldown `period` configured, Composer 2.11 fails `require` and `update` for a
+repository version without `published-time`. With the time reported, the cooldown works.
+Exempt your own packages in `composer.json` with `ignore` (list exact package names: a vendor
+wildcard would also exempt that vendor's public packages), or skip the cooldown for one run
+with `--no-cooldown`:
 
 ```json
 {
