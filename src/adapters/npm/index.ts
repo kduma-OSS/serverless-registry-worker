@@ -266,6 +266,9 @@ function filterIndex(
 ): unknown {
   if (!isRecord(body) || !isRecord(body.versions) || typeof body.name !== "string") return body;
   const name = body.name;
+  // The key of a packument encodes the name lossily (`@a/b__c` and `@a__b/c` share it): a
+  // packument of another package is not this one.
+  if (route !== undefined && route.name !== name) return null;
   const requested = isRecord(body[REQUESTED_TAGS]) ? body[REQUESTED_TAGS] : {};
   const time = isRecord(body.time) ? body.time : {};
   const entries: Entry[] = [];

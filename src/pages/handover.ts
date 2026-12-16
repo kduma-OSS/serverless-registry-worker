@@ -164,7 +164,7 @@ export function handoverBlocks(input: HandoverInput): Block[] {
       }
     } else if (role === "yank" || role === "delete" || role === "deprecate") {
       const verb = MODIFY_VERBS[role];
-      blocks.push({ t: "h", text: `${MODIFY_TITLES[role]} access` });
+      blocks.push({ t: "h", text: `${MODIFY_ACCESS[role]} access` });
       if (grants[role].length === 0) {
         blocks.push({ t: "p", text: `No packages are granted to this login for ${role} yet.` });
       } else {
@@ -199,13 +199,19 @@ const MODIFY_TITLES: Readonly<Record<ModifyRole, string>> = {
   delete: "Delete",
   deprecate: "Deprecate",
 };
+/** The heading of the access block of a role, naming what it undoes too. */
+const MODIFY_ACCESS: Readonly<Record<ModifyRole, string>> = {
+  yank: "Yank and unyank",
+  delete: "Delete",
+  deprecate: "Deprecate",
+};
 const MODIFY_GERUNDS: Readonly<Record<ModifyRole, string>> = {
-  yank: "Yanking",
+  yank: "Yanking and unyanking",
   delete: "Deleting",
   deprecate: "Deprecating",
 };
 const MODIFY_VERBS: Readonly<Record<ModifyRole, string>> = {
-  yank: "yank",
+  yank: "yank and unyank",
   delete: "permanently delete",
   deprecate: "deprecate",
 };
@@ -214,6 +220,22 @@ const MODIFY_ARGS: Readonly<Record<ModifyRole, string>> = {
   yank: "",
   delete: "",
   deprecate: ' --message "<text>"',
+};
+/** How the role undoes its operation with sreg (after `sreg`), when it can. */
+const MODIFY_UNDO: Readonly<Record<ModifyRole, { title: string; command: string } | null>> = {
+  yank: { title: "Unyank", command: "unyank <ecosystem> <package> <version>" },
+  delete: null,
+  deprecate: {
+    title: "Remove the deprecation",
+    command: "deprecate <ecosystem> <package> <version> --undeprecate",
+  },
+};
+/** What the handover of a token says after "then <role> a version of a package you were granted". */
+const MODIFY_UNDO_HINT: Readonly<Record<ModifyRole, string>> = {
+  yank: ". To undo a yank later, unyank the version with the same address and token:",
+  delete: ":",
+  deprecate:
+    "; it stays installable. To remove the deprecation later, run the same command with --undeprecate instead of --message:",
 };
 
 /** How to use the secret, by what it is and what it may do. */
@@ -254,6 +276,14 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
         title: `${MODIFY_TITLES[role]}, signing in through the browser`,
         text: `sreg ${role} <ecosystem> <package> <version>${MODIFY_ARGS[role]} --login --registry ${server}`,
       });
+      const undo = MODIFY_UNDO[role];
+      if (undo !== null) {
+        out.push({
+          t: "code",
+          title: `${undo.title}, signing in through the browser`,
+          text: `sreg ${undo.command} --login --registry ${server}`,
+        });
+      }
     }
     if (roles.some((role) => role !== "admin")) out.push({ t: "note", text: sreg });
     return out;
@@ -293,25 +323,28 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
   }
   for (const role of MODIFY_ROLES) {
     if (!roles.includes(role)) continue;
+    const exports = `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}`;
+    const command = `sreg ${role} <ecosystem> <package> <version>${MODIFY_ARGS[role]}`;
+    const undo = MODIFY_UNDO[role];
     out.push(
       { t: "h", text: `${MODIFY_GERUNDS[role]} versions` },
       {
         t: "p",
-        text: `Give sreg the address and the token, then ${role} a version of a package you were granted:`,
+        text: `Give sreg the address and the token, then ${role} a version of a package you were granted${MODIFY_UNDO_HINT[role]}`,
       },
-      {
-        t: "code",
-        text: `export REGISTRY_URL=${server}\nexport REGISTRY_TOKEN=${secret.token}\nsreg ${role} <ecosystem> <package> <version>${MODIFY_ARGS[role]}`,
-      },
-      { t: "note", text: sreg },
+      undo === null
+        ? { t: "code", text: `${exports}\n${command}` }
+        : { t: "code", title: MODIFY_TITLES[role], text: `${exports}\n${command}` },
     );
+    if (undo !== null) out.push({ t: "code", title: undo.title, text: `sreg ${undo.command}` });
+    out.push({ t: "note", text: sreg });
   }
   if (roles.includes("admin") && !roles.includes("read") && !roles.includes("publish")) {
     out.push(
       { t: "h", text: "Using the token" },
       {
         t: "p",
-        text: "With sreg the token manages packages (yank, delete, reindex) when it is set as REGISTRY_TOKEN:",
+        text: "With sreg the token manages packages (yank, unyank, delete, deprecate, reindex) when it is set as REGISTRY_TOKEN:",
       },
       {
         t: "code",

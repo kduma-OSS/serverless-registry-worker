@@ -19,6 +19,7 @@ import { foldCase } from "./core/grants";
 import { allDependencies, getPackage, type PackageView } from "./core/packages";
 import { withPublicGrants } from "./core/public";
 import { presignGet } from "./core/presign";
+import { ownsManifest } from "./core/identity";
 import { fileKey, listManifests, readManifest } from "./core/storage";
 import type { Env } from "./env";
 import type { PackageDetails } from "./pages/package";
@@ -70,7 +71,10 @@ async function packageDetails(
   const top = view.versions[0];
   if (adapter.eco !== "generic" || top === undefined) return {};
   const manifest = await readManifest(env, adapter.eco, stored, top.version);
-  return manifest === null ? {} : detailsOf(manifest);
+  // A manifest under a shared prefix that is another package's is as good as missing.
+  return manifest === null || !ownsManifest(adapter, stored, manifest, top.version)
+    ? {}
+    : detailsOf(manifest);
 }
 
 /**
@@ -104,7 +108,9 @@ export async function visiblePackage(
   const access = await accessFor(env, await withPublicGrants(env, identity), adapter.eco, adapter);
   if (!access.listable(stored)) return null;
   const manifests = await listManifests(env, adapter.eco, stored, adapter.compareVersions);
-  const visible = manifests.filter((m) => access.allows(m.name, m.version));
+  const visible = manifests.filter(
+    (m) => ownsManifest(adapter, stored, m) && access.allows(m.name, m.version),
+  );
   const highest = visible[visible.length - 1];
   if (highest === undefined) return null;
   const shown = adapter.displayName?.(highest) ?? stored;
@@ -149,7 +155,7 @@ export async function visibleVersion(
   const reader = await withPublicGrants(env, identity);
   if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
   const manifest = await readManifest(env, adapter.eco, stored, version);
-  if (manifest === null) return null;
+  if (manifest === null || !ownsManifest(adapter, stored, manifest, version)) return null;
   const files: VersionFile[] = manifest.files.map((file) => {
     const url = nativeUrl(adapter, manifest, file, publicUrl);
     return url === undefined ? { ...file } : { ...file, nativeUrl: url };
@@ -196,6 +202,7 @@ export async function downloadUrl(
   const manifest = await readManifest(env, adapter.eco, stored, version);
   const entry = manifest?.files.find((f) => f.name === file);
   if (manifest === null || entry === undefined) return null;
+  if (!ownsManifest(adapter, stored, manifest, version)) return null;
   const signed = await presignGet({
     ...presignConfig(env),
     key: fileKey(adapter.eco, manifest.name, manifest.version, entry.name),

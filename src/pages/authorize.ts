@@ -2,9 +2,9 @@
  * The page a browser login opens (`GET /authorize/<session>`, docs/api.md 2.6): what the CLI
  * asks for, then the sign-in (project and password, and a second step for the one-time code)
  * or, when the browser already has a login session, only the approval. A publish login lists
- * every operation and approves only when the credential's grants allow them all; a yank or
- * delete login lists the versions or packages and approves only for an `admin` credential. All forms
- * post back under `/authorize/<session>/`.
+ * every operation and approves only when the credential's grants allow them all; a yank, unyank
+ * or delete login lists the versions or packages and approves only for an `admin` credential.
+ * All forms post back under `/authorize/<session>/`.
  */
 
 import { isAdminPurpose, type LoginSession, type ScopeCheck } from "../core/login";
@@ -31,8 +31,8 @@ function operation(session: LoginSession, checks: readonly ScopeCheck[]): SafeHt
 }
 
 /**
- * A yank or delete login lists every package version (or, for a delete, whole package) it
- * names. A delete is irreversible, so it is shown with a warning.
+ * A yank, unyank, delete or deprecate login lists every package version (or, for a delete, whole
+ * package) it names. A delete is irreversible, so it is shown with a warning.
  */
 function adminOperation(session: LoginSession): SafeHtml {
   const ops = session.ops ?? [];
@@ -46,6 +46,10 @@ function adminOperation(session: LoginSession): SafeHtml {
     return markup`<p class="sub">A command-line client asks to <strong>permanently delete</strong> ${versions} with a token valid for 15 minutes:</p>
 <ul class="plain">${rows}</ul>
 <p class="error">Deleting removes the files and cannot be undone.</p>`;
+  }
+  if (session.purpose === "unyank") {
+    return markup`<p class="sub">A command-line client asks to <strong>unyank</strong> ${versions} with a token valid for 15 minutes; an unyanked version is offered for new installs again:</p>
+<ul class="plain">${rows}</ul>`;
   }
   if (session.purpose === "deprecate") {
     return markup`<p class="sub">A command-line client asks to <strong>deprecate</strong>, or to remove the deprecation of, ${versions} with a token valid for 15 minutes; a deprecated version stays installable:</p>

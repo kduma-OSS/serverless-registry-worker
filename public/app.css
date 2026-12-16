@@ -1732,13 +1732,27 @@ td.num {
 
 /*
  * The "Actions" cell of a version row: right-aligned with a fixed width, so the dates and
- * "Delete" line up whether or not the row offers "Yank" (a yanked row keeps an invisible
- * placeholder in its place).
+ * "Delete" line up whether or not the row offers "Yank" or "Deprecate" (a row without one keeps
+ * an invisible placeholder in its place).
  */
 .version-actions {
   flex-wrap: nowrap;
   justify-content: flex-end;
   min-width: 7.5rem;
+}
+
+/* "Yank" and "Unyank" share the first slot: a fixed minimum width keeps the columns aligned. */
+.version-actions > :first-child {
+  box-sizing: border-box;
+  min-width: 5em;
+  text-align: center;
+}
+
+/* "Deprecate" and "Undeprecate" share the second slot, when there is one. */
+.version-actions > .action-deprecate {
+  box-sizing: border-box;
+  min-width: 8em;
+  text-align: center;
 }
 
 .version-actions .action-placeholder {

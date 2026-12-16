@@ -239,9 +239,54 @@ describe("packages meta", () => {
     expect(Object.keys(meta.composer)).toEqual(["acme/cli", "acme/sdk"]);
     expect(meta.npm).toEqual({ "@acme/sdk": entry });
 
-    await removePackageFromMeta(env, "composer", "acme/sdk");
-    await removePackageFromMeta(env, "cargo", "missing");
+    expect(await removePackageFromMeta(env, "composer", "acme/sdk")).toEqual(entry);
+    expect(await removePackageFromMeta(env, "cargo", "missing")).toBeUndefined();
     expect((await readPackagesMeta(env)).composer).toEqual({ "acme/cli": entry });
+  });
+
+  describe("notBefore", () => {
+    const floor = "2026-12-01T00:00:00Z";
+    const older = { ...entry, updated: "2026-11-01T00:00:00Z" };
+    const stored = async () => (await readPackagesMeta(env)).composer["acme/sdk"];
+
+    it("raises an identical older entry even without touch", async () => {
+      await addPackageToMeta(env, "composer", "acme/sdk", older);
+      await addPackageToMeta(env, "composer", "acme/sdk", older, {
+        touch: false,
+        notBefore: floor,
+      });
+      expect(await stored()).toEqual({ ...older, updated: floor });
+    });
+
+    it("writes nothing when the identical entry is already at or after the floor", async () => {
+      const newer = { ...entry, updated: "2026-12-05T00:00:00Z" };
+      await addPackageToMeta(env, "composer", "acme/sdk", newer);
+      const before = await env.R2_BUCKET.get(PACKAGES_META_KEY);
+      await addPackageToMeta(env, "composer", "acme/sdk", older, {
+        touch: false,
+        notBefore: floor,
+      });
+      const after = await env.R2_BUCKET.get(PACKAGES_META_KEY);
+      expect(after?.etag).toBe(before?.etag);
+      expect(await stored()).toEqual(newer);
+    });
+
+    it("applies the floor to a package without an entry", async () => {
+      await addPackageToMeta(env, "composer", "acme/sdk", older, {
+        touch: false,
+        notBefore: floor,
+      });
+      expect(await stored()).toEqual({ ...older, updated: floor });
+    });
+
+    it("keeps a later `updated` of the stored or the new entry", async () => {
+      const newer = { ...entry, updated: "2026-12-05T00:00:00Z" };
+      await addPackageToMeta(env, "composer", "acme/sdk", { ...newer, versions: 9 });
+      await addPackageToMeta(env, "composer", "acme/sdk", older, { touch: true, notBefore: floor });
+      expect(await stored()).toEqual({ ...older, updated: newer.updated });
+      await addPackageToMeta(env, "composer", "acme/sdk", newer, { touch: true, notBefore: floor });
+      expect((await stored())?.updated).toBe(newer.updated);
+    });
   });
 
   it("drops malformed entries and unknown ecosystems", async () => {
@@ -509,5 +554,42 @@ describe("package meta entries with the description of the versions", () => {
     expect(read["a/changed"]).toEqual({ versions: 1, updated: "T2" });
     expect(read["a/gone"]).toBeUndefined();
     expect(await upgradePackagesMeta(env, [])).toBe(0);
+  });
+});
+
+describe("addPackageToMeta with touch", () => {
+  const entry = (updated: string, latestYanked = false) => ({
+    versions: 1,
+    updated,
+    names: ["1.0.0"],
+    latestYanked,
+  });
+  const stored = async () => (await readPackagesMeta(env)).composer["acme/keep"];
+
+  it("keeps the stored entry without touch when only `updated` differs", async () => {
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-10-01T00:00:00Z"));
+    const before = (await env.R2_BUCKET.head(PACKAGES_META_KEY))?.etag;
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-11-01T00:00:00Z"), {
+      touch: false,
+    });
+    expect((await env.R2_BUCKET.head(PACKAGES_META_KEY))?.etag).toBe(before);
+    expect((await stored())?.updated).toBe("2026-10-01T00:00:00Z");
+
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-11-01T00:00:00Z", true), {
+      touch: false,
+    });
+    expect(await stored()).toEqual(entry("2026-11-01T00:00:00Z", true));
+  });
+
+  it("advances `updated` with touch and never moves it backwards", async () => {
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-10-01T00:00:00Z"));
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-11-01T00:00:00Z"), {
+      touch: true,
+    });
+    expect((await stored())?.updated).toBe("2026-11-01T00:00:00Z");
+    await addPackageToMeta(env, "composer", "acme/keep", entry("2026-10-15T00:00:00Z", true), {
+      touch: true,
+    });
+    expect(await stored()).toEqual(entry("2026-11-01T00:00:00Z", true));
   });
 });

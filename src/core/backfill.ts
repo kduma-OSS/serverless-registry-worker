@@ -3,6 +3,7 @@ import { getAdapter } from "../adapters/index";
 import type { Manifest } from "../adapters/types";
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
+import { ownsManifest } from "./identity";
 import { computeStoredDigests, isManifest, manifestKey, readManifest, updateJson } from "./storage";
 
 /** Fields that must still describe the same publication when the hashes are ready. */
@@ -36,7 +37,8 @@ export async function backfillDigests(
   const name = adapter.storedName?.(rawName) ?? rawName;
   const version = adapter.storedVersion?.(rawVersion) ?? rawVersion;
   const original = await readManifest(env, adapter.eco, name, version);
-  if (original === null) throw new ValidationError("not_found");
+  if (original === null || !ownsManifest(adapter, name, original, version))
+    throw new ValidationError("not_found");
   const computed = new Map<string, Record<string, string>>();
   for (const file of original.files) {
     const missing = (adapter.digests ?? []).filter((a) => file.digests?.[a] === undefined);
@@ -52,7 +54,9 @@ export async function backfillDigests(
       env,
       manifestKey(adapter.eco, name, version),
       (current) => {
-        if (current === null) throw new ValidationError("not_found");
+        if (current === null || !ownsManifest(adapter, name, current, version)) {
+          throw new ValidationError("not_found");
+        }
         if (declaration(current) !== declaration(original)) {
           throw new ValidationError("version_changed");
         }

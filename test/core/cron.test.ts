@@ -19,7 +19,9 @@ import {
   upgradePackageEntries,
 } from "../../src/core/cron";
 import {
+  listStaleStaging,
   stagingKey,
+  stagingMetaKey,
   stagingResultKey,
   addPackageToMeta,
   readPackagesMeta,
@@ -123,6 +125,31 @@ describe("cleanup: staging", () => {
   });
 });
 
+describe("listStaleStaging with a meta that cannot be read", () => {
+  it("skips that upload and still returns the other stale one", async () => {
+    const old = new Date(NOW.getTime() - 2 * STAGING_MAX_AGE_MS);
+    await stage("unreadable-meta-upload", old);
+    await stage("readable-meta-upload", old);
+    const broken = stagingMetaKey("unreadable-meta-upload");
+    const bucket = new Proxy(env.R2_BUCKET, {
+      get(target, prop) {
+        const value: unknown = Reflect.get(target, prop, target);
+        if (typeof value !== "function") return value;
+        return async (...args: unknown[]) => {
+          const result: unknown = await (value as (...a: unknown[]) => unknown).apply(target, args);
+          if (prop === "get" && args[0] === broken && result !== null) {
+            return { ...(result as object), text: () => Promise.reject(new Error("body")) };
+          }
+          return result;
+        };
+      },
+    });
+    const stale = await listStaleStaging({ ...env, R2_BUCKET: bucket }, NOW);
+    expect(stale).toContain("readable-meta-upload");
+    expect(stale).not.toContain("unreadable-meta-upload");
+  });
+});
+
 describe("cleanup: secrets", () => {
   it("removes expired entries and keeps the record", async () => {
     const shop = await record("shop-frontend", [
@@ -185,6 +212,7 @@ describe("cleanup: secrets", () => {
       expiredSecrets: 0,
       updatedCredentials: 0,
       upgradedPackages: 0,
+      repairedPackages: 0,
     });
   });
 });

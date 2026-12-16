@@ -16,6 +16,7 @@ import {
   missingRequired,
   presignConfig,
   publicUrl,
+  configuredPublicUrl,
   setupStatus,
   showVersion,
   tokenPrefix,
@@ -89,6 +90,18 @@ describe("publicUrl", () => {
 
   it.each([undefined, "", "  "])("falls back to the request origin for %j", (value) => {
     expect(publicUrl({ PUBLIC_URL: value }, request)).toBe("https://worker.example.workers.dev");
+  });
+});
+
+describe("configuredPublicUrl", () => {
+  it("trims the value and drops trailing slashes", () => {
+    expect(configuredPublicUrl({ PUBLIC_URL: "  https://packages.example.com//  " })).toBe(
+      "https://packages.example.com",
+    );
+  });
+
+  it.each([undefined, "", "  ", "/"])("is undefined for %j", (value) => {
+    expect(configuredPublicUrl({ PUBLIC_URL: value })).toBeUndefined();
   });
 });
 

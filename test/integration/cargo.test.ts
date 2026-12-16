@@ -257,6 +257,15 @@ describe("cargo administration", () => {
     expect(await api.json()).toMatchObject({ crate: { max_version: "1.0.0" } });
   });
 
+  it("marks the version as not yanked again after an unyank", async () => {
+    await publishCargo(ci, "acme-unyanked", "1.0.0");
+    const base = "/api/v1/packages/cargo/acme-unyanked/1.0.0";
+    expect((await call("POST", `${base}/yank`, { token: admin })).status).toBe(200);
+    expect(await versions("ac/me/acme-unyanked", admin)).toEqual([["1.0.0", true]]);
+    expect((await call("POST", `${base}/unyank`, { token: admin })).status).toBe(200);
+    expect(await versions("ac/me/acme-unyanked", admin)).toEqual([["1.0.0", false]]);
+  });
+
   it("removes the index file when the last version is deleted", async () => {
     await publishCargo(ci, "gone", "1.0.0");
     expect(await versions("go/ne/gone", admin)).toEqual([["1.0.0", false]]);

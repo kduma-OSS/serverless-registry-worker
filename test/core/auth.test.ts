@@ -16,6 +16,7 @@ import {
   hashSecret,
   isActive,
   isSlug,
+  opRole,
   listCredentials,
   parseAuthorization,
   parseToken,
@@ -52,6 +53,14 @@ const JWT = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJ4In0.SflKxw-_Rj";
 function basic(value: string): string {
   return `Basic ${btoa(value)}`;
 }
+
+describe("opRole", () => {
+  it("maps an unyank to the yank role and keeps the other operations", () => {
+    expect(opRole("yank")).toBe("yank");
+    expect(opRole("unyank")).toBe("yank");
+    expect(opRole("delete")).toBe("delete");
+  });
+});
 
 describe("isSlug", () => {
   it.each(["ab", "shop-frontend", "a1", "0-0", "a".repeat(63)])("accepts %j", (s) => {

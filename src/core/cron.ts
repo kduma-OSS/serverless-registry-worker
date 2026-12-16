@@ -8,6 +8,8 @@ import { ADAPTERS } from "../adapters/index";
 import { ECOS } from "../adapters/types";
 import type { Env } from "../env";
 import { getCredential, listCredentials, putCredential, type AuthRecordEntry } from "./auth";
+import { ownsManifest } from "./identity";
+import { repairPackages } from "./settle";
 import { syncGhRepoIndex } from "./ghindex";
 import {
   deleteStaging,
@@ -18,7 +20,7 @@ import {
   upgradePackagesMeta,
 } from "./storage";
 
-export type CronEnv = Pick<Env, "AUTH" | "R2_BUCKET">;
+export type CronEnv = Pick<Env, "AUTH" | "R2_BUCKET" | "ECOSYSTEMS" | "PUBLIC_URL">;
 
 /** Age after which a staging upload (committed or not) is removed. */
 export const STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -34,6 +36,8 @@ export interface CleanupResult {
   updatedCredentials: number;
   /** Packages whose entry in `_meta/packages.json` got the description of its versions. */
   upgradedPackages: number;
+  /** Packages whose rebuild had not settled and was repaired from a marker. */
+  repairedPackages: number;
 }
 
 /**
@@ -102,7 +106,10 @@ export async function upgradePackageEntries(
   const upgrades = [];
   for (const { eco, name, updated } of old) {
     const adapter = ADAPTERS[eco];
-    const manifests = await listManifests(env, eco, name, adapter.compareVersions);
+    // Keys are shared by packages whose names encode alike: only this package's manifests count.
+    const manifests = (await listManifests(env, eco, name, adapter.compareVersions)).filter((m) =>
+      ownsManifest(adapter, name, m),
+    );
     if (manifests.length === 0) continue;
     upgrades.push({
       eco,
@@ -116,13 +123,15 @@ export async function upgradePackageEntries(
 
 /** Runs the hourly cleanup at `now`. */
 export async function cleanup(env: CronEnv, now: Date = new Date()): Promise<CleanupResult> {
-  const [staging, auth, upgraded] = await Promise.all([
+  const [staging, auth, upgraded, repaired] = await Promise.all([
     cleanupStaging(env, now),
     cleanupSecrets(env, now),
     upgradePackageEntries(env),
+    repairPackages(env, now),
   ]);
   return {
     upgradedPackages: upgraded,
+    repairedPackages: repaired,
     staleUploads: staging.uploads,
     stagingObjects: staging.objects,
     expiredSecrets: auth.secrets,

@@ -47,6 +47,17 @@ export function encodePackageName(name: string): string {
 const FLAT_NAMES: ReadonlySet<Eco> = new Set<Eco>(["cargo", "nuget", "swift", "maven"]);
 
 /**
+ * Whether the encoded name of a package may be another package's too. In the slash-named
+ * ecosystems `/` becomes `__`, so `@a__b/c` and `@a/b__c` share keys. A key decodes in more
+ * than one way only when `__` occurs at more than one position, overlapping runs counted
+ * (`___`, or `__` twice: `@a__b__c`, `a___b`); with a single position the `/` must be there.
+ * Flat ecosystems encode nothing.
+ */
+export function mayShareKeys(eco: Eco, encoded: string): boolean {
+  return !FLAT_NAMES.has(eco) && /___|__.*__/.test(encoded);
+}
+
+/**
  * Reverses {@link encodePackageName}. Composer and npm names contain exactly one `/`, so only
  * the first `__` is turned back into `/`; cargo, NuGet, swift (`scope.name`) and maven
  * (`group:artifact`) names never contain `/` and are returned as they are (they may contain
@@ -115,8 +126,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 async function readJson(env: StorageEnv, key: string): Promise<unknown> {
   const object = await env.R2_BUCKET.get(key);
   if (object === null) return null;
+  // A body that cannot be read is a failure to report, not a missing or malformed object.
+  const text = await object.text();
   try {
-    return JSON.parse(await object.text()) as unknown;
+    return JSON.parse(text) as unknown;
   } catch {
     return null;
   }
@@ -292,15 +305,79 @@ export async function listManifests(
   name: string,
   compare: (a: string, b: string) => number = compareVersionStrings,
 ): Promise<Manifest[]> {
+  return (await listManifestsWithFingerprint(env, eco, name, compare)).manifests;
+}
+
+/** The listed manifest objects of a package (sorted by key), from one listing. */
+async function listManifestObjects(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+): Promise<{ key: string; etag: string }[]> {
   const prefix = packagePrefix(eco, name);
-  const keys = (await listAll(env, prefix))
-    .map((o) => o.key)
-    .filter((key) => {
-      const rest = key.slice(prefix.length).split("/");
+  return (await listAll(env, prefix))
+    .filter((o) => {
+      const rest = o.key.slice(prefix.length).split("/");
       return rest.length === 2 && rest[1] === MANIFEST_FILE;
-    });
-  const values = await Promise.all(keys.map((key) => readJson(env, key)));
-  return values.filter(isManifest).sort((a, b) => compare(a.version, b.version));
+    })
+    .map((o) => ({ key: o.key, etag: o.etag }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+function fingerprintOf(objects: readonly { key: string; etag: string }[]): string {
+  return objects.map((o) => `${o.key}@${o.etag}`).join("\n");
+}
+
+/**
+ * Like {@link listManifests}, with a fingerprint of what was read: the keys of a listing made
+ * BEFORE the reads, with the etags of the objects the reads returned. Compared with a later
+ * {@link manifestFingerprint}, it tells whether any manifest was added, removed or rewritten
+ * since the listing. `keys` are the manifest keys that were present when read, valid or not
+ * (a key whose read found nothing is left out). Read errors are thrown; only a body that is
+ * not JSON counts as an invalid manifest.
+ */
+export async function listManifestsWithFingerprint(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+  compare: (a: string, b: string) => number = compareVersionStrings,
+): Promise<{ manifests: Manifest[]; fingerprint: string; keys: string[] }> {
+  const objects = await listManifestObjects(env, eco, name);
+  // The fingerprint is made of the etags of the objects the reads returned (R2 etags are
+  // content hashes), not of the listing's: a manifest rewritten between the listing and its
+  // read must not be taken for the one listed.
+  const read = await Promise.all(
+    objects.map(async ({ key }) => {
+      const object = await env.R2_BUCKET.get(key);
+      if (object === null) return null;
+      const text = await object.text();
+      let value: unknown = null;
+      try {
+        value = JSON.parse(text) as unknown;
+      } catch {
+        // Not JSON: no manifest, but the key still takes part in the fingerprint.
+      }
+      return { key, etag: object.etag, value };
+    }),
+  );
+  const present = read.filter((r) => r !== null);
+  return {
+    manifests: present
+      .map((r) => r.value)
+      .filter(isManifest)
+      .sort((a, b) => compare(a.version, b.version)),
+    fingerprint: fingerprintOf(present),
+    keys: present.map((r) => r.key),
+  };
+}
+
+/** The fingerprint of the manifests of a package from a fresh listing (no manifest is read). */
+export async function manifestFingerprint(
+  env: StorageEnv,
+  eco: Eco,
+  name: string,
+): Promise<string> {
+  return fingerprintOf(await listManifestObjects(env, eco, name));
 }
 
 /**
@@ -362,13 +439,36 @@ export async function readIndex(env: StorageEnv, key: string): Promise<StoredInd
   };
 }
 
-/** Writes generated index files (unconditionally; they are always derived from manifests). */
-export async function writeIndexFiles(env: StorageEnv, files: readonly IndexFile[]): Promise<void> {
-  await Promise.all(
-    files.map((f) =>
-      env.R2_BUCKET.put(f.key, f.body, { httpMetadata: { contentType: f.contentType } }),
-    ),
+/**
+ * Writes generated index files (they are always derived from manifests). With `skipUnchanged`
+ * a file whose stored body and content type already match is not written. Returns how many
+ * files were written.
+ */
+export async function writeIndexFiles(
+  env: StorageEnv,
+  files: readonly IndexFile[],
+  options: { skipUnchanged?: boolean } = {},
+): Promise<number> {
+  // Every file is settled before a failure is reported: a write still in flight must not land
+  // after the caller has treated the round as over (a repair marker consumed or written).
+  const results = await Promise.allSettled(
+    files.map(async (f) => {
+      if (options.skipUnchanged === true) {
+        const stored = await readIndex(env, f.key);
+        if (stored !== null && stored.body === f.body && stored.contentType === f.contentType) {
+          return 0;
+        }
+      }
+      await env.R2_BUCKET.put(f.key, f.body, { httpMetadata: { contentType: f.contentType } });
+      return 1;
+    }),
   );
+  let written = 0;
+  for (const result of results) {
+    if (result.status === "rejected") throw result.reason;
+    written += result.value;
+  }
+  return written;
 }
 
 /**
@@ -589,15 +689,43 @@ export async function readPackagesMeta(env: StorageEnv): Promise<PackagesMeta> {
   return normaliseMeta(await readJson(env, PACKAGES_META_KEY));
 }
 
-/** Sets (adds or replaces) the entry of one package. */
+/**
+ * Sets (adds or replaces) the entry of one package. With `touch` given (a rebuild from the
+ * manifests): when `touch` is false and the stored entry equals the new one except for
+ * `updated`, the stored entry is kept (nothing is written); otherwise the entry is set with the
+ * later of the stored and the new `updated` (RFC 3339 in UTC with a fixed layout, so strings
+ * compare as instants), so overlapping rebuilds never move it backwards.
+ *
+ * `notBefore` (RFC 3339) is a floor for the stored `updated`, for a caller that removed a newer
+ * entry earlier and puts the package back: it is enforced even when the rest of the entry
+ * matches (the stored entry is kept only when its `updated` is already at or after the floor)
+ * and when there is no stored entry.
+ */
 export function addPackageToMeta(
   env: StorageEnv,
   eco: Eco,
   name: string,
   entry: PackageMetaEntry,
+  options: { touch?: boolean; notBefore?: string } = {},
 ): Promise<PackagesMeta> {
+  const floor = options.notBefore;
   return updateMeta(env, (meta) => {
-    meta[eco][name] = toMetaEntry(entry);
+    const next = toMetaEntry(entry);
+    if (floor !== undefined && next.updated < floor) next.updated = floor;
+    const current = meta[eco][name];
+    if (options.touch !== undefined && current !== undefined) {
+      const same =
+        JSON.stringify({ ...current, updated: "" }) === JSON.stringify({ ...next, updated: "" });
+      if (same && !options.touch) {
+        if (floor === undefined || current.updated >= floor) return;
+        // Nothing but the floor differs: the entry takes the floor, not the time of the rebuild.
+        next.updated = floor;
+        meta[eco][name] = next;
+        return;
+      }
+      if (current.updated > next.updated) next.updated = current.updated;
+    }
+    meta[eco][name] = next;
   });
 }
 
@@ -643,19 +771,40 @@ export async function upgradePackagesMeta(
   return replaced;
 }
 
-/** Removes the entry of one package (a no-op when it is not listed). */
-export function removePackageFromMeta(
+/**
+ * Removes the entry of one package (a no-op when it is not listed) and returns the entry it
+ * removed, so that a caller restoring the package later can keep its `updated` from going back.
+ */
+export async function removePackageFromMeta(
   env: StorageEnv,
   eco: Eco,
   name: string,
-): Promise<PackagesMeta> {
-  return updateMeta(env, (meta) => {
+): Promise<PackageMetaEntry | undefined> {
+  let removed: PackageMetaEntry | undefined;
+  await updateMeta(env, (meta) => {
+    // The update may run several times; only the last run is the one that was written.
+    removed = meta[eco][name];
     meta[eco] = Object.fromEntries(Object.entries(meta[eco]).filter(([n]) => n !== name));
   });
+  return removed;
 }
 
 function rfc3339(date: Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/**
+ * The name a manifest under an ambiguous prefix says it has (its keys may decode to another
+ * package's name), or the decoded name when the manifest is missing, not JSON, invalid or not of
+ * this prefix. A body that cannot be read throws, like every other read of the scan: the
+ * decoded name may be another package's, and a rebuild must not record it.
+ */
+async function ownName(env: StorageEnv, key: string, encoded: string, eco: Eco): Promise<string> {
+  const decoded = decodePackageName(encoded, eco);
+  const value = await readJson(env, key);
+  // Non-flat ecosystems have no `storedName`: the manifest's name is the stored name.
+  if (isManifest(value) && encodePackageName(value.name) === encoded) return value.name;
+  return decoded;
 }
 
 /** The entries of one ecosystem computed from the listing of its manifests. */
@@ -665,7 +814,9 @@ async function scanPackages(env: StorageEnv, eco: Eco): Promise<Record<string, P
   for (const object of await listAll(env, prefix)) {
     const parts = object.key.slice(prefix.length).split("/");
     if (parts.length !== 3 || parts[2] !== MANIFEST_FILE || !parts[0]) continue;
-    const name = decodePackageName(parts[0], eco);
+    const name = mayShareKeys(eco, parts[0])
+      ? await ownName(env, object.key, parts[0], eco)
+      : decodePackageName(parts[0], eco);
     const entry = found.get(name);
     if (entry === undefined) found.set(name, { versions: 1, updated: object.uploaded });
     else {
@@ -919,6 +1070,24 @@ export interface StagingResult {
   committedAt: string;
   /** The response body, returned again on a repeated `commit`. */
   response: Record<string, unknown>;
+  /**
+   * `false` while the derived state (index, graph, meta) of the commit is not rebuilt yet;
+   * absent means settled.
+   */
+  settled?: boolean;
+  /**
+   * Digests computed while promoting that the manifest may not hold yet (only on a pending
+   * result), by file name. Each carries the SHA-256 of the bytes it was computed from, so a
+   * resume applies it only to a file with the same bytes.
+   */
+  digests?: Record<string, StagedDigests>;
+}
+
+/** The extra digests of one promoted file and the SHA-256 of the bytes they belong to. */
+export interface StagedDigests {
+  sha256: string;
+  /** Lower-case hex by algorithm. */
+  digests: Record<string, string>;
 }
 
 function isStagingMeta(value: unknown): value is StagingMeta {
@@ -945,7 +1114,17 @@ function isStagingResult(value: unknown): value is StagingResult {
     isRecord(value) &&
     typeof value.publishedBy === "string" &&
     typeof value.committedAt === "string" &&
-    isRecord(value.response)
+    isRecord(value.response) &&
+    (value.settled === undefined || typeof value.settled === "boolean") &&
+    (value.digests === undefined ||
+      (isRecord(value.digests) &&
+        Object.values(value.digests).every(
+          (d) =>
+            isRecord(d) &&
+            typeof d.sha256 === "string" &&
+            isRecord(d.digests) &&
+            Object.values(d.digests).every((h) => typeof h === "string"),
+        )))
   );
 }
 
@@ -1118,7 +1297,9 @@ export async function deleteStaging(env: StorageEnv, uploadId: string): Promise<
 
 /**
  * Upload ids whose staging prefix is older than `olderThan`: by `createdAt` of `meta.json`, or,
- * when the meta is missing or unreadable, by the newest `uploaded` of the prefix's objects.
+ * when the meta is missing or not JSON, by the newest `uploaded` of the prefix's objects. An
+ * upload whose meta body cannot be read is skipped in this run (it is not counted as stale), so
+ * that it cannot make the whole cleanup fail; the next run tries it again.
  */
 export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promise<string[]> {
   const groups = new Map<string, { newest: Date; hasMeta: boolean }>();
@@ -1134,7 +1315,14 @@ export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promis
   }
   const stale: string[] = [];
   for (const [uploadId, group] of groups) {
-    const meta = group.hasMeta ? await readStagingMeta(env, uploadId) : null;
+    let meta: StagingMeta | null = null;
+    if (group.hasMeta) {
+      try {
+        meta = await readStagingMeta(env, uploadId);
+      } catch {
+        continue;
+      }
+    }
     const created = meta === null ? NaN : Date.parse(meta.createdAt);
     const age = Number.isNaN(created) ? group.newest.getTime() : created;
     if (age < olderThan.getTime()) stale.push(uploadId);

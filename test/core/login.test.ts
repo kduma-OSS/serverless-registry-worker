@@ -676,7 +676,7 @@ describe("fresh one-time codes for publishing", () => {
 
   it("is needed for a yank and a delete like for a publish", async () => {
     const entry = await entryWith(true);
-    for (const purpose of ["yank", "delete"] as const) {
+    for (const purpose of ["yank", "unyank", "delete"] as const) {
       const session = { purpose, nonce: "n", exp: 0 };
       expect(needsFreshTotp(session, entry, now / 1000 - 60, now)).toBe(false);
       expect(needsFreshTotp(session, entry, undefined, now)).toBe(true);
@@ -696,6 +696,24 @@ async function makeAdmin(): Promise<Made> {
   const created = await createCredential(
     env,
     { project, kind: "admin", secret: { type: "login", password: PASSWORD } },
+    NOW,
+  );
+  const record = await getCredential(env, project, { fresh: true });
+  if (record === null) throw new Error("missing credential");
+  return { record, entryId: created.credential.auth[0]?.id ?? "" };
+}
+
+/** A credential with one role and a login secret, granted `acme/*` for that role. */
+async function makeWith(role: "yank" | "delete", pattern: string): Promise<Made> {
+  const project = unique(`${role}er`);
+  const created = await createCredential(
+    env,
+    {
+      project,
+      roles: [role],
+      [`${role}_grants`]: [{ eco: "composer", package: pattern, versions: "*" }],
+      secret: { type: "login", password: PASSWORD },
+    },
     NOW,
   );
   const record = await getCredential(env, project, { fresh: true });
@@ -723,6 +741,62 @@ describe("yank and delete logins", () => {
       { op: "delete", eco: "composer", package: "acme/lib" },
       { op: "delete", ...version },
     ]);
+  });
+
+  it("accepts the unyank purpose, with a version and a yank role check", async () => {
+    const unyank = await sessionOf({ purpose: "unyank", scopes: [version, version] });
+    expect(unyank.purpose).toBe("unyank");
+    expect(unyank.ops).toEqual([{ op: "unyank", ...version }]);
+    await expect(
+      createLoginSession(
+        env,
+        { purpose: "unyank", scopes: [{ eco: "composer", package: "acme/lib" }] },
+        URL_BASE,
+        NOW,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      createLoginSession(env, { purpose: "restore", scopes: [version] }, URL_BASE, NOW),
+    ).rejects.toThrow(/`unyank`/);
+  });
+
+  it("approves an unyank by the yank role, not by delete alone", async () => {
+    const session = await sessionOf({ purpose: "unyank", scopes: [version] });
+    const yanker = await makeWith("yank", "acme/*");
+    const deleter = await makeWith("delete", "acme/*");
+    const admin = await makeAdmin();
+    expect(approvalProblem(env, session, yanker.record)).toBeNull();
+    expect(approvalProblem(env, session, admin.record)).toBeNull();
+    expect(approvalProblem(env, session, deleter.record)).toBe(
+      "This login cannot unyank: it belongs to a credential that has neither the admin nor the yank role.",
+    );
+    const outside = await makeWith("yank", "other/*");
+    expect(approvalProblem(env, session, outside.record)).toContain("grants do not allow");
+  });
+
+  it("issues an unyank token that carries the yank role, not the operation", async () => {
+    const { record, entryId } = await makeWith("yank", "acme/*");
+    const created = await createLoginSession(
+      env,
+      { purpose: "unyank", scopes: [version] },
+      URL_BASE,
+      NOW,
+    );
+    const session = (await readLoginSession(env, created.session, NOW)) as LoginSession;
+    expect(await decideLoginSession(env, session, record, entryId, true, NOW)).toBe(true);
+    const result = await pollLoginSession(
+      env,
+      { session: created.session, poll_token: created.poll_token },
+      NOW,
+    );
+    if (result.status !== "approved") throw new Error("not approved");
+    expect(result.issued.kind).toBe("yank");
+    const secret = result.issued.token.slice(record.project.length + 4);
+    expect(await verifyLoginToken(env, record, secret, NOW.getTime())).toEqual({
+      entryId,
+      roles: ["yank"],
+      ops: [{ op: "unyank", ...version }],
+    });
   });
 
   it("is approved only by a credential with the admin role", async () => {
@@ -791,6 +865,19 @@ describe("yank and delete logins", () => {
     expect(allow("yank", "composer", "acme/lib", "not/a/version")).toBe(false);
   });
 
+  it("does not let a yank approve an unyank, nor the other way round", () => {
+    const yankOp = {
+      op: "yank" as const,
+      eco: "composer" as const,
+      package: "a/b",
+      version: "1.0.0",
+    };
+    const unyankOp = { ...yankOp, op: "unyank" as const };
+    expect(opsAllow(env, [yankOp], "unyank", "composer", "a/b", "1.0.0")).toBe(false);
+    expect(opsAllow(env, [unyankOp], "yank", "composer", "a/b", "1.0.0")).toBe(false);
+    expect(opsAllow(env, [unyankOp], "unyank", "composer", "a/b", "1.0.0")).toBe(true);
+  });
+
   it("rejects a token that mixes scopes and operations, or has a yank without a version", async () => {
     const { record, entryId } = await makeAdmin();
     const secretOf = async (scopes?: unknown, ops?: unknown) => {
@@ -812,6 +899,22 @@ describe("yank and delete logins", () => {
       await verifyLoginToken(env, record, await secretOf([version], [op]), NOW.getTime()),
     ).toBeNull();
     const noVersion = { op: "yank", eco: "composer", package: "acme/lib" };
+    expect(
+      await verifyLoginToken(
+        env,
+        record,
+        await secretOf(undefined, [{ ...noVersion, op: "unyank" }]),
+        NOW.getTime(),
+      ),
+    ).toBeNull();
+    expect(
+      await verifyLoginToken(
+        env,
+        record,
+        await secretOf(undefined, [{ ...op, op: "unyank" }]),
+        NOW.getTime(),
+      ),
+    ).not.toBeNull();
     expect(
       await verifyLoginToken(env, record, await secretOf(undefined, [noVersion]), NOW.getTime()),
     ).toBeNull();

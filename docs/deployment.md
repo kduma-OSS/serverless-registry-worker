@@ -467,8 +467,8 @@ login)"`); with `--publish composer:acme/sdk@1.4.0` (repeatable) it issues a pub
 - `sreg auth <eco> --login` writes a pull token into the package manager's credentials file,
   `sreg <eco> publish --login` publishes one version, `sreg generic get --login` downloads
   one file.
-- `sreg yank <eco> <name> <version> --login` and `sreg delete <eco> <name> <version|--all>
---login` ask an `admin` credential with a login secret to approve one yank or delete in the
+- `sreg yank <eco> <name> <version> --login`, `sreg unyank <eco> <name> <version> --login` and `sreg delete <eco> <name> <version|--all>
+--login` ask an `admin` credential with a login secret to approve one yank, unyank or delete in the
   browser (a delete is shown with a warning) and use the resulting 15-minute token for that
   operation only. In GitHub Actions `--oidc` works for an `admin` credential with a matching
   `gh` entry.
@@ -776,7 +776,8 @@ would only become worthwhile if the registry needed queries such as search or re
 **R2 is the source of truth.** Each version is a `manifest.json` and its files under
 `<eco>/pkg/<name>/<version>/`. Everything else in the bucket is derived from the manifests:
 the indexes under `<eco>/index/`, `_meta/packages.json` and the dependency graphs
-`_meta/deps/<eco>.json`. **The manifests are the only
+`_meta/deps/<eco>.json`. The repair markers under `_meta/repair/` and `_meta/repair-cursor.json`
+are transient (the hourly cleanup consumes them) and need no backup. **The manifests are the only
 durable data contract** – future releases may change index formats, but they will always read
 the manifests.
 

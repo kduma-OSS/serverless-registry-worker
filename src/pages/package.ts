@@ -4,8 +4,8 @@
  * yanked marker and the number of files), the dependencies its grant opens transitively (for
  * an admin those of every version; collapsed, omitted when there are none) and the ready-to-paste configuration for this package
  * with copy buttons (collapsed; alternatives such as two ways to authenticate in a chooser). For an admin the same page also manages the
- * package: "Yank" and "Delete" on every version, "Reindex" in the header and "Delete package"
- * (typing its name) in the danger zone, all `fetch` calls to `/api/v1` made by `public/app.js`.
+ * package: "Yank" (or "Unyank" on a yanked version) and "Delete" on every version, "Reindex" in
+ * the header and "Delete package" (typing its name) in the danger zone, all `fetch` calls to `/api/v1` made by `public/app.js`.
  */
 
 import type { Snippet } from "../adapters/types";
@@ -46,7 +46,7 @@ export interface PackagePageData extends PackageDetails {
   /** Show the admin actions. */
   admin?: boolean;
   /**
-   * Which versions the viewer may yank and delete, and whether the whole package: an admin
+   * Which versions the viewer may yank, unyank and delete, and whether the whole package: an admin
    * everything, a `yank` or `delete` credential what its grants cover. Absent: derived from
    * `admin`.
    */
@@ -65,10 +65,12 @@ export interface PackagePageData extends PackageDetails {
 
 type Version = PackageView["versions"][number];
 
-/** What the viewer may yank and delete on a package page. */
+/** What the viewer may yank, unyank, delete and deprecate on a package page. */
 export interface PackageActions {
   /** The versions that may be yanked. */
   yank: readonly string[];
+  /** The versions that may be unyanked (the same rule as `yank`: the `yank` role). */
+  unyank: readonly string[];
   /** The versions that may be deleted. */
   delete: readonly string[];
   /** The versions whose deprecation may be set or removed. */
@@ -80,13 +82,23 @@ export interface PackageActions {
 /** An admin may do everything with every version. */
 export function allActions(view: PackageView): PackageActions {
   const versions = view.versions.map((v) => v.version);
-  return { yank: versions, delete: versions, deprecate: versions, deletePackage: true };
+  return {
+    yank: versions,
+    unyank: versions,
+    delete: versions,
+    deprecate: versions,
+    deletePackage: true,
+  };
 }
 
 /**
- * The "Actions" cell of one version: "Yank" and "Delete", right-aligned. A yanked version has
- * an invisible placeholder where "Yank" would be, so the dates and "Delete" of every row line
- * up. Deleting the last version opens the package list.
+ * The "Actions" cell of one version: "Yank" or "Unyank", "Deprecate" or "Undeprecate", and
+ * "Delete", right-aligned. A version that is not yanked offers "Yank", a yanked one "Unyank", both
+ * in the same slot; likewise "Deprecate" and "Undeprecate" share a slot, shown only when the viewer
+ * may deprecate some version of the package. Where the viewer may do neither in a slot, an
+ * invisible placeholder fills it, so the dates and the buttons of every row line up (the slots
+ * have a minimum width in `app.css`, as "Unyank" and "Undeprecate" are the wider labels).
+ * Deleting the last version opens the package list.
  */
 function versionActions(
   view: PackageView,
@@ -96,33 +108,54 @@ function versionActions(
 ): SafeHtml {
   const url = apiPath("packages", view.eco, view.name, v.version);
   const label = `${view.name} ${v.version}`;
-  const yank =
-    v.yanked || !actions.yank.includes(v.version)
-      ? markup`<span class="button secondary small action-placeholder" aria-hidden="true">Yank</span>`
-      : apiButton(
+  const placeholder = markup`<span class="button secondary small action-placeholder" aria-hidden="true">Yank</span>`;
+  const yank = v.yanked
+    ? actions.unyank.includes(v.version)
+      ? apiButton(
+          "Unyank",
+          "POST",
+          `${url}/unyank`,
+          { message: `Unyank ${label}? It is offered for new installs again.` },
+          { ariaLabel: `Unyank ${label}` },
+        )
+      : placeholder
+    : actions.yank.includes(v.version)
+      ? apiButton(
           "Yank",
           "POST",
           `${url}/yank`,
           { message: `Yank ${label}? It disappears from the indexes; lockfiles keep working.` },
           { ariaLabel: `Yank ${label}` },
-        );
-  const deprecate = actions.deprecate.includes(v.version)
-    ? v.deprecated === undefined
-      ? apiButton(
-          "Deprecate",
-          "POST",
-          `${url}/deprecate`,
-          { message: `Deprecate ${label}?` },
-          { ariaLabel: `Deprecate ${label}`, prompt: "Message shown to clients that install it:" },
         )
-      : apiButton(
-          "Undeprecate",
-          "DELETE",
-          `${url}/deprecate`,
-          { message: `Remove the deprecation of ${label}?` },
-          { ariaLabel: `Remove the deprecation of ${label}` },
-        )
-    : "";
+      : placeholder;
+  // The deprecate slot is there only when the viewer may deprecate some version of the package.
+  const deprecateSlot =
+    actions.deprecate.length === 0
+      ? ""
+      : !actions.deprecate.includes(v.version)
+        ? markup`<span class="button secondary small action-deprecate action-placeholder" aria-hidden="true">Deprecate</span>`
+        : v.deprecated === undefined
+          ? apiButton(
+              "Deprecate",
+              "POST",
+              `${url}/deprecate`,
+              { message: `Deprecate ${label}?` },
+              {
+                style: "secondary small action-deprecate",
+                ariaLabel: `Deprecate ${label}`,
+                prompt: "Message shown to clients that install it:",
+              },
+            )
+          : apiButton(
+              "Undeprecate",
+              "DELETE",
+              `${url}/deprecate`,
+              { message: `Remove the deprecation of ${label}?` },
+              {
+                style: "secondary small action-deprecate",
+                ariaLabel: `Remove the deprecation of ${label}`,
+              },
+            );
   const last = view.versions.length === 1 ? { next: home } : {};
   const remove = actions.delete.includes(v.version)
     ? apiButton(
@@ -133,7 +166,7 @@ function versionActions(
         { style: "danger small", ariaLabel: `Delete ${label}`, ...last },
       )
     : markup`<span class="button danger small action-placeholder" aria-hidden="true">Delete</span>`;
-  return markup`\n<span class="row-actions version-actions" role="group" aria-label="Actions">${deprecate}${yank}${remove}</span>`;
+  return markup`\n<span class="row-actions version-actions" role="group" aria-label="Actions">${yank}${deprecateSlot}${remove}</span>`;
 }
 
 function versionList(
@@ -143,7 +176,10 @@ function versionList(
   home: string,
 ): SafeHtml {
   const manage =
-    actions.yank.length > 0 || actions.delete.length > 0 || actions.deprecate.length > 0;
+    actions.yank.length > 0 ||
+    actions.unyank.length > 0 ||
+    actions.delete.length > 0 ||
+    actions.deprecate.length > 0;
   const items = view.versions.map(
     (v) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
@@ -251,7 +287,9 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
   const canRead = data.canRead !== false;
   const actions =
     data.actions ??
-    (admin ? allActions(view) : { yank: [], delete: [], deprecate: [], deletePackage: false });
+    (admin
+      ? allActions(view)
+      : { yank: [], unyank: [], delete: [], deprecate: [], deletePackage: false });
   const home = homeHref(ctx);
   const reindex = admin
     ? markup`<div class="pkg-header-actions">${apiButton(

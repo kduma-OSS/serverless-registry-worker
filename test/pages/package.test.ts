@@ -64,6 +64,50 @@ describe("catalog helpers", () => {
   });
 });
 
+describe("packagePage actions", () => {
+  const all = {
+    yank: ["1.2.0", "1.1.0"],
+    unyank: ["1.2.0", "1.1.0"],
+    delete: [],
+    deprecate: [],
+    deletePackage: false,
+  };
+
+  it("offers Unyank on a yanked version, posting to /unyank, and Yank on the others", () => {
+    const page = packagePage(ctx, { view: sdk, snippets, actions: all });
+    expect(page).toContain(
+      'data-api-method="POST" data-api-url="/api/v1/packages/composer/acme%2Fsdk/1.1.0/unyank"',
+    );
+    expect(page).toContain(">Unyank</button>");
+    expect(page).toContain('aria-label="Unyank acme/sdk 1.1.0"');
+    expect(page).toContain("Unyank acme/sdk 1.1.0? It is offered for new installs again.");
+    expect(page).not.toContain("1.1.0/yank");
+    expect(page).toContain("/packages/composer/acme%2Fsdk/1.2.0/yank");
+    expect(page).not.toContain("1.2.0/unyank");
+  });
+
+  it("keeps an invisible placeholder where the viewer may neither yank nor unyank", () => {
+    const page = packagePage(ctx, {
+      view: sdk,
+      snippets,
+      actions: { yank: [], unyank: [], delete: ["1.1.0"], deprecate: [], deletePackage: false },
+    });
+    expect(page).not.toContain("/unyank");
+    expect(page).not.toContain("/yank");
+    expect(page.match(/action-placeholder/g)).toHaveLength(2 + 1);
+  });
+
+  it("shows Unyank to a viewer who may unyank only", () => {
+    const page = packagePage(ctx, {
+      view: sdk,
+      snippets,
+      actions: { yank: [], unyank: ["1.1.0"], delete: [], deprecate: [], deletePackage: false },
+    });
+    expect(page).toContain("1.1.0/unyank");
+    expect(page).not.toContain("/yank");
+  });
+});
+
 describe("packagePage", () => {
   it("shows breadcrumbs, the badge, the name and the latest version", () => {
     const page = packagePage(ctx, { view: sdk, snippets });
@@ -117,7 +161,13 @@ describe("packagePage", () => {
     const page = packagePage(ctx, {
       view,
       snippets,
-      actions: { yank: [], delete: [], deprecate: ["1.2.0", "1.1.0"], deletePackage: false },
+      actions: {
+        yank: [],
+        unyank: [],
+        delete: [],
+        deprecate: ["1.2.0", "1.1.0"],
+        deletePackage: false,
+      },
     });
     expect(page).toContain("Remove the deprecation of acme/sdk 1.2.0");
     expect(page).toContain('aria-label="Deprecate acme/sdk 1.1.0"');

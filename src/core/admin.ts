@@ -43,21 +43,15 @@ import {
 import { ValidationError } from "./errors";
 import { syncGhRepoIndex } from "./ghindex";
 import { validateGrants } from "./grants";
-import { rebuildIndex } from "./publish";
+import { ownsManifest } from "./identity";
+import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
 import {
-  addPackageToMeta,
-  packageMetaEntry,
-  deleteIndexFiles,
   deleteVersion as deleteVersionObjects,
   isManifest,
   listManifests,
   manifestKey,
   readManifest,
   readPackagesMeta,
-  removePackageFromMeta,
-  removeVersionDeps,
-  replacePackageDeps,
-  setVersionDeps,
   updateJson,
 } from "./storage";
 import { parseTimestamp, rfc3339 } from "./time";
@@ -121,28 +115,85 @@ function storedName(adapter: Adapter, name: string): string {
   return adapter.storedName?.(name) ?? name;
 }
 
-/** Updates (or, without versions, removes) the package's meta entry from its manifests. */
-async function refreshMeta(
-  env: PackageAdminEnv,
-  adapter: Adapter,
-  name: string,
-  manifests: readonly Manifest[],
-  now: Date,
-): Promise<void> {
-  if (manifests.length === 0) await removePackageFromMeta(env, adapter.eco, name);
-  else {
-    await addPackageToMeta(
-      env,
-      adapter.eco,
-      name,
-      packageMetaEntry(adapter, manifests, rfc3339(now)),
-    );
-  }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Packages
 // ---------------------------------------------------------------------------------------------
+
+/** The keys of the index files of a package, from one of its manifests. */
+function indexKeysOf(adapter: Adapter, name: string, m: Manifest, publicUrl: string): string[] {
+  return adapter.buildIndex(name, [m], { publicUrl }).map((f) => f.key);
+}
+
+/**
+ * Leaves a fresh repair marker after deleting the objects failed; failing to is ignored, the
+ * caller reports its own error. The marker has no time: if nothing was deleted nothing changed,
+ * and if some objects were, the rebuilt entry differs anyway, so `updated` moves without a floor.
+ */
+async function markBestEffort(
+  env: PackageAdminEnv,
+  eco: Eco,
+  name: string,
+  publicUrl: string,
+  indexKeys: readonly string[],
+  now: Date,
+): Promise<void> {
+  try {
+    await writeRepairMarker(env, eco, name, publicUrl, indexKeys, now);
+  } catch {
+    // Best effort.
+  }
+}
+
+/** Removes a marker whose work is done; a leftover is settled and removed by the hourly repair. */
+async function deleteMarkerBestEffort(env: PackageAdminEnv, markerKey: string): Promise<void> {
+  try {
+    await deleteRepairMarker(env, markerKey);
+  } catch {
+    // Best effort: the delete itself has succeeded.
+  }
+}
+
+/** Sets `manifest.yanked` of a version and rebuilds everything derived from the manifests. */
+async function setYanked(
+  env: PackageAdminEnv,
+  eco: string,
+  rawName: string,
+  rawVersion: string,
+  yanked: boolean,
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string } & PackageVersion> {
+  const adapter = requireAdapter(env, eco);
+  const version = requireVersion(adapter, rawVersion);
+  const name = storedName(adapter, rawName);
+  let changed = false;
+  const manifest = await updateJson<Manifest>(
+    env,
+    manifestKey(adapter.eco, name, version),
+    (current) => {
+      // A manifest under the key that names another package is an alias: refuse it unchanged.
+      if (current === null || !ownsManifest(adapter, name, current, version)) {
+        throw notFound("Version not found.");
+      }
+      // Already in the requested state: `current` is returned, so nothing is written. The
+      // last invocation is the one that was written (or skipped).
+      changed = current.yanked !== yanked;
+      return current.yanked === yanked ? current : { ...current, yanked };
+    },
+    { isValid: isManifest },
+  );
+  // The entry only holds the newest version's flag, so a change to another version is
+  // recorded by `updated` as well (`touch`).
+  const settled = await settlePackage(env, adapter, name, { publicUrl }, now, {
+    target: { version },
+    deps: "target",
+    touch: changed,
+    indexKeys: indexKeysOf(adapter, name, manifest, publicUrl),
+    marker: changed ? "always" : "written",
+  });
+  if (!settled.targetPresent) throw notFound("Version not found.");
+  return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+}
 
 /** `POST /api/v1/packages/<eco>/<name>/<version>/yank` (idempotent). */
 export async function yank(
@@ -153,24 +204,19 @@ export async function yank(
   now: Date,
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
-  const adapter = requireAdapter(env, eco);
-  const version = requireVersion(adapter, rawVersion);
-  const name = storedName(adapter, rawName);
-  const manifest = await updateJson<Manifest>(
-    env,
-    manifestKey(adapter.eco, name, version),
-    (current) => {
-      if (current === null) throw notFound("Version not found.");
-      return current.yanked ? current : { ...current, yanked: true };
-    },
-    { isValid: isManifest },
-  );
-  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
-  // Yanked versions stay in the graph unmarked (they keep taking part in transitive access);
-  // setting the entry again only repairs a graph that missed the version.
-  await setVersionDeps(env, adapter.eco, name, version, adapter.dependencies(manifest));
-  await refreshMeta(env, adapter, name, manifests, now);
-  return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
+  return setYanked(env, eco, rawName, rawVersion, true, now, publicUrl);
+}
+
+/** `POST /api/v1/packages/<eco>/<name>/<version>/unyank` (idempotent): the reverse of yank. */
+export async function unyank(
+  env: PackageAdminEnv,
+  eco: string,
+  rawName: string,
+  rawVersion: string,
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string } & PackageVersion> {
+  return setYanked(env, eco, rawName, rawVersion, false, now, publicUrl);
 }
 
 /** The longest deprecation message accepted. */
@@ -210,8 +256,14 @@ export async function deprecate(
     },
     { isValid: isManifest },
   );
-  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
-  await refreshMeta(env, adapter, name, manifests, now);
+  const settled = await settlePackage(env, adapter, name, { publicUrl }, now, {
+    target: { version },
+    deps: "target",
+    touch: true,
+    indexKeys: indexKeysOf(adapter, name, manifest, publicUrl),
+    marker: "always",
+  });
+  if (!settled.targetPresent) throw notFound("Version not found.");
   return { eco: adapter.eco, name, ...toPackageVersion(manifest) };
 }
 
@@ -228,18 +280,32 @@ export async function deleteVersion(
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
   const manifest = await readManifest(env, adapter.eco, name, version);
-  if (manifest === null) throw notFound("Version not found.");
-  await deleteVersionObjects(env, adapter.eco, name, version);
-  const ctx = { publicUrl };
-  const manifests = await rebuildIndex(env, adapter, name, ctx);
-  if (manifests.length === 0) {
-    await deleteIndexFiles(
-      env,
-      adapter.buildIndex(name, [manifest], ctx).map((f) => f.key),
-    );
+  if (manifest === null || !ownsManifest(adapter, name, manifest, version)) {
+    throw notFound("Version not found.");
   }
-  await removeVersionDeps(env, adapter.eco, name, version);
-  await refreshMeta(env, adapter, name, manifests, now);
+  // A retry of this delete answers 404, so if anything fails once the manifest may be gone,
+  // only a marker can still repair the derived state. The one written first covers an isolate
+  // that dies mid-request; the hourly repair may consume it while this request still runs, so
+  // a failure leaves a fresh marker as well (duplicates are harmless).
+  const indexKeys = indexKeysOf(adapter, name, manifest, publicUrl);
+  // No time in the marker: this one precedes the destructive step, and a delete that fails
+  // before removing anything changes nothing. Once objects are gone the rebuilt entry differs
+  // and `updated` moves anyway; the marker settlePackage writes carries the time.
+  const markerKey = await writeRepairMarker(env, adapter.eco, name, publicUrl, indexKeys, now);
+  try {
+    await deleteVersionObjects(env, adapter.eco, name, version);
+  } catch (err) {
+    await markBestEffort(env, adapter.eco, name, publicUrl, indexKeys, now);
+    throw err;
+  }
+  await settlePackage(env, adapter, name, { publicUrl }, now, {
+    target: { version },
+    deps: "target",
+    touch: true,
+    indexKeys,
+    marker: "always",
+  });
+  await deleteMarkerBestEffort(env, markerKey);
   return { eco: adapter.eco, name, version, deleted: true };
 }
 
@@ -249,21 +315,41 @@ export async function deletePackage(
   eco: string,
   rawName: string,
   publicUrl: string,
+  now: Date,
 ): Promise<{ eco: Eco; name: string; deletedVersions: string[] }> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
-  const manifests = await listManifests(env, adapter.eco, name, adapter.compareVersions);
+  // Another package may share the keys (`@a/b__c`, `@a__b/c`): only this package's own
+  // manifests are deleted, and the other's versions and files stay. A pure alias owns none and
+  // has no meta entry, so it is not found.
+  const manifests = (await listManifests(env, adapter.eco, name, adapter.compareVersions)).filter(
+    (m) => ownsManifest(adapter, name, m),
+  );
   const listed = Object.hasOwn((await readPackagesMeta(env))[adapter.eco], name);
   if (manifests.length === 0 && !listed) throw notFound("Package not found.");
-  for (const m of manifests) await deleteVersionObjects(env, adapter.eco, name, m.version);
-  if (manifests.length > 0) {
-    await deleteIndexFiles(
-      env,
-      adapter.buildIndex(name, manifests, { publicUrl }).map((f) => f.key),
-    );
+  const indexKeys = manifests.flatMap((m) => indexKeysOf(adapter, name, m, publicUrl));
+  // As in deleteVersion: the marker precedes the destructive step (without a time), and a
+  // failure adds one.
+  const markerKey =
+    manifests.length > 0
+      ? await writeRepairMarker(env, adapter.eco, name, publicUrl, indexKeys, now)
+      : undefined;
+  try {
+    for (const m of manifests) await deleteVersionObjects(env, adapter.eco, name, m.version);
+  } catch (err) {
+    if (markerKey !== undefined) {
+      await markBestEffort(env, adapter.eco, name, publicUrl, indexKeys, now);
+    }
+    throw err;
   }
-  await removePackageFromMeta(env, adapter.eco, name);
-  await replacePackageDeps(env, adapter.eco, name, new Map());
+  // A version published meanwhile stays visible: the rebuild goes by what is left.
+  await settlePackage(env, adapter, name, { publicUrl }, now, {
+    deps: "all",
+    touch: true,
+    indexKeys,
+    ...(markerKey !== undefined ? { marker: "always" as const } : {}),
+  });
+  if (markerKey !== undefined) await deleteMarkerBestEffort(env, markerKey);
   return {
     eco: adapter.eco,
     name,
@@ -284,15 +370,15 @@ export async function reindex(
 ): Promise<{ eco: Eco; name: string; manifests: number }> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
-  const manifests = await rebuildIndex(env, adapter, name, { publicUrl });
+  // settlePackage leaves out the manifests of another package under the same keys. A name that
+  // owns none of them is not found, but the settle first hands the shared index files to the
+  // single other package under the keys (built from its own manifests, written with
+  // skipUnchanged), so the owner's data is correct and only then does this answer 404.
+  const { manifests } = await settlePackage(env, adapter, name, { publicUrl }, now, {
+    deps: "all",
+    touch: true,
+  });
   if (manifests.length === 0) throw notFound("Package not found.");
-  await replacePackageDeps(
-    env,
-    adapter.eco,
-    name,
-    new Map(manifests.map((m) => [m.version, adapter.dependencies(m)])),
-  );
-  await refreshMeta(env, adapter, name, manifests, now);
   return { eco: adapter.eco, name, manifests: manifests.length };
 }
 

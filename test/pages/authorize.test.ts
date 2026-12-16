@@ -22,6 +22,12 @@ const yank: LoginSession = {
   exp: 0,
   ops: [{ op: "yank", eco: "composer", package: "acme/<lib>", version: "1.0.0" }],
 };
+const unyank: LoginSession = {
+  purpose: "unyank",
+  nonce: "n",
+  exp: 0,
+  ops: [{ op: "unyank", eco: "composer", package: "acme/<lib>", version: "1.0.0" }],
+};
 const del: LoginSession = {
   purpose: "delete",
   nonce: "n",
@@ -39,6 +45,17 @@ describe("authorize pages for yank and delete", () => {
     expect(html).toContain("<strong>yank</strong>");
     expect(html).toContain("<strong>acme/&lt;lib&gt;</strong>");
     expect(html).toContain("<code>1.0.0</code>");
+    expect(html).not.toContain("permanently delete");
+  });
+
+  it("lists an unyank and says it is offered for new installs again", () => {
+    const html = authorizeSignInPage(ctx, "x", unyank, []);
+    expect(html).toContain(
+      "<strong>unyank</strong> this with a token valid for 15 minutes; an unyanked version is offered for new installs again:",
+    );
+    expect(html).toContain("<strong>acme/&lt;lib&gt;</strong>");
+    expect(html).toContain("<code>1.0.0</code>");
+    expect(html).not.toContain("<strong>yank</strong>");
     expect(html).not.toContain("permanently delete");
   });
 

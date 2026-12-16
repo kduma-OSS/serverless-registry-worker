@@ -796,15 +796,23 @@ export interface PublishScope {
 }
 
 /**
- * One operation an admin login token allows (docs/api.md 2.6): yanking or deprecating an exact
- * package version, deleting one, or (`delete` without `version`) deleting a whole package.
+ * One operation an admin login token allows (docs/api.md 2.6): yanking, unyanking or deprecating
+ * an exact package version, deleting one, or (`delete` without `version`) deleting a whole package.
  */
 export interface AdminOp {
-  op: "yank" | "delete" | "deprecate";
+  op: "yank" | "unyank" | "delete" | "deprecate";
   eco: Eco;
   package: string;
   /** Absent for a `delete` of the whole package. */
   version?: string;
+}
+
+/**
+ * The role that permits an operation. Unyanking is the reverse of yanking and needs the same
+ * role (and the same grants), so `unyank` maps to `yank`; there is no `unyank` role.
+ */
+export function opRole(op: AdminOp["op"]): "yank" | "delete" | "deprecate" {
+  return op === "unyank" ? "yank" : op;
 }
 
 /** `typ` of the signed payload of a login token. */
@@ -834,8 +842,8 @@ export async function verifyLoginPassword(
 /**
  * A signed login token for the `login` entry `entryId` of `project`, valid until `expiresAt`
  * (ms since the epoch): `[<prefix>]<project>:st.<payload>.<signature>`. A publish token names
- * the operations it allows in `scopes`; a pull token has none; an admin token (yank, delete)
- * names them in `ops`. It is verified against the credential on every request
+ * the operations it allows in `scopes`; a pull token has none; an admin token (yank, unyank,
+ * delete, deprecate) names them in `ops`. It is verified against the credential on every request
  * ({@link verifyLoginToken}), so ending the `login` entry ends the token.
  */
 export async function issueLoginToken(
@@ -886,7 +894,7 @@ function toAdminOps(value: unknown): AdminOp[] | null {
     if (!isRecord(item)) return null;
     const { op, eco, package: name, version } = item;
     if (
-      (op !== "yank" && op !== "delete" && op !== "deprecate") ||
+      (op !== "yank" && op !== "unyank" && op !== "delete" && op !== "deprecate") ||
       typeof eco !== "string" ||
       typeof name !== "string"
     ) {
@@ -928,15 +936,18 @@ export async function verifyLoginToken(
   const parsedOps = ops === undefined ? undefined : toAdminOps(ops);
   if (parsedOps === null) return null;
   // A publish token names its operations and carries the `publish` role, a pull token names
-  // none and carries `read`. An admin token (yank, delete) names its operations and carries
-  // `admin`, or, for a credential without it, the `yank` and/or `delete` roles its operations
-  // need: the credential must hold the roles and the `login` secret's scope must include them.
+  // none and carries `read`. An admin token (yank, unyank, delete, deprecate) names its operations and
+  // carries `admin`, or, for a credential without it, the `yank`, `delete` and/or `deprecate` roles its
+  // operations need (`opRole`): the credential must hold the roles and the `login` secret's
+  // scope must include them.
   for (const login of activeLogins(record, now)) {
     if ((await authEntryId(login)) === entry) {
       const held = effectiveRoles(record, login);
       let roles: Kind[];
       if (parsedOps !== undefined) {
-        roles = held.includes("admin") ? ["admin"] : [...new Set(parsedOps.map((o) => o.op))];
+        roles = held.includes("admin")
+          ? ["admin"]
+          : [...new Set(parsedOps.map((o) => opRole(o.op)))];
         if (!roles.every((role) => held.includes(role))) return null;
       } else {
         roles = [parsedScopes === undefined ? "read" : "publish"];
@@ -1407,7 +1418,7 @@ export interface ResolvedCredential {
   roles: Kind[];
   /** For a login token issued for publishing: the only operations it may perform. */
   scopes?: PublishScope[];
-  /** For a login token issued for yank or delete: the only operations it may perform. */
+  /** For a login token issued for yank, unyank, delete or deprecate: the only operations it may perform. */
   ops?: AdminOp[];
 }
 
@@ -1490,7 +1501,7 @@ export interface Identity {
   entryId: string;
   /** For a login token issued for publishing: the only operations it may perform. */
   scopes?: PublishScope[];
-  /** For a login token issued for yank or delete: the only operations it may perform. */
+  /** For a login token issued for yank, unyank, delete or deprecate: the only operations it may perform. */
   ops?: AdminOp[];
 }
 

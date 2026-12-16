@@ -82,12 +82,19 @@ export function presignConfig(env: PresignEnv): PresignConfig {
 }
 
 /**
+ * `PUBLIC_URL` trimmed and without trailing slashes; `undefined` when it is unset or blank.
+ */
+export function configuredPublicUrl(env: Pick<Env, "PUBLIC_URL">): string | undefined {
+  const configured = env.PUBLIC_URL?.trim().replace(/\/+$/, "") ?? "";
+  return configured !== "" ? configured : undefined;
+}
+
+/**
  * The registry's public base URL without a trailing slash: `PUBLIC_URL` when set, otherwise
  * the origin of the request.
  */
 export function publicUrl(env: Pick<Env, "PUBLIC_URL">, request: Request): string {
-  const configured = env.PUBLIC_URL?.trim().replace(/\/+$/, "") ?? "";
-  return configured !== "" ? configured : new URL(request.url).origin;
+  return configuredPublicUrl(env) ?? new URL(request.url).origin;
 }
 
 /** `MAX_UPLOAD_BYTES` as a number; the default when missing or not a positive integer. */

@@ -32,6 +32,7 @@ import { archiveFileOf, PUBLIC_PREFIX, RawIndexBody } from "./adapters/types";
 import { authenticate, hasRole, type Identity } from "./core/auth";
 import { accessFor, allowsVersion, type Access, type AccessIdentity } from "./core/closure";
 import { presignConfig, publicUrl } from "./core/config";
+import { ownsManifest } from "./core/identity";
 import { ValidationError } from "./core/errors";
 import type { Grant } from "./core/grants";
 import { errorResponse } from "./core/http";
@@ -306,7 +307,9 @@ async function serveFile(
     throw notFound();
   }
   const manifest = await readManifest(env, adapter.eco, route.name, route.version);
-  if (manifest === null) throw notFound();
+  if (manifest === null || !ownsManifest(adapter, route.name, manifest, route.version)) {
+    throw notFound();
+  }
   const selected = selectFile(adapter, manifest, route, mode.base);
   if (selected === null) throw notFound();
   const key = adapter.fileKey(manifest, selected.file);
@@ -361,7 +364,7 @@ async function dispatch(
   const route = adapter.route(request, url);
   if (route === null) throw notFound();
   const { identity: caller, credential } = await identityFor(request, env, mode);
-  // A yank or delete login token carries the `admin` role but only for those operations.
+  // A yank, unyank or delete login token carries the `admin` role but only for those operations.
   if (credential?.ops !== undefined) {
     throw new ValidationError("forbidden", "This login token may not read packages.");
   }

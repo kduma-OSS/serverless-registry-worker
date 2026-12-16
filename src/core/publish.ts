@@ -10,7 +10,6 @@ import type {
   Adapter,
   DigestAlgorithm,
   Eco,
-  IndexContext,
   Manifest,
   ManifestFile,
   PublishInit,
@@ -21,30 +20,32 @@ import { requireRole, type Identity } from "./auth";
 import { appendWindowHours, maxUploadBytes, presignConfig } from "./config";
 import { ValidationError } from "./errors";
 import { foldCase, isAllowed } from "./grants";
+import { ownsManifest } from "./identity";
 import { presignPut, sha256HexToBase64 } from "./presign";
 import {
-  addPackageToMeta,
-  packageMetaEntry,
   appendFilesToManifest,
   deleteVersion,
+  encodePackageName,
   headStaged,
   isManifest,
-  listManifests,
+  mayShareKeys,
   manifestExists,
   manifestKey,
+  packagePrefix,
   promoteStagedWithDigests,
   readManifest,
   readStagingMeta,
   readStagingResult,
-  setVersionDeps,
   stagingKey,
   updateJson,
-  writeIndexFiles,
   writeManifest,
   writeStagingMeta,
   writeStagingResult,
+  type StagedDigests,
   type StagingMeta,
+  type StagingResult,
 } from "./storage";
+import { settlePackage, writeRepairMarker } from "./settle";
 import { rfc3339 } from "./time";
 
 export type PublishEnv = Pick<
@@ -207,7 +208,11 @@ function parseWithAdapter(adapter: Adapter, input: PublishInit): Manifest {
   return adapter.parseManifest(input);
 }
 
-function requireGrant(identity: Identity, adapter: Adapter, m: Manifest): void {
+function requireGrant(
+  identity: Identity,
+  adapter: Adapter,
+  m: Pick<Manifest, "eco" | "name" | "version">,
+): void {
   if (!isAllowed(identity.grants.publish, adapter.eco, m.name, m.version, adapter.satisfies)) {
     throw new ValidationError(
       "forbidden",
@@ -260,18 +265,44 @@ async function checkAppend(env: PublishEnv, m: Manifest, now: Date): Promise<Man
 }
 
 /**
- * Rebuilds the index of one package from all its manifests and returns them (lowest version
- * first). Nothing is written when the package has no manifests.
+ * Refuses a name whose storage keys hold another package's manifests. `/` becomes `__` in a
+ * key, so `@a/b__c` and `@a__b/c` share theirs. Only an encoded name in which `__` occurs at
+ * more than one position can be decoded in more than one way (see `mayShareKeys`); every
+ * other name owns its keys, and ecosystems whose names have no `/` are not encoded at all,
+ * so only the names that can collide pay for the listing and the reads.
+ *
+ * Every manifest under the prefix is looked at, and a single one that does not belong to the
+ * name refuses it: legacy data may hold both packages, and the outcome must not depend on which
+ * version key sorts first. A body that is not JSON is skipped; one that cannot be read fails the
+ * check (like `readJson`) instead of letting it pass.
  */
-export async function rebuildIndex(
-  env: Pick<Env, "R2_BUCKET">,
-  adapter: Adapter,
-  name: string,
-  ctx: IndexContext,
-): Promise<Manifest[]> {
-  const manifests = await listManifests(env, adapter.eco, name, adapter.compareVersions);
-  if (manifests.length > 0) await writeIndexFiles(env, adapter.buildIndex(name, manifests, ctx));
-  return manifests;
+async function checkKeysUnshared(env: PublishEnv, m: Manifest): Promise<void> {
+  if (!mayShareKeys(m.eco, encodePackageName(m.name))) return;
+  const prefix = packagePrefix(m.eco, m.name);
+  let cursor: string | undefined;
+  do {
+    const page = await env.R2_BUCKET.list({ prefix, ...(cursor === undefined ? {} : { cursor }) });
+    for (const { key } of page.objects) {
+      const rest = key.slice(prefix.length).split("/");
+      if (rest.length !== 2 || rest[1] !== "manifest.json") continue;
+      const object = await env.R2_BUCKET.get(key);
+      if (object === null) continue;
+      const text = await object.text();
+      let value: unknown;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      if (isManifest(value) && !ownsManifest(adapterFor(env, m.eco), m.name, value)) {
+        throw new ValidationError(
+          "invalid_request",
+          "This name shares its storage keys with another package; publish under another name.",
+        );
+      }
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
 }
 
 /**
@@ -289,6 +320,7 @@ export async function init(
   const adapter = adapterFor(env, input.eco);
   const parsed = parseWithAdapter(adapter, input);
   requireGrant(identity, adapter, parsed);
+  await checkKeysUnshared(env, parsed);
   if (input.append) await checkAppend(env, parsed, now);
   else if (await manifestExists(env, parsed.eco, parsed.name, parsed.version)) {
     throw new ValidationError("version_exists");
@@ -368,8 +400,8 @@ async function promoteFiles(
   m: Manifest,
   files: readonly ManifestFile[],
   digests: readonly DigestAlgorithm[],
-): Promise<Map<string, Record<string, string>>> {
-  const computed = new Map<string, Record<string, string>>();
+): Promise<Map<string, StagedDigests>> {
+  const computed = new Map<string, StagedDigests>();
   for (const file of files) {
     let promoted: Awaited<ReturnType<typeof promoteStagedWithDigests>>;
     try {
@@ -389,16 +421,23 @@ async function promoteFiles(
     if (promoted === null) {
       throw new ValidationError("upload_incomplete", `File ${file.name} has not been uploaded.`);
     }
-    if (Object.keys(promoted.digests).length > 0) computed.set(file.name, promoted.digests);
+    if (Object.keys(promoted.digests).length > 0)
+      computed.set(file.name, { sha256: file.sha256, digests: promoted.digests });
   }
   return computed;
 }
 
-/** Stores the digests computed while promoting in the version manifest; returns it. */
+/**
+ * Stores the digests computed while promoting in the version manifest; returns it. A file gets
+ * its digests only when its SHA-256 is the one they were computed from: a resume may meet a
+ * manifest of a republished version. With `fillOnly` (a resume) the digests the manifest
+ * already has win and only missing ones are added.
+ */
 async function recordDigests(
   env: PublishEnv,
   m: Manifest,
-  computed: ReadonlyMap<string, Record<string, string>>,
+  computed: ReadonlyMap<string, StagedDigests>,
+  fillOnly = false,
 ): Promise<Manifest> {
   if (computed.size === 0) return m;
   return updateJson<Manifest>(
@@ -407,13 +446,28 @@ async function recordDigests(
     (current) => {
       if (current === null) throw new ValidationError("not_found");
       const files = current.files.map((f) => {
-        const digests = computed.get(f.name);
-        return digests === undefined ? f : { ...f, digests };
+        const staged = computed.get(f.name);
+        if (staged === undefined || staged.sha256 !== f.sha256) return f;
+        const digests = staged.digests;
+        if (!fillOnly) return { ...f, digests };
+        const missing = Object.keys(digests).some((a) => f.digests?.[a] === undefined);
+        return missing ? { ...f, digests: { ...digests, ...f.digests } } : f;
       });
       return { ...current, files };
     },
     { isValid: isManifest },
   );
+}
+
+/** Runs a best-effort write: a failure is ignored; tells whether it succeeded. */
+async function tryWrite(write: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await write();
+    return true;
+  } catch {
+    // Best effort: the caller has another way to finish the job.
+    return false;
+  }
 }
 
 /** Removes appended file names again after a failed append (best effort). */
@@ -428,6 +482,152 @@ async function revertAppend(env: PublishEnv, m: Manifest, files: readonly Manife
     },
     { isValid: isManifest },
   );
+}
+
+async function settleCommitted(
+  env: PublishEnv,
+  adapter: Adapter,
+  manifest: Manifest,
+  publicUrl: string,
+  now: Date,
+): Promise<void> {
+  await settlePackage(env, adapter, manifest.name, { publicUrl }, now, {
+    target: { version: manifest.version },
+    deps: "target",
+    touch: true,
+    indexKeys: indexKeysOf(adapter, manifest, publicUrl),
+    // The manifest is written: a failed rebuild must always leave a marker, because a refused
+    // retry (4xx) is not repeated by the CLI and the repair is then the only recovery.
+    marker: "always",
+  });
+}
+
+function indexKeysOf(adapter: Adapter, manifest: Manifest, publicUrl: string): string[] {
+  return adapter.buildIndex(manifest.name, [manifest], { publicUrl }).map((f) => f.key);
+}
+
+/**
+ * Undoes the manifest write of a commit whose promotion failed, then rebuilds: a rebuild that
+ * ran while the manifest existed (a delete, a reindex, a yank, another publish) may have
+ * indexed it. When the rollback itself fails nothing is rebuilt, since that would index the
+ * orphaned manifest; the original error is reported either way.
+ */
+async function rollbackAndSettle(
+  env: PublishEnv,
+  adapter: Adapter,
+  manifest: Manifest,
+  publicUrl: string,
+  now: Date,
+  rollback: () => Promise<unknown>,
+  err: unknown,
+): Promise<never> {
+  try {
+    await rollback();
+  } catch {
+    throw err;
+  }
+  try {
+    await settlePackage(env, adapter, manifest.name, { publicUrl }, now, {
+      target: { version: manifest.version },
+      deps: "target",
+      // A failed publication is not a change of the package.
+      touch: false,
+      indexKeys: indexKeysOf(adapter, manifest, publicUrl),
+      marker: "always",
+    });
+  } catch {
+    // A repair marker was left; the original error is the one to report.
+  }
+  throw err;
+}
+
+/** The final form of a pending result: the same record without the digests and the flag. */
+function settledResult(pending: StagingResult): StagingResult {
+  return {
+    publishedBy: pending.publishedBy,
+    committedAt: pending.committedAt,
+    response: pending.response,
+  };
+}
+
+/**
+ * The tail of a commit whose files are promoted and whose pending result is `pending`: records
+ * the digests in the manifest, rebuilds the derived state and marks the result settled
+ * (best effort: a failure leaves a stored result pending, so a retry replays it); tells whether
+ * the settled result was stored. `manifest` is `null` when the version is gone, which is also
+ * what a delete racing the digest write amounts to: the settle then removes what is derived
+ * from it. A failed digest write leaves a repair marker with `markOnDigestFailure`, so the
+ * version is indexed (without the digests) even when no retry comes.
+ */
+async function finishCommit(
+  env: PublishEnv,
+  adapter: Adapter,
+  uploadId: string,
+  pending: StagingResult,
+  manifest: Manifest | null,
+  where: { name: string; version: string },
+  computed: ReadonlyMap<string, StagedDigests>,
+  mode: { fillOnly: boolean; markOnDigestFailure: boolean },
+  now: Date,
+  publicUrl: string,
+): Promise<boolean> {
+  if (manifest !== null) {
+    const stored = manifest;
+    try {
+      manifest = await recordDigests(env, stored, computed, mode.fillOnly);
+    } catch (err) {
+      if (err instanceof ValidationError && err.code === "not_found") {
+        // Deleted between the promotion (or the read) and the update: handled as deleted.
+        manifest = null;
+      } else {
+        if (mode.markOnDigestFailure) {
+          await tryWrite(() =>
+            writeRepairMarker(
+              env,
+              stored.eco,
+              stored.name,
+              publicUrl,
+              indexKeysOf(adapter, stored, publicUrl),
+              now,
+              { updated: rfc3339(now) },
+            ),
+          );
+        }
+        throw err;
+      }
+    }
+  }
+  if (manifest !== null) {
+    await settleCommitted(env, adapter, manifest, publicUrl, now);
+  } else {
+    await settlePackage(env, adapter, where.name, { publicUrl }, now, {
+      target: { version: where.version },
+      deps: "target",
+      // The delete advanced `updated`; removing what is left of it must not bump it again.
+      touch: false,
+      marker: "always",
+    });
+  }
+  return tryWrite(() => writeStagingResult(env, uploadId, settledResult(pending)));
+}
+
+/**
+ * Checks a stored, still pending result against the current state before its rebuild is
+ * resumed: the same grant and login scopes the normal commit enforces, and an enabled
+ * ecosystem. Nothing is written; the result stays pending on any error.
+ */
+function checkResume(
+  env: PublishEnv,
+  identity: Identity,
+  done: StagingResult,
+): { adapter: Adapter; name: string; version: string } {
+  const { eco, name, version } = done.response;
+  if (!isEco(eco) || typeof name !== "string" || typeof version !== "string") {
+    throw new ValidationError("internal_error", "The stored result of this upload is damaged.");
+  }
+  const adapter = adapterFor(env, eco);
+  requireGrant(identity, adapter, { eco, name, version });
+  return { adapter, name, version };
 }
 
 /**
@@ -451,6 +651,23 @@ export async function commit(
   const done = await readStagingResult(env, uploadId);
   if (done !== null) {
     if (done.publishedBy !== identity.project) throw unknown();
+    if (done.settled === false) {
+      const { adapter, name, version } = checkResume(env, identity, done);
+      // The digests only fill in what the manifest lacks: it may have been deleted and
+      // republished, or had digests merged by `backfill-digests`, since.
+      await finishCommit(
+        env,
+        adapter,
+        uploadId,
+        done,
+        await readManifest(env, adapter.eco, name, version),
+        { name, version },
+        new Map(Object.entries(done.digests ?? {})),
+        { fillOnly: true, markOnDigestFailure: false },
+        now,
+        publicUrl,
+      );
+    }
     return done.response as unknown as CommitResponse;
   }
   const meta = await readStagingMeta(env, uploadId);
@@ -476,7 +693,7 @@ export async function commit(
 
   const digests = meta.digests ?? [];
   let manifest: Manifest | null = null;
-  let computed = new Map<string, Record<string, string>>();
+  let computed = new Map<string, StagedDigests>();
   if (existing === null) {
     const fresh = {
       ...parsed,
@@ -484,6 +701,10 @@ export async function commit(
       publishedBy: identity.project,
       yanked: false,
     };
+    // `init` checked this too, but another package may have taken the shared keys since (or
+    // the upload outlived the check). Like the check at `init`, it refuses the name as soon as
+    // any manifest under the prefix belongs to another package.
+    if (!meta.append) await checkKeysUnshared(env, parsed);
     try {
       await writeManifest(env, fresh);
       manifest = fresh;
@@ -497,8 +718,16 @@ export async function commit(
       try {
         computed = await promoteFiles(env, adapter, uploadId, manifest, parsed.files, digests);
       } catch (err) {
-        await deleteVersion(env, manifest.eco, manifest.name, manifest.version);
-        throw err;
+        const failed = manifest;
+        return rollbackAndSettle(
+          env,
+          adapter,
+          failed,
+          publicUrl,
+          now,
+          () => deleteVersion(env, failed.eco, failed.name, failed.version),
+          err,
+        );
       }
     }
   }
@@ -513,41 +742,66 @@ export async function commit(
     try {
       computed = await promoteFiles(env, adapter, uploadId, manifest, parsed.files, digests);
     } catch (err) {
-      await revertAppend(env, manifest, parsed.files);
-      throw err;
+      const failed = manifest;
+      return rollbackAndSettle(
+        env,
+        adapter,
+        failed,
+        publicUrl,
+        now,
+        () => revertAppend(env, failed, parsed.files),
+        err,
+      );
     }
   }
-  manifest = await recordDigests(env, manifest, computed);
-
-  const manifests = await rebuildIndex(env, adapter, manifest.name, { publicUrl });
-  await addPackageToMeta(
-    env,
-    manifest.eco,
-    manifest.name,
-    packageMetaEntry(adapter, manifests, rfc3339(now)),
-  );
-  await setVersionDeps(
-    env,
-    manifest.eco,
-    manifest.name,
-    manifest.version,
-    adapter.dependencies(manifest),
-  );
-
+  // The files are promoted: the version is stored. From here on a failure must leave either a
+  // result a retry can finish or a repair marker. The response does not depend on the digests.
+  const promoted: Manifest = manifest;
   const response: CommitResponse = {
     eco: manifest.eco,
     name: manifest.name,
     version: manifest.version,
-    url: adapter.versionUrl(manifest, publicUrl),
+    url: adapter.versionUrl(promoted, publicUrl),
     files: parsed.files.map((f) => ({
       name: f.name,
-      url: adapter.fileUrl(manifest, f, publicUrl),
+      url: adapter.fileUrl(promoted, f, publicUrl),
     })),
   };
-  await writeStagingResult(env, uploadId, {
+  // The result is stored before the derived state is rebuilt, marked unsettled and carrying the
+  // digests not yet in the manifest: a retry finds the manifest stored and finishes the job
+  // instead of answering `version_exists`.
+  const pending: StagingResult = {
     publishedBy: identity.project,
     committedAt: rfc3339(now),
     response: { ...response },
-  });
+    settled: false,
+    ...(computed.size > 0 ? { digests: Object.fromEntries(computed) } : {}),
+  };
+  const recorded = await tryWrite(() => writeStagingResult(env, uploadId, pending));
+  let settled: boolean;
+  try {
+    settled = await finishCommit(
+      env,
+      adapter,
+      uploadId,
+      pending,
+      promoted,
+      { name: promoted.name, version: promoted.version },
+      computed,
+      { fillOnly: false, markOnDigestFailure: true },
+      now,
+      publicUrl,
+    );
+  } catch (err) {
+    // Nothing recorded yet: a retry would be refused (`version_exists`, `file_exists`,
+    // `version_closed`) although the version is stored, so try once more, when a transient
+    // error has usually passed.
+    if (!recorded) await tryWrite(() => writeStagingResult(env, uploadId, pending));
+    throw err;
+  }
+  // The rebuild succeeded but nothing was stored at all: record the settled result once more.
+  if (!recorded && !settled) {
+    await tryWrite(() => writeStagingResult(env, uploadId, settledResult(pending)));
+  }
   return response;
 }

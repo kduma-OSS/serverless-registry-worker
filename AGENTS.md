@@ -32,7 +32,7 @@ src/
   native.ts             # native read protocols through the adapters (index filtering, 302 downloads)
   panel.ts, panelPackages.ts  # landing page, login and admin panel
   env.ts, version.ts    # bindings and variables; Worker, schema and minimum client versions
-  core/                 # ecosystem-agnostic kernel (auth, grants, closure, presign, storage, publish,
+  core/                 # ecosystem-agnostic kernel (auth, grants, closure, presign, storage, settle, publish,
                         # packages, admin, config, cron, migrate, github, updates, …)
   adapters/             # one module per ecosystem (composer, npm, cargo, generic, nuget, swift, maven)
                         # implementing the Adapter interface in types.ts, registered in index.ts
