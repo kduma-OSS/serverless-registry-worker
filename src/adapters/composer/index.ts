@@ -1,12 +1,14 @@
 /**
  * Composer adapter (see "Composer" in docs/spec.md): validates `composer.json` manifests,
- * builds Composer 2 metadata (`p2/<vendor>/<package>.json`, minified) and the credential-aware
+ * builds Composer 2 metadata (`p2/<vendor>/<package>.json`, minified, with each version's
+ * registry publication time as `time` and `published-time`) and the credential-aware
  * `packages.json`, filters metadata by grants and renders the client configuration snippets.
  */
 
 import { ValidationError } from "../../core/errors";
 import { isValidRange, satisfies } from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
+import { publicationTime, rfc3339Offset } from "../../core/time";
 import {
   archiveFileOf,
   basePath,
@@ -40,8 +42,19 @@ const VERSION_RE =
 /** The value Composer 2 minified metadata uses for a key removed since the previous entry. */
 const UNSET = "__unset";
 
-/** Fields of `composer.json` the Worker computes itself when building the index. */
-const COMPUTED_FIELDS = new Set(["version", "version_normalized", "dist", "source"]);
+/**
+ * Fields of `composer.json` the Worker computes itself when building the index. `time` and
+ * `published-time` are the registry's publication time, which Composer's cooldown policy
+ * measures; the publisher cannot choose them.
+ */
+const COMPUTED_FIELDS = new Set([
+  "version",
+  "version_normalized",
+  "time",
+  "published-time",
+  "dist",
+  "source",
+]);
 
 const JSON_TYPE = "application/json";
 
@@ -187,7 +200,14 @@ function p2Key(name: string, dev: boolean): string {
   return indexKey("composer", "p2", vendor, `${pkg}${dev ? "~dev" : ""}.json`);
 }
 
-/** One expanded metadata entry: `composer.json` plus the fields the registry computes. */
+/**
+ * One expanded metadata entry: `composer.json` plus the fields the registry computes (`name`,
+ * `version`, `version_normalized`, `time` and `published-time`, `dist`). `time` and
+ * `published-time` are both the version's publication time (`manifest.published`) in PHP's
+ * `DATE_RFC3339` form (`2026-10-28T10:12:00+00:00`), as Packagist writes them; Composer's
+ * cooldown policy reads `published-time`. Both are omitted when `published` is not a valid
+ * timestamp.
+ */
 function indexEntry(m: Manifest, publicUrl: string): Json {
   const entry: Json = {};
   for (const [key, value] of Object.entries(m.native)) {
@@ -196,6 +216,12 @@ function indexEntry(m: Manifest, publicUrl: string): Json {
   entry.name = m.name;
   entry.version = m.version;
   entry.version_normalized = normalizeComposerVersion(m.version);
+  const published = publicationTime(m.published);
+  if (published !== null) {
+    const time = rfc3339Offset(published);
+    entry.time = time;
+    entry["published-time"] = time;
+  }
   const archive = archiveFileOf(m.files);
   entry.dist = {
     type: "zip",
