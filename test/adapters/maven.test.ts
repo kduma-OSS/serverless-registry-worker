@@ -412,6 +412,45 @@ describe("buildIndex and filterIndex", () => {
   });
 });
 
+describe("maven-metadata.xml lastUpdated (cooldown clients)", () => {
+  const stamps: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.1.0": "2026-09-17T12:00:01Z",
+    "1.2.0": "2026-01-02T23:59:59Z",
+    "1.3.0": "2026-10-01T00:00:00Z",
+  };
+  const list = (yanked: string[] = []) =>
+    Object.entries(stamps).map(([v, published]) =>
+      stored(v, { published, yanked: yanked.includes(v) }),
+    );
+  const updatedOf = async (body: unknown, allowed: Allowed = all): Promise<string | undefined> =>
+    /<lastUpdated>(\d+)<\/lastUpdated>/.exec(
+      (await serve(body, "/maven/com/acme/sdk/maven-metadata.xml", allowed)).body,
+    )?.[1];
+
+  it("stores every version's published exactly as in its manifest", () => {
+    const body = index(list()) as { versions: { version: string; published: string }[] };
+    expect(body.versions.map((v) => [v.version, v.published])).toEqual(Object.entries(stamps));
+  });
+
+  it("is the newest published of the listed versions, not the highest version", async () => {
+    // 1.1.0 is newer than 1.2.0 and 1.3.0 is the newest overall.
+    expect(await updatedOf(index(list()))).toBe("20261001000000");
+  });
+
+  it("follows the newest published of the versions left after filterIndex", async () => {
+    const body = index(list());
+    expect(await updatedOf(body, (_n, v) => v !== "1.3.0")).toBe("20260917120001");
+    expect(await updatedOf(body, (_n, v) => v === "1.0.0" || v === "1.2.0")).toBe("20260305083000");
+    expect(await updatedOf(body, (_n, v) => v === "1.2.0")).toBe("20260102235959");
+  });
+
+  it("ignores yanked versions, even the newest one, in lastUpdated", async () => {
+    expect(await updatedOf(index(list(["1.3.0"])))).toBe("20260917120001");
+    expect(await updatedOf(index(list(["1.3.0", "1.1.0"])))).toBe("20260305083000");
+  });
+});
+
 describe("route", () => {
   it("parses repository paths from their end", () => {
     expect(get("/maven/com/acme/sdk/maven-metadata.xml")).toEqual({

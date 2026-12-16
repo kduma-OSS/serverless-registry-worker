@@ -404,6 +404,68 @@ describe("filterIndex", () => {
   });
 });
 
+describe("publication times (cooldown clients)", () => {
+  const stamps: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.1.0": "2026-01-02T23:59:59Z",
+    "2.0.0": "2026-09-17T12:00:01Z",
+    "2.1.0": "2026-06-30T00:00:00Z",
+  };
+  const manifests = (): Manifest[] =>
+    Object.entries(stamps).map(([v, at]) => manifest(v, undefined, false, at));
+  const timeOf = (body: unknown): Json => (body as Json).time as Json;
+
+  it("exposes time[version] exactly equal to manifest.published for every version", () => {
+    const time = timeOf(packument(manifests()));
+    for (const [version, at] of Object.entries(stamps)) expect(time[version]).toBe(at);
+    expect(time.created).toBe("2026-01-02T23:59:59Z");
+    expect(time.modified).toBe("2026-09-17T12:00:01Z");
+  });
+
+  it("keeps time[version] after filterIndex and recomputes created/modified from the kept versions", () => {
+    const full = packument(manifests());
+    const kept = new Set(["1.0.0", "2.1.0"]);
+    const body = serve(full, (_n, v) => kept.has(v));
+    const time = timeOf(body);
+    expect(Object.keys(body?.versions as Json).sort()).toEqual(["1.0.0", "2.1.0"]);
+    for (const version of Object.keys(body?.versions as Json)) {
+      expect(time[version]).toBe(stamps[version]);
+    }
+    expect(time.created).toBe("2026-03-05T08:30:00Z");
+    expect(time.modified).toBe("2026-06-30T00:00:00Z");
+    expect(time["1.1.0"]).toBeUndefined();
+    expect(time["2.0.0"]).toBeUndefined();
+    expect(Object.keys(time).sort()).toEqual(["1.0.0", "2.1.0", "created", "modified"]);
+  });
+
+  it("has a time entry for every version returned by filterIndex, whatever the predicate", () => {
+    const full = packument(manifests());
+    for (const allowed of [
+      () => true,
+      (_n: string, v: string) => v !== "1.1.0",
+      (_n: string, v: string) => v === "2.0.0",
+    ]) {
+      const body = serve(full, allowed);
+      const time = timeOf(body);
+      for (const version of Object.keys(body?.versions as Json)) {
+        expect(time[version]).toBe(stamps[version]);
+      }
+    }
+  });
+
+  it("drops yanked versions from time and from created/modified", () => {
+    const list = manifests();
+    list[2] = manifest("2.0.0", undefined, true, stamps["2.0.0"]);
+    list[1] = manifest("1.1.0", undefined, true, stamps["1.1.0"]);
+    expect(timeOf(packument(list))).toEqual({
+      created: "2026-03-05T08:30:00Z",
+      modified: "2026-06-30T00:00:00Z",
+      "1.0.0": "2026-03-05T08:30:00Z",
+      "2.1.0": "2026-06-30T00:00:00Z",
+    });
+  });
+});
+
 describe("route", () => {
   const route = (path: string, method = "GET") => {
     const url = new URL(`${BASE}${path}`);
