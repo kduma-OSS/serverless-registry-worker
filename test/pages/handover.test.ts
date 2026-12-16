@@ -139,6 +139,36 @@ describe("the message for a key secret", () => {
     expect(login).toContain("sreg unyank <ecosystem> <package> <version> --login");
   });
 
+  it("mentions --undeprecate for the deprecate role, in its own code block", () => {
+    const depGrants: Grant[] = [{ eco: "npm", package: "@acme/ui", versions: "*" }];
+    const grants = { read: [], publish: [], yank: [], delete: [], deprecate: depGrants };
+    const blocks = handoverBlocks(input({ roles: ["deprecate"], grants }));
+    const message = handoverText(blocks);
+    expect(headings(blocks)).toContain("Deprecate access");
+    expect(headings(blocks)).toContain("Deprecating versions");
+    expect(message).toContain("You can deprecate versions of these packages");
+    expect(message).toContain("it stays installable");
+    const codes = blocks.filter((b): b is Extract<Block, { t: "code" }> => b.t === "code");
+    const set = codes.find((b) => b.title === "Deprecate");
+    const remove = codes.find((b) => b.title === "Remove the deprecation");
+    expect(set?.text).toContain("export REGISTRY_TOKEN=");
+    expect(set?.text).toContain(
+      'sreg deprecate <ecosystem> <package> <version> --message "<text>"',
+    );
+    expect(remove?.text).toBe("sreg deprecate <ecosystem> <package> <version> --undeprecate");
+    expect(message).not.toContain("unyank");
+    const login = text({
+      roles: ["deprecate", "yank"],
+      grants,
+      secret: { kind: "login", password: "pw" },
+    });
+    expect(login).toContain(
+      'sreg deprecate <ecosystem> <package> <version> --message "<text>" --login',
+    );
+    expect(login).toContain("sreg deprecate <ecosystem> <package> <version> --undeprecate --login");
+    expect(login).toContain("sreg unyank <ecosystem> <package> <version> --login");
+  });
+
   it("puts yank and unyank in separate code blocks, unyank titled and without the yank", () => {
     const yankGrants: Grant[] = [{ eco: "composer", package: "acme/sdk", versions: "*" }];
     const blocks = handoverBlocks(

@@ -28,6 +28,12 @@ const unyank: LoginSession = {
   exp: 0,
   ops: [{ op: "unyank", eco: "composer", package: "acme/<lib>", version: "1.0.0" }],
 };
+const deprecate: LoginSession = {
+  purpose: "deprecate",
+  nonce: "n",
+  exp: 0,
+  ops: [{ op: "deprecate", eco: "composer", package: "acme/<lib>", version: "1.0.0" }],
+};
 const del: LoginSession = {
   purpose: "delete",
   nonce: "n",
@@ -56,6 +62,16 @@ describe("authorize pages for yank and delete", () => {
     expect(html).toContain("<strong>acme/&lt;lib&gt;</strong>");
     expect(html).toContain("<code>1.0.0</code>");
     expect(html).not.toContain("<strong>yank</strong>");
+    expect(html).not.toContain("permanently delete");
+  });
+
+  it("lists a deprecate and says the version stays installable", () => {
+    const html = authorizeSignInPage(ctx, "x", deprecate, []);
+    expect(html).toContain("<strong>deprecate</strong>, or to remove the deprecation of, this");
+    expect(html).toContain("a deprecated version stays installable");
+    expect(html).toContain("<strong>acme/&lt;lib&gt;</strong>");
+    expect(html).not.toContain("<strong>yank</strong>");
+    expect(html).not.toContain("<strong>unyank</strong>");
     expect(html).not.toContain("permanently delete");
   });
 

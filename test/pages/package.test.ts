@@ -97,6 +97,24 @@ describe("packagePage actions", () => {
     expect(page.match(/action-placeholder/g)).toHaveLength(2 + 1);
   });
 
+  it("adds a Deprecate slot only for a viewer who may deprecate, with placeholders", () => {
+    const page = packagePage(ctx, {
+      view: sdk,
+      snippets,
+      actions: { ...all, deprecate: ["1.2.0"] },
+    });
+    expect(page).toContain('aria-label="Deprecate acme/sdk 1.2.0"');
+    expect(page).not.toContain("1.1.0/deprecate");
+    // 1.1.0 keeps the slot with a placeholder; neither version may be deleted.
+    expect(page.match(/action-deprecate action-placeholder/g)).toHaveLength(1);
+    expect(page.match(/class="secondary small action-deprecate"/g)).toHaveLength(1);
+    // Yank or Unyank stays the first slot of the row.
+    expect(page).toMatch(/aria-label="Actions"><button[^>]*\/1\.2\.0\/yank"/);
+    expect(packagePage(ctx, { view: sdk, snippets, actions: all })).not.toContain(
+      "action-deprecate",
+    );
+  });
+
   it("shows Unyank to a viewer who may unyank only", () => {
     const page = packagePage(ctx, {
       view: sdk,
