@@ -224,9 +224,10 @@ const MAX_DEPRECATION_MESSAGE = 1000;
 
 /**
  * `POST /api/v1/packages/<eco>/<name>/<version>/deprecate` (`message` set) and `DELETE` on the
- * same path (`message` `null`): sets, replaces or clears the deprecation of a version. The version
- * stays installable and independent of `yanked`. Idempotent: clearing a version that is not
- * deprecated changes nothing.
+ * same path (`message` `null`): sets, replaces or clears the deprecation of a version, and settles
+ * everything derived from the manifests. The version stays installable, and the deprecation is
+ * independent of `yanked`. Idempotent: clearing a version that is not deprecated, or setting the
+ * message it already has (keeping its `at`), changes nothing.
  */
 export async function deprecate(
   env: PackageAdminEnv,
@@ -244,24 +245,33 @@ export async function deprecate(
   if (text !== null && (text === "" || text.length > MAX_DEPRECATION_MESSAGE)) {
     invalid(`\`message\` must have 1 to ${MAX_DEPRECATION_MESSAGE} characters.`);
   }
+  let changed = false;
   const manifest = await updateJson<Manifest>(
     env,
     manifestKey(adapter.eco, name, version),
     (current) => {
-      if (current === null) throw notFound("Version not found.");
-      const { deprecated: _previous, ...rest } = current;
-      if (text === null) return _previous === undefined ? current : rest;
+      // A manifest under the key that names another package is an alias: refuse it unchanged.
+      if (current === null || !ownsManifest(adapter, name, current, version)) {
+        throw notFound("Version not found.");
+      }
+      // Already in the requested state: `current` is returned, so nothing is written. The last
+      // invocation is the one that was written (or skipped).
+      const { deprecated: previous, ...rest } = current;
+      changed = text === null ? previous !== undefined : previous?.message !== text;
+      if (!changed) return current;
+      if (text === null) return rest;
       const deprecated: Deprecation = { message: text, at: rfc3339(now) };
       return { ...rest, deprecated };
     },
     { isValid: isManifest },
   );
+  // The entry holds no deprecation, so a change is recorded by `updated` (`touch`).
   const settled = await settlePackage(env, adapter, name, { publicUrl }, now, {
     target: { version },
     deps: "target",
-    touch: true,
+    touch: changed,
     indexKeys: indexKeysOf(adapter, name, manifest, publicUrl),
-    marker: "always",
+    marker: changed ? "always" : "written",
   });
   if (!settled.targetPresent) throw notFound("Version not found.");
   return { eco: adapter.eco, name, ...toPackageVersion(manifest) };

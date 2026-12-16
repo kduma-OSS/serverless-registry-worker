@@ -8,6 +8,7 @@ import {
   describeSecret,
   deletePackage,
   deleteVersion,
+  deprecate,
   expireSecret,
   hasAnyCredential,
   listCredentialViews,
@@ -506,6 +507,73 @@ describe("yank without changes", () => {
     await yank(env, "composer", name, "1.1.0", LATER, BASE);
     expect(await p2Versions(name)).toEqual(["1.0.0"]);
     expect((await readPackagesMeta(env)).composer[name]?.latestYanked).toBe(true);
+  });
+});
+
+describe("deprecate without changes", () => {
+  const at = (n: number) => new Date(Date.UTC(2026, 10, n, 10));
+  const stamp = (n: number) => at(n).toISOString().replace(".000Z", "Z");
+  const updated = async (name: string) => (await readPackagesMeta(env)).composer[name]?.updated;
+
+  it("keeps `at` and writes nothing when the same message is set again", async () => {
+    const name = unique("acme/depsame");
+    await seed(name, ["1.0.0", "2.0.0"]);
+    const first = await deprecate(env, "composer", name, "1.0.0", "Use 2.0.0", at(2), BASE);
+    expect(first.deprecated).toEqual({ message: "Use 2.0.0", at: stamp(2) });
+    expect(await updated(name)).toBe(stamp(2));
+
+    const { counted, writes } = countWrites();
+    // The message is compared after trimming.
+    const again = await deprecate(counted, "composer", name, "1.0.0", " Use 2.0.0\n", at(3), BASE);
+    expect(writes()).toBe(0);
+    expect(again.deprecated).toEqual({ message: "Use 2.0.0", at: stamp(2) });
+    expect((await readManifest(env, "composer", name, "1.0.0"))?.deprecated?.at).toBe(stamp(2));
+    expect(await updated(name)).toBe(stamp(2));
+  });
+
+  it("replaces a different message with a new `at` and moves `updated`", async () => {
+    const name = unique("acme/depother");
+    await seed(name, ["1.0.0", "2.0.0"]);
+    await deprecate(env, "composer", name, "1.0.0", "Old", at(2), BASE);
+    const replaced = await deprecate(env, "composer", name, "1.0.0", "New", at(3), BASE);
+    expect(replaced.deprecated).toEqual({ message: "New", at: stamp(3) });
+    expect(await updated(name)).toBe(stamp(3));
+  });
+
+  it("writes nothing when a version that is not deprecated is cleared", async () => {
+    const name = unique("acme/depclear");
+    await seed(name, ["1.0.0", "2.0.0"]);
+    const before = await updated(name);
+    const { counted, writes } = countWrites();
+    const cleared = await deprecate(counted, "composer", name, "1.0.0", null, at(4), BASE);
+    expect(writes()).toBe(0);
+    expect(cleared.deprecated).toBeUndefined();
+    expect(await updated(name)).toBe(before);
+  });
+
+  it("moves `updated` when a deprecation is cleared", async () => {
+    const name = unique("acme/depunset");
+    await seed(name, ["1.0.0", "2.0.0"]);
+    await deprecate(env, "composer", name, "1.0.0", "x", at(2), BASE);
+    const cleared = await deprecate(env, "composer", name, "1.0.0", null, at(5), BASE);
+    expect(cleared.deprecated).toBeUndefined();
+    expect((await readManifest(env, "composer", name, "1.0.0"))?.deprecated).toBeUndefined();
+    expect(await updated(name)).toBe(stamp(5));
+  });
+
+  it("validates the message before reading or writing anything", async () => {
+    const name = unique("acme/depinvalid");
+    const { counted, writes } = countWrites();
+    expect(await code(deprecate(counted, "composer", name, "1.0.0", "  ", at(2), BASE))).toBe(
+      "invalid_request",
+    );
+    expect(
+      await code(deprecate(counted, "composer", name, "1.0.0", "x".repeat(1001), at(2), BASE)),
+    ).toBe("invalid_request");
+    expect(writes()).toBe(0);
+    expect(await code(deprecate(env, "composer", name, "1.0.0", "x", at(2), BASE))).toBe(
+      "not_found",
+    );
   });
 });
 
