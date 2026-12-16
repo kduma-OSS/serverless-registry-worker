@@ -212,6 +212,7 @@ function indexEntry(m: Manifest, publicUrl: string): Json {
   };
   // The registry's own publication time, never the publisher's: Composer's cooldown
   // (`config.policy.cooldown`) reads `published-time`; `time` is kept consistent with it.
+  // `published` is always set on a committed manifest; the guard only covers uncommitted ones.
   if (m.published !== "") {
     entry.time = m.published;
     entry["published-time"] = m.published;
@@ -391,18 +392,17 @@ function json(value: unknown): string {
 
 /**
  * The cooldown policy of Composer 2.11+ with the listed packages exempted: the registry reports
- * each version's publication time, so the cooldown works, and one `<vendor>/*` entry per vendor
- * keeps the packages of this registry out of it.
+ * each version's publication time, so the cooldown works. The keys are the exact package names,
+ * never `<vendor>/*`, which could also switch the cooldown off for public packages of that vendor.
  */
 function cooldownSnippet(packages: string[]): Snippet {
-  const vendors = [...new Set(packages.map((name) => name.split("/")[0] ?? name))].sort();
   const ignore = Object.fromEntries(
-    vendors.map((vendor) => [`${vendor}/*`, "packages from this registry"]),
+    [...new Set(packages)].sort().map((name) => [name, "package from this registry"]),
   );
   return {
     title: "Cooldown (Composer 2.11+)",
     description:
-      "The registry reports each version's publication time (published-time), so Composer's cooldown works. The ignore entry exempts these packages from it; or run once with --no-cooldown.",
+      "The registry reports each version's publication time (published-time), so Composer's cooldown works. The ignore entries exempt these packages from it; or run once with --no-cooldown. Versions yanked from the registry stay hidden as before.",
     filename: "composer.json",
     language: "json",
     body: json({ config: { policy: { cooldown: { period: "7 days", ignore } } } }),

@@ -227,6 +227,7 @@ function indexLine(m: Manifest): Json {
   if (n.links !== undefined) line.links = n.links;
   if (n.rust_version !== undefined) line.rust_version = n.rust_version;
   line.v = 2;
+  // `published` is always set on a committed manifest; the guard only covers uncommitted ones.
   if (m.published !== "") line.pubtime = m.published;
   return line;
 }

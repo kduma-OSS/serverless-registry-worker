@@ -685,8 +685,13 @@ describe("clientConfig", () => {
     expect(adapter.clientConfig(BASE, token, [])).toHaveLength(8);
   });
 
-  it("ends with a cooldown policy that ignores each vendor once, sorted", () => {
-    const cooldown = adapter.clientConfig(BASE, token, ["zeta/a", "acme/sdk", "acme/http-client"]);
+  it("ends with a cooldown policy that ignores each exact package once, sorted", () => {
+    const cooldown = adapter.clientConfig(BASE, token, [
+      "zeta/a",
+      "acme/sdk",
+      "acme/http-client",
+      "acme/sdk",
+    ]);
     const last = cooldown.at(-1);
     expect(last).toMatchObject({
       title: "Cooldown (Composer 2.11+)",
@@ -695,11 +700,16 @@ describe("clientConfig", () => {
     });
     expect(last?.description).toContain("published-time");
     expect(last?.description).toContain("--no-cooldown");
+    expect(last?.description).toContain("yanked from the registry stay hidden");
     const parsed = JSON.parse(last?.body ?? "") as {
       config: { policy: { cooldown: { period: string; ignore: Record<string, string> } } };
     };
     expect(parsed.config.policy.cooldown.period).toBe("7 days");
-    expect(Object.keys(parsed.config.policy.cooldown.ignore)).toEqual(["acme/*", "zeta/*"]);
+    expect(Object.keys(parsed.config.policy.cooldown.ignore)).toEqual([
+      "acme/http-client",
+      "acme/sdk",
+      "zeta/a",
+    ]);
     expect(snippets.at(-1)?.title).toBe("Cooldown (Composer 2.11+)");
   });
 

@@ -129,7 +129,7 @@ publisher. Yanked versions stay hidden as before.
 
 Composer 2.11 fails `require` and `update` for a repository version without `published-time`.
 With the time reported, its cooldown works; exempt your own packages in `composer.json` with
-`ignore`, or skip the cooldown for one run with `--no-cooldown`:
+`ignore` (list exact package names, a vendor wildcard would also exempt public packages), or skip the cooldown for one run with `--no-cooldown`:
 
 ```json
 {
@@ -137,7 +137,7 @@ With the time reported, its cooldown works; exempt your own packages in `compose
     "policy": {
       "cooldown": {
         "period": "7 days",
-        "ignore": { "acme/*": "own packages" }
+        "ignore": { "acme/sdk": "own package" }
       }
     }
   }
