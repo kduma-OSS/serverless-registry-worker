@@ -74,7 +74,7 @@ function ecosystemsOf(grants: readonly Grant[]): Eco[] {
 }
 
 /** The first alternative of each group of snippets, and the snippets that stand alone. */
-function firstAlternatives(snippets: readonly Snippet[]): Snippet[] {
+export function firstAlternatives(snippets: readonly Snippet[]): Snippet[] {
   const first = new Map<string, string | undefined>();
   return snippets.filter((s) => {
     if (s.group === undefined) return true;

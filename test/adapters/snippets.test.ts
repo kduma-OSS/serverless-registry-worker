@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ADAPTERS } from "../../src/adapters/index";
-import type { Eco } from "../../src/adapters/types";
+import type { Eco, Snippet } from "../../src/adapters/types";
+import { firstAlternatives } from "../../src/pages/handover";
 
 const BASE = "https://packages.example.com";
 
@@ -155,5 +156,98 @@ describe("anonymous snippets of the public package pages", () => {
     expect(snippet?.body).toContain(`REGISTRY_URL=${BASE} sreg generic get tools/cli 1.0.0`);
     expect(snippet?.body).toContain(`${BASE}/public/generic/tools%2Fcli/1.0.0/<file>`);
     expect(snippet?.body).not.toContain("REGISTRY_TOKEN");
+  });
+});
+
+describe("dependency confusion pinning", () => {
+  /** The snippet sets a client sees: private, public and the first alternatives of each. */
+  function views(eco: Eco): [string, Snippet[], string][] {
+    const adapter = ADAPTERS[eco];
+    const privateSnippets = adapter.clientConfig(BASE, "shop:secret", [NAMES[eco]]);
+    const publicSnippets = adapter.clientConfig(BASE, null, [NAMES[eco]]);
+    return [
+      ["private", privateSnippets, "sreg"],
+      ["public", publicSnippets, "sreg-public"],
+      ["private first alternatives", firstAlternatives(privateSnippets), "sreg"],
+      ["public first alternatives", firstAlternatives(publicSnippets), "sreg-public"],
+    ];
+  }
+
+  const bodies = (snippets: Snippet[], filename: string): string[] =>
+    snippets.filter((s) => s.filename === filename).map((s) => s.body);
+
+  it("composer: every repository is canonical", () => {
+    for (const [view, snippets] of views("composer")) {
+      const files = bodies(snippets, "composer.json");
+      if (!view.endsWith("alternatives")) expect(files.length, view).toBeGreaterThan(0);
+      for (const body of files) {
+        const repositories = (JSON.parse(body) as { repositories: { canonical?: boolean }[] })
+          .repositories;
+        expect(repositories.length, view).toBeGreaterThan(0);
+        for (const repository of repositories) expect(repository.canonical, view).toBe(true);
+      }
+      for (const command of snippets.filter((s) => s.variant === "Command")) {
+        expect(command.body, view).toContain('"canonical":true');
+      }
+    }
+  });
+
+  it("npm: only the scope is routed to the registry", () => {
+    for (const [view, snippets] of views("npm")) {
+      const text = snippets.map((s) => s.body).join("\n");
+      expect(text, view).toMatch(/@acme:registry=|npm config set @acme:registry /);
+      expect(text, view).not.toMatch(/^registry[ =]/m);
+      expect(text, view).not.toContain("npm config set registry");
+    }
+  });
+
+  it("cargo: dependencies and installs name the registry", () => {
+    for (const [view, snippets, name] of views("cargo")) {
+      const cargoToml = bodies(snippets, "Cargo.toml").join("\n");
+      expect(cargoToml, view).toContain(`registry = "${name}"`);
+      const install = bodies(snippets, "terminal").filter((b) => b.startsWith("cargo add"));
+      for (const body of install) expect(body, view).toContain(`--registry ${name}`);
+    }
+  });
+
+  it("nuget: nuget.config maps the id to the registry and comes first", () => {
+    for (const [view, snippets, name] of views("nuget")) {
+      const configs = bodies(snippets, "nuget.config");
+      expect(configs.length, view).toBeGreaterThan(0);
+      for (const body of configs) {
+        expect(body, view).toContain("<packageSourceMapping>");
+        expect(body, view).toContain(`<packageSource key="${name}">`);
+        expect(body, view).toContain('<package pattern="Acme.Sdk" />');
+        expect(body, view).toContain('<packageSource key="nuget.org">');
+      }
+    }
+    for (const [view, snippets] of views("nuget").filter(([v]) => v.endsWith("alternatives"))) {
+      expect(snippets[0]?.filename, view).toBe("nuget.config");
+      expect(
+        snippets.filter((s) => s.group !== undefined),
+        view,
+      ).toHaveLength(1);
+    }
+  });
+
+  it("maven: Gradle takes the group exclusively from the registry", () => {
+    for (const [view, snippets] of views("maven")) {
+      const files = bodies(snippets, "build.gradle.kts");
+      if (!view.endsWith("alternatives")) expect(files.length, view).toBeGreaterThan(0);
+      for (const body of files) {
+        expect(body, view).toContain("exclusiveContent");
+        expect(body, view).toContain('includeGroup("com.acme")');
+      }
+    }
+  });
+
+  it("swift: the registry is only set for the scope", () => {
+    for (const [view, snippets] of views("swift")) {
+      const lines = snippets
+        .flatMap((s) => s.body.split("\n"))
+        .filter((l) => l.startsWith("swift package-registry set"));
+      expect(lines.length, view).toBeGreaterThan(0);
+      for (const line of lines) expect(line, view).toContain("--scope acme");
+    }
   });
 });
