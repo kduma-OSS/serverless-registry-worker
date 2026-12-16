@@ -20,10 +20,15 @@ out breaking changes and changes that require a data migration in their own sect
 - Deprecating a version: an admin, or a credential with the new `deprecate` role (own
   `deprecate_grants`, usable with a key, a `gh` entry or a browser login), can mark a version
   deprecated with a message (`POST /api/v1/packages/<eco>/<name>/<version>/deprecate`, cleared
-  with `DELETE`), separately from yank. A Composer package is `abandoned` while all its versions
-  are deprecated. The version stays installable; npm shows the `deprecated` string, NuGet the
-  registration's `deprecation`, the generic feed a `deprecated` field, and the panel a badge and
-  a form on the version page. Additive: no data migration.
+  with `DELETE`), separately from yank: yank and unyank keep a deprecation, and a deprecation
+  keeps the yanked flag. A Composer package is `abandoned` while all its non-yanked versions are
+  deprecated. The version stays installable; npm shows the `deprecated` string, NuGet the
+  registration's `deprecation`, the generic feed a `deprecated` field, and the panel a badge,
+  "Deprecate" / "Undeprecate" on the package page and a form on the version page. Browser login
+  has a new `deprecate` purpose (`sreg deprecate --login`) whose token allows only the listed
+  deprecations and is checked against the credential's current grants on every request. Setting
+  the same message again or clearing a version that is not deprecated writes nothing, and a
+  name that aliases another package's keys answers `404`. Additive: no data migration.
 
 ### Fixed
 
