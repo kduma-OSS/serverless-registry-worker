@@ -577,6 +577,43 @@ describe("deprecate without changes", () => {
   });
 });
 
+describe("deprecate and yank", () => {
+  const deprecation = async (name: string, version: string) =>
+    (await readManifest(env, "composer", name, version))?.deprecated?.message;
+  const yankedFlag = async (name: string, version: string) =>
+    (await readManifest(env, "composer", name, version))?.yanked;
+
+  it("keeps a deprecation through a yank and an unyank", async () => {
+    const name = unique("acme/depyank");
+    await seed(name, ["1.0.0", "2.0.0"]);
+    await deprecate(env, "composer", name, "1.0.0", "Use 2.0.0", NOW, BASE);
+    expect((await yank(env, "composer", name, "1.0.0", NOW, BASE)).deprecated?.message).toBe(
+      "Use 2.0.0",
+    );
+    expect(await deprecation(name, "1.0.0")).toBe("Use 2.0.0");
+    expect(await p2Versions(name)).toEqual(["2.0.0"]);
+    const unyanked = await unyank(env, "composer", name, "1.0.0", NOW, BASE);
+    expect(unyanked.yanked).toBe(false);
+    expect(unyanked.deprecated?.message).toBe("Use 2.0.0");
+    expect(((await p2Versions(name)) ?? []).sort()).toEqual(["1.0.0", "2.0.0"]);
+  });
+
+  it("keeps the yanked flag through setting and clearing a deprecation", async () => {
+    const name = unique("acme/yankdep");
+    await seed(name, ["1.0.0", "2.0.0"]);
+    await yank(env, "composer", name, "1.0.0", NOW, BASE);
+    const set = await deprecate(env, "composer", name, "1.0.0", "Broken", NOW, BASE);
+    expect(set.yanked).toBe(true);
+    expect(await yankedFlag(name, "1.0.0")).toBe(true);
+    expect(await p2Versions(name)).toEqual(["2.0.0"]);
+    const cleared = await deprecate(env, "composer", name, "1.0.0", null, NOW, BASE);
+    expect(cleared.yanked).toBe(true);
+    expect(cleared.deprecated).toBeUndefined();
+    expect(await yankedFlag(name, "1.0.0")).toBe(true);
+    expect((await unyank(env, "composer", name, "1.0.0", NOW, BASE)).deprecated).toBeUndefined();
+  });
+});
+
 describe("deleteVersion", () => {
   it("deletes the objects and rebuilds the index", async () => {
     const name = unique("acme/del");
