@@ -195,10 +195,16 @@ function packument(name: string, entries: readonly Entry[]): Json {
   return { _id: name, name, "dist-tags": distTags(sorted), versions, time };
 }
 
+/**
+ * The packument entry of a version. The registry's deprecation is the only source of
+ * `deprecated`: one in the published package.json is dropped, so an undeprecate clears it.
+ */
 function versionEntry(m: Manifest, publicUrl: string): Json {
   const archive = archiveFileOf(m.files);
+  const native: Json = { ...m.native };
+  delete native.deprecated;
   return {
-    ...m.native,
+    ...native,
     ...(m.deprecated === undefined ? {} : { deprecated: m.deprecated.message }),
     name: m.name,
     version: m.version,
