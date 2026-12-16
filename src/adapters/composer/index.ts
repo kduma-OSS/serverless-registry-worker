@@ -387,21 +387,22 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     {
       title: "Configure with Composer",
       description:
-        "Add the registry's public entry point to the project's composer.json; no token and no auth.json are needed.",
+        "Add the public entry point as a canonical repository, so Packagist never serves the names found here; no token and no auth.json are needed.",
       group,
       variant: "Command",
       filename: "terminal",
       language: "shell",
-      body: `composer config repositories.sreg-public composer ${url}\n`,
+      body: `composer config repositories.sreg-public '${JSON.stringify({ type: "composer", url, canonical: true })}'\n`,
     },
     {
       title: "composer.json",
-      description: "Or add the public entry point to the project's composer.json by hand.",
+      description:
+        "Or add the public entry point to the project's composer.json by hand; canonical keeps Packagist from serving the names found here.",
       group,
       variant: "Files",
       filename: "composer.json",
       language: "json",
-      body: json({ repositories: [{ type: "composer", url }] }),
+      body: json({ repositories: [{ type: "composer", url, canonical: true }] }),
     },
   ];
   if (packages.length > 0) {
@@ -431,11 +432,14 @@ function clientConfig(
   const withToken = new URL(`${base}/composer`);
   withToken.username = login;
   withToken.password = password;
-  const repository = (url: string) => ({ repositories: [{ type: "composer", url }] });
+  const repository = (url: string) => ({
+    repositories: [{ type: "composer", url, canonical: true }],
+  });
   const group = "Set up the registry";
   const composerJson = (variant: string): Snippet => ({
     title: "composer.json",
-    description: "Add the registry to the project's composer.json.",
+    description:
+      "Add the registry to the project's composer.json; canonical keeps Packagist from serving the names found here.",
     group,
     variant,
     filename: "composer.json",
@@ -446,13 +450,13 @@ function clientConfig(
     {
       title: "Configure with Composer",
       description:
-        "Add the registry to the project's composer.json and the token to its auth.json (Composer always writes http-basic credentials to auth.json; add --global to both commands for every project); keep auth.json out of version control.",
+        "Add the registry as a canonical repository, so Packagist never serves the names found here, and the token to auth.json (Composer always writes http-basic credentials to auth.json; add --global to both commands for every project); keep auth.json out of version control.",
       group,
       variant: "Command",
       filename: "terminal",
       language: "shell",
       body:
-        `composer config repositories.sreg composer ${base}/composer\n` +
+        `composer config repositories.sreg '${JSON.stringify({ type: "composer", url: `${base}/composer`, canonical: true })}'\n` +
         `composer config http-basic.${host} ${login} ${password}\n`,
     },
     composerJson("Bearer (auth.json)"),
@@ -480,7 +484,7 @@ function clientConfig(
     {
       title: "composer.json with the token in the URL (no auth.json needed)",
       description:
-        "Put the token into the repository URL in composer.json instead of using auth.json; only where composer.json is not shared.",
+        "Put the token into the canonical repository URL in composer.json instead of using auth.json; only where composer.json is not shared.",
       group,
       variant: "Token in the URL",
       filename: "composer.json",

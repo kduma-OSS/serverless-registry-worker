@@ -86,9 +86,9 @@ describe("the public package pages", () => {
     const res = await visit("/packages/composer/acme%2Fopen");
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain(
-      `composer config repositories.sreg-public composer ${ORIGIN}/public/composer`,
-    );
+    expect(html).toContain("composer config repositories.sreg-public");
+    expect(html).toContain(`${ORIGIN}/public/composer`);
+    expect(html).toContain("canonical");
     expect(html).not.toContain("&lt;token&gt;");
     expect(html).not.toContain("2.0.0");
     expect(html).toContain('<a class="button small sign-in" href="/">Sign in</a>');
