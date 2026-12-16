@@ -81,6 +81,16 @@ describe("composer publishing through the API", () => {
     expect(expand(p2.packages[name] ?? [])[0]?.dist).toMatchObject({ shasum: expected });
   });
 
+  it("serves time and published-time in RFC 3339 on every p2 entry", async () => {
+    const p2 = await (await call("GET", "/composer/p2/acme/sdk.json", { token: admin })).json<P2>();
+    const entries = expand(p2.packages["acme/sdk"] ?? []);
+    expect(entries.length).toBeGreaterThan(0);
+    for (const e of entries) {
+      expect(e["published-time"]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      expect(e.time).toBe(e["published-time"]);
+    }
+  });
+
   it("backfills old yanked versions for admins and exposes the sum after reindex", async () => {
     const name = "acme/legacy";
     expect((await publishComposer(ci, name, "1.0.0", "legacy bytes")).status).toBe(201);

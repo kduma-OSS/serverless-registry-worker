@@ -268,11 +268,8 @@ describe("buildIndex", () => {
     expect(files.map((f) => [f.key, f.contentType])).toEqual([
       ["cargo/index/se/rd/serde", "text/plain; charset=utf-8"],
     ]);
-    const expected = Object.fromEntries(
-      Object.entries(fixture as Json).filter(([key]) => key !== "pubtime"),
-    );
     const [line] = lines(files[0]?.body);
-    expect(line).toEqual({ ...expected, v: 2 });
+    expect(line).toEqual({ ...(fixture as Json), v: 2 });
     expect(Object.keys(line ?? {})).toEqual([
       "name",
       "vers",
@@ -282,7 +279,17 @@ describe("buildIndex", () => {
       "yanked",
       "rust_version",
       "v",
+      "pubtime",
     ]);
+  });
+
+  it("ignores a pubtime supplied by the publisher", () => {
+    const m = {
+      ...adapter.parseManifest(withManifest({ pubtime: "1999-01-01T00:00:00Z" })),
+      published: "2026-07-18T23:05:13Z",
+    };
+    const files = adapter.buildIndex("serde", [m], { publicUrl: BASE });
+    expect(lines(files[0]?.body)[0]?.pubtime).toBe("2026-07-18T23:05:13Z");
   });
 
   it("writes one line per version in version order, yanked ones marked", () => {
@@ -313,6 +320,7 @@ describe("buildIndex", () => {
       features: {},
       yanked: true,
       v: 2,
+      pubtime: "2026-10-28T10:00:00Z",
     });
     expect(Object.keys(body[2] ?? {})).toEqual([
       "name",
@@ -324,6 +332,7 @@ describe("buildIndex", () => {
       "yanked",
       "links",
       "v",
+      "pubtime",
     ]);
   });
 

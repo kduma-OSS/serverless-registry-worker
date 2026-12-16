@@ -41,7 +41,14 @@ const VERSION_RE =
 const UNSET = "__unset";
 
 /** Fields of `composer.json` the Worker computes itself when building the index. */
-const COMPUTED_FIELDS = new Set(["version", "version_normalized", "dist", "source"]);
+const COMPUTED_FIELDS = new Set([
+  "version",
+  "version_normalized",
+  "dist",
+  "source",
+  "time",
+  "published-time",
+]);
 
 const JSON_TYPE = "application/json";
 
@@ -203,6 +210,13 @@ function indexEntry(m: Manifest, publicUrl: string): Json {
     ...(archive === null ? {} : { reference: archive.sha256 }),
     ...(archive?.digests?.sha1 === undefined ? {} : { shasum: archive.digests.sha1 }),
   };
+  // The registry's own publication time, never the publisher's: Composer's cooldown
+  // (`config.policy.cooldown`) reads `published-time`; `time` is kept consistent with it.
+  // `published` is always set on a committed manifest; the guard only covers uncommitted ones.
+  if (m.published !== "") {
+    entry.time = m.published;
+    entry["published-time"] = m.published;
+  }
   return entry;
 }
 
@@ -377,6 +391,25 @@ function json(value: unknown): string {
 }
 
 /**
+ * The cooldown policy of Composer 2.11+ with the listed packages exempted: the registry reports
+ * each version's publication time, so the cooldown works. The keys are the exact package names,
+ * never `<vendor>/*`, which could also switch the cooldown off for public packages of that vendor.
+ */
+function cooldownSnippet(packages: string[]): Snippet {
+  const ignore = Object.fromEntries(
+    [...new Set(packages)].sort().map((name) => [name, "package from this registry"]),
+  );
+  return {
+    title: "Cooldown (Composer 2.11+)",
+    description:
+      "The registry reports each version's publication time (published-time), so Composer's cooldown works. The ignore entries exempt these packages from it; or run once with --no-cooldown. Versions yanked from the registry stay hidden as before.",
+    filename: "composer.json",
+    language: "json",
+    body: json({ config: { policy: { cooldown: { period: "7 days", ignore } } } }),
+  };
+}
+
+/**
  * The anonymous configuration (docs/api.md 13.2): the `/public/composer` repository without
  * `auth.json`.
  */
@@ -412,6 +445,7 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
       language: "shell",
       body: `composer require ${[...packages].sort().join(" ")}\n`,
     });
+    snippets.push(cooldownSnippet(packages));
   }
   return snippets;
 }
@@ -507,6 +541,7 @@ function clientConfig(
       language: "shell",
       body: `composer require ${[...packages].sort().join(" ")}\n`,
     });
+    snippets.push(cooldownSnippet(packages));
   }
   return snippets;
 }

@@ -10,6 +10,16 @@ out breaking changes and changes that require a data migration in their own sect
 
 ### Added
 
+- Composer p2 metadata carries `published-time` and `time` for every version, taken from the
+  registry's own publication time, so Composer 2.11's cooldown (`config.policy.cooldown`) works
+  instead of failing on versions without a `published-time`. A `time` in `composer.json` is
+  ignored. Reindex Composer packages to add the fields to existing versions.
+- The Composer client configuration (the package pages, private and under `/public`, and the
+  credential handover message) includes a "Cooldown (Composer 2.11+)" snippet: a
+  `config.policy.cooldown` whose `ignore` list exempts the listed packages by exact name, since
+  the registry now reports each version's publication time.
+- Cargo sparse-index lines carry `pubtime`, the registry's own publication time, for clients
+  that apply a publish-age cooldown. Reindex cargo packages to add it to existing versions.
 - Unyank: `POST /api/v1/packages/<eco>/<name>/<version>/unyank` reverses a yank. The version is
   offered again in every index exactly as before the yank, and a generic version accepts
   appended files again while its append window is open. The `yank` role (within its grants) or

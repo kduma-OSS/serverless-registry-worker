@@ -122,8 +122,13 @@ describe("a public repository on its own host", () => {
     const body = await list.json<{ "available-packages": string[]; "metadata-url": string }>();
     expect(body["available-packages"]).toEqual(["acme/sdk"]);
     const p2 = await site("/composer/p2/acme/sdk.json");
-    const dist = (await p2.json<{ packages: Record<string, { dist: { url: string } }[]> }>())
-      .packages["acme/sdk"]?.[0]?.dist.url;
+    const entries = (
+      await p2.json<{
+        packages: Record<string, { dist: { url: string }; "published-time"?: string }[]>;
+      }>()
+    ).packages["acme/sdk"];
+    expect(entries?.[0]?.["published-time"]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    const dist = entries?.[0]?.dist.url;
     expect(dist).toBe(`${SITE}/composer/dist/acme/sdk/1.0.0.zip`);
     expect((await site("/composer/dist/acme/sdk/1.0.0.zip")).status).toBe(302);
     const config = await site("/public/cargo/index/config.json");

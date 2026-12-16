@@ -294,6 +294,8 @@ describe("buildIndex", () => {
             version: "2.0.0",
             version_normalized: "2.0.0.0",
             dist: dist("2.0.0", "2"),
+            time: "2026-10-28T10:00:00Z",
+            "published-time": "2026-10-28T10:00:00Z",
           },
           {
             description: "second",
@@ -330,9 +332,42 @@ describe("buildIndex", () => {
         url: `${BASE}/composer/dist/acme/x/1.0.0.zip`,
         reference: "1".repeat(64),
       },
+      time: "2026-10-28T10:00:00Z",
+      "published-time": "2026-10-28T10:00:00Z",
     });
     expect(entry).not.toHaveProperty("source");
     expect(entry).not.toHaveProperty("dist.shasum");
+  });
+
+  it("takes time and published-time from the registry, not from composer.json", () => {
+    const m = manifest("1.0.0", {
+      ...native("a"),
+      time: "1999-01-01 00:00:00",
+      "published-time": "1999-01-01T00:00:00Z",
+    });
+    const [p2] = adapter.buildIndex("acme/x", [m], { publicUrl: BASE });
+    const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
+    const [entry] = expand(body.packages["acme/x"] ?? []);
+    expect(entry).toMatchObject({ time: m.published, "published-time": m.published });
+  });
+
+  it("keeps each version's own published-time in the raw minified body", () => {
+    const older = { ...manifest("1.0.0", native("a")), published: "2026-01-02T03:04:05Z" };
+    const newer = { ...manifest("1.1.0", native("a")), published: "2026-02-03T04:05:06Z" };
+    const [p2] = adapter.buildIndex("acme/x", [older, newer], { publicUrl: BASE });
+    const body = JSON.parse(p2?.body ?? "") as {
+      packages: Record<string, Record<string, unknown>[]>;
+    };
+    const raw = body.packages["acme/x"] ?? [];
+    expect(raw.map((e) => [e.version, e.time, e["published-time"]])).toEqual([
+      ["1.1.0", "2026-02-03T04:05:06Z", "2026-02-03T04:05:06Z"],
+      ["1.0.0", "2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z"],
+    ]);
+    const entries = expand(raw);
+    expect(entries.map((e) => e["published-time"])).toEqual([
+      "2026-02-03T04:05:06Z",
+      "2026-01-02T03:04:05Z",
+    ]);
   });
 
   it("emits computed SHA-1 and preserves mixed legacy metadata through filtering", () => {
@@ -382,6 +417,44 @@ describe("filterIndex", () => {
       adapter.buildIndex("acme/x", subset, ctx)[0]?.body ?? "",
     ) as unknown;
     expect(filtered).toEqual(expected);
+  });
+
+  it("keeps time and published-time on every allowed version", () => {
+    const filtered = adapter.filterIndex(full, (_name, version) => version !== "1.1.0") as {
+      packages: Record<string, Record<string, unknown>[]>;
+    };
+    const entries = expand(filtered.packages["acme/x"] ?? []);
+    expect(entries.map((e) => e.version)).toEqual(["2.0.0", "1.0.0"]);
+    for (const e of entries) {
+      expect(e["published-time"]).toBe("2026-10-28T10:00:00Z");
+      expect(e.time).toBe("2026-10-28T10:00:00Z");
+    }
+  });
+
+  it("keeps each version's own time when the newest version is filtered out", () => {
+    const times: Record<string, string> = {
+      "1.0.0": "2026-01-01T00:00:00Z",
+      "1.1.0": "2026-02-01T00:00:00Z",
+      "2.0.0": "2026-03-01T00:00:00Z",
+    };
+    const timed = manifests.map((m) => ({ ...m, published: times[m.version] ?? "" }));
+    const index = JSON.parse(adapter.buildIndex("acme/x", timed, ctx)[0]?.body ?? "") as {
+      packages: Record<string, Record<string, unknown>[]>;
+    };
+    const filtered = adapter.filterIndex(
+      index,
+      (_name, version) => version !== "2.0.0",
+    ) as typeof index;
+    const raw = filtered.packages["acme/x"] ?? [];
+    expect(raw[0]).toMatchObject({
+      version: "1.1.0",
+      time: times["1.1.0"],
+      "published-time": times["1.1.0"],
+    });
+    expect(expand(raw).map((e) => [e.version, e.time, e["published-time"]])).toEqual([
+      ["1.1.0", times["1.1.0"], times["1.1.0"]],
+      ["1.0.0", times["1.0.0"], times["1.0.0"]],
+    ]);
   });
 
   it("passes the package name and version to the predicate", () => {
@@ -600,6 +673,7 @@ describe("clientConfig", () => {
       "composer.json",
       "terminal",
       "terminal",
+      "composer.json",
     ]);
     expect(snippets[7]?.body).toBe(
       `export COMPOSER_AUTH='{"http-basic":{"packages.example.com":{"username":"shop-frontend","password":"k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e"}}}'\n`,
@@ -639,6 +713,42 @@ describe("clientConfig", () => {
   it("renders the require command for the packages", () => {
     expect(snippets[8]?.body).toBe("composer require acme/http-client acme/sdk\n");
     expect(adapter.clientConfig(BASE, token, [])).toHaveLength(8);
+  });
+
+  it("ends with a cooldown policy that ignores each exact package once, sorted", () => {
+    const cooldown = adapter.clientConfig(BASE, token, [
+      "zeta/a",
+      "acme/sdk",
+      "acme/http-client",
+      "acme/sdk",
+    ]);
+    const last = cooldown.at(-1);
+    expect(last).toMatchObject({
+      title: "Cooldown (Composer 2.11+)",
+      filename: "composer.json",
+      language: "json",
+    });
+    expect(last?.description).toContain("published-time");
+    expect(last?.description).toContain("--no-cooldown");
+    expect(last?.description).toContain("yanked from the registry stay hidden");
+    const parsed = JSON.parse(last?.body ?? "") as {
+      config: { policy: { cooldown: { period: string; ignore: Record<string, string> } } };
+    };
+    expect(parsed.config.policy.cooldown.period).toBe("7 days");
+    expect(Object.keys(parsed.config.policy.cooldown.ignore)).toEqual([
+      "acme/http-client",
+      "acme/sdk",
+      "zeta/a",
+    ]);
+    expect(snippets.at(-1)?.title).toBe("Cooldown (Composer 2.11+)");
+  });
+
+  it("adds the same cooldown snippet to the anonymous configuration, only with packages", () => {
+    const anonymous = adapter.clientConfig(BASE, null, ["acme/sdk"]);
+    expect(anonymous.at(-1)?.title).toBe("Cooldown (Composer 2.11+)");
+    expect(adapter.clientConfig(BASE, null, []).map((s) => s.title)).not.toContain(
+      "Cooldown (Composer 2.11+)",
+    );
   });
 
   it("keeps the port in the host and the token prefix in the login", () => {
