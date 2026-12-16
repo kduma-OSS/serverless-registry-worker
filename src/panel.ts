@@ -31,6 +31,7 @@ import {
   createSession,
   effectiveRoles,
   getCredential,
+  GRANT_ROLES,
   hasRole,
   KINDS,
   pendingCookie,
@@ -131,6 +132,7 @@ import {
   credentialsPage,
   credentialTab,
   newCredentialPage,
+  type CredentialPageData,
   type ScopeEdit,
   type SecretFormValues,
 } from "./pages/credentials";
@@ -165,6 +167,7 @@ import { loginSecretPage, tokenPage } from "./pages/token";
 import { versionPage } from "./pages/version";
 import { credentialForm, formScope, secretForm } from "./panelForms";
 import type { Credential as CredentialView } from "./core/auth";
+import { runGrantChecks } from "./core/grantcheckload";
 import { acceptBucket, bucketProblem } from "./core/bucket";
 import { downloadUrl, visiblePackage, visibleVersion } from "./panelPackages";
 import { Router, type Params } from "./router";
@@ -958,6 +961,35 @@ function editValues(entry: CredentialView["auth"][number]): SecretFormValues | n
 }
 
 /**
+ * What the saved grants of a credential match and reach (`POST /api/v1/grants/check`, docs/api.md
+ * 6.31), one check per grant role it holds; the read check counts the public grants when the
+ * credential includes them. Nothing is analysed while the bucket check fails (the graphs would
+ * be those of the wrong bucket), and a failing analysis only leaves the page without it.
+ */
+async function analyseGrants(
+  env: Env,
+  ctx: PageContext,
+  credential: CredentialView,
+): Promise<Pick<CredentialPageData, "checks" | "checksFailed">> {
+  const roles = GRANT_ROLES.filter((role) => credential.roles.includes(role));
+  if (roles.length === 0) return {};
+  if (ctx.bucketProblem !== undefined) return { checksFailed: true };
+  try {
+    const results = await runGrantChecks(
+      env,
+      roles.map((role) => ({
+        role,
+        grants: credential[`${role}_grants`],
+        includePublic: credential.include_public,
+      })),
+    );
+    return { checks: Object.fromEntries(roles.map((role, i) => [role, results[i]])) };
+  } catch {
+    return { checksFailed: true };
+  }
+}
+
+/**
  * The page of one credential: the tab named by `?tab=` (`?add=1` opens the "add a secret"
  * form), or the secrets tab with a refused "add a secret" form.
  */
@@ -999,15 +1031,18 @@ async function renderCredential(
       scope: KINDS.filter((role) => editing.scope.includes(role)),
     };
   }
+  const tab =
+    edit === null && editScope === undefined
+      ? credentialTab(r.url.searchParams.get("tab"))
+      : "secrets";
+  const analysis = tab === "grants" ? await analyseGrants(r.env, ctx, credential) : {};
   const page = credentialPage(ctx, {
     credential,
     ecosystems: enabledEcosystems(r.env),
     now: r.now,
     login: loginOf(r.env, project),
-    tab:
-      edit === null && editScope === undefined
-        ? credentialTab(r.url.searchParams.get("tab"))
-        : "secrets",
+    tab,
+    ...analysis,
     addSecret: r.url.searchParams.get("add") === "1" || edit !== null,
     secretError: refused?.error,
     secretValues: refused?.values ?? edit ?? undefined,

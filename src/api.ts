@@ -4,7 +4,6 @@
  * Every response carries `X-Min-Client-Version`.
  */
 
-import { enabledAdapters } from "./adapters/index";
 import type { Eco } from "./adapters/types";
 import { backfillDigests } from "./core/backfill";
 import {
@@ -37,9 +36,8 @@ import {
   type KindHint,
 } from "./core/auth";
 import { acceptBucket, bucketProblem } from "./core/bucket";
-import { DependencyGraph } from "./core/closure";
-import { checkGrants, parseGrantCheckBody, type GrantCheck } from "./core/grantcheck";
-import { ownsManifest } from "./core/identity";
+import { parseGrantCheckBody, type GrantCheck } from "./core/grantcheck";
+import { runGrantChecks } from "./core/grantcheckload";
 import { identityMayModify } from "./core/modify";
 import { publicUrl } from "./core/config";
 import { createLoginSession, opsAllow, pollLoginSession } from "./core/login";
@@ -53,7 +51,6 @@ import {
   parsePublicAccessBody,
   parseRepositoryBody,
   publicDependencies,
-  publicGrantsAnywhere,
   readPublicGrants,
   readPublicRepositories,
   writePublicGrants,
@@ -64,7 +61,6 @@ import {
 } from "./core/public";
 import { commit, init } from "./core/publish";
 import { compareVersions, parseVersion } from "./core/semver";
-import { readManifest } from "./core/storage";
 import type { Env } from "./env";
 import { Router, type Params } from "./router";
 import { MIN_CLIENT_VERSION, SCHEMA_VERSION, VERSION } from "./version";
@@ -171,34 +167,8 @@ async function repositoryDependencies(
  * name, and at most `YANK_CHECK_BUDGET` manifests for the yanked flags.
  */
 async function grantCheck(env: Env, body: Record<string, unknown>): Promise<GrantCheck> {
-  const { role, grants, includePublic } = parseGrantCheckBody(body);
-  const publicGrants = role === "read" && includePublic ? await publicGrantsAnywhere(env) : [];
-  const named = new Set([...grants, ...publicGrants].map((g) => g.eco));
-  const adapters = enabledAdapters(env).filter((adapter) => named.has(adapter.eco));
-  const graphs = new Map(
-    await Promise.all(
-      adapters.map(
-        async (adapter) => [adapter.eco, await DependencyGraph.load(env, adapter)] as const,
-      ),
-    ),
-  );
-  return checkGrants({
-    role,
-    grants,
-    publicGrants,
-    graphs,
-    // Graph keys are stored names; a manifest under a key another name shares is not its own.
-    isYanked: async (eco, name, version) => {
-      const adapter = graphs.get(eco)?.adapter;
-      const manifest = await readManifest(env, eco, name, version);
-      return (
-        adapter !== undefined &&
-        manifest !== null &&
-        ownsManifest(adapter, name, manifest, version) &&
-        manifest.yanked
-      );
-    },
-  });
+  const [check] = await runGrantChecks(env, [parseGrantCheckBody(body)]);
+  return check as GrantCheck;
 }
 
 /** One public repository read from KV, or `404 not_found`. */
