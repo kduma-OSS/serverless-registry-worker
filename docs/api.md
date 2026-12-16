@@ -353,7 +353,9 @@ yank, unyank, delete and deprecate logins; it never issues a pull, a publish or 
 to the panel (2.4).
 
 The flow (the CLI does it for `sreg login`, `sreg auth <ecosystem> --login`, `sreg generic get
---login`, `sreg <ecosystem> publish --login`, `sreg yank --login`, `sreg unyank --login`, `sreg deprecate --login`, `sreg delete --login` and `sreg login --unyank`):
+--login`, `sreg <ecosystem> publish --login`, `sreg yank --login`, `sreg unyank --login`,
+`sreg deprecate --login`, `sreg delete --login`, `sreg login --unyank` and
+`sreg login --deprecate`):
 
 1. The client calls `POST /api/v1/auth/sessions` (6.20) with what it needs: a pull, a
    publish of named package versions, or a yank, unyank, deprecate or delete of named versions or packages. It receives a signed session id, the page to open and a
