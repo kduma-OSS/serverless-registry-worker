@@ -1,5 +1,5 @@
 /**
- * Who may yank, unyank, delete or deprecate (docs/api.md 2.4, 6.8–6.11): an `admin` anything, a
+ * Who may yank, unyank, delete or deprecate (docs/api.md 2.4, 6.8–6.10): an `admin` anything, a
  * credential with the `yank` (also for unyank), `delete` or `deprecate` role only what its grants of
  * that role cover.
  */

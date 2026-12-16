@@ -44,9 +44,9 @@ export const POLL_INTERVAL = 2;
 export const PULL_TOKEN_TTL = 60 * 60;
 /** Validity of a publish token. */
 export const PUBLISH_TOKEN_TTL = 15 * 60;
-/** Validity of a yank or delete (admin) token. */
+/** Validity of a yank, unyank, delete or deprecate (admin) token. */
 export const ADMIN_TOKEN_TTL = 15 * 60;
-/** How long a one-time code verification stays good for approving a publish, yank or delete. */
+/** How long a one-time code verification stays good for approving a publish or an admin login. */
 export const TOTP_FRESH_SECONDS = 15 * 60;
 
 /**
@@ -541,7 +541,7 @@ export type PasswordResult =
 export interface PasswordOptions {
   /**
    * Let a `login` that only has the `admin` role sign in (the panel does, and so does the
-   * approval page of a yank or delete; the approval page of a pull or publish does not,
+   * approval page of a yank, unyank, delete or deprecate; the approval page of a pull or publish does not,
    * because that login token carries `read` or `publish`).
    */
   allowAdmin?: boolean;
@@ -572,7 +572,7 @@ export async function checkPassword(
   if (entry === null) return { ok: false };
   const roles = effectiveRoles(record, entry);
   // A pull or publish login token carries `read` or `publish`: a login with neither (an `admin`,
-  // `yank` or `delete` only login) signs in on those pages no more than it issues such a token.
+  // `yank`, `delete` or `deprecate` only login) signs in on those pages no more than it issues such a token.
   if (options.allowAdmin !== true && !roles.some((role) => role === "read" || role === "publish")) {
     return { ok: false };
   }
