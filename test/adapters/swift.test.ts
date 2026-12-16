@@ -47,7 +47,13 @@ function init(overrides: Partial<PublishInit> = {}): PublishInit {
 /** A stored manifest as `commit` writes it. */
 function stored(
   version: string,
-  options: { yanked?: boolean; id?: string; variants?: string[]; repo?: string } = {},
+  options: {
+    yanked?: boolean;
+    id?: string;
+    variants?: string[];
+    repo?: string;
+    published?: string;
+  } = {},
 ): Manifest {
   const id = options.id ?? "acme.Networking";
   const variants = options.variants ?? ["5.8"];
@@ -69,7 +75,7 @@ function stored(
   );
   return {
     ...m,
-    published: `2026-10-28T10:1${version.length % 10}:00Z`,
+    published: options.published ?? `2026-10-28T10:1${version.length % 10}:00Z`,
     publishedBy: "ci",
     yanked: options.yanked ?? false,
   };
@@ -337,6 +343,47 @@ describe("buildIndex and filterIndex", () => {
     });
     rejects(() => metadata("1.2.0", () => false), "not_found");
     rejects(() => metadata("9.9.9"), "not_found");
+  });
+});
+
+describe("publication times (cooldown clients)", () => {
+  const stamps: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.1.0": "2026-01-02T23:59:59Z",
+    "2.0.0": "2026-09-17T12:00:01Z",
+  };
+  const list = (yanked: string[] = []) =>
+    Object.entries(stamps).map(([v, published]) =>
+      stored(v, { published, yanked: yanked.includes(v) }),
+    );
+  const metadata = (body: unknown, version: string, allowed: (n: string, v: string) => boolean) =>
+    adapter.filterIndex(body, allowed, get(`/swift/acme/Networking/${version}`) as IndexRoute);
+
+  it("serves publishedAt exactly equal to manifest.published for every release", () => {
+    const body = index(list());
+    for (const [version, at] of Object.entries(stamps)) {
+      const res = metadata(body, version, all) as RawIndexBody;
+      expect(JSON.parse(res.body)).toMatchObject({ version, publishedAt: at });
+    }
+  });
+
+  it("keeps publishedAt of the visible releases unchanged when filterIndex hides others", () => {
+    const body = index(list());
+    const hidesNewest = (_n: string, v: string) => v !== "2.0.0";
+    for (const version of ["1.0.0", "1.1.0"]) {
+      const res = metadata(body, version, hidesNewest) as RawIndexBody;
+      expect(JSON.parse(res.body)).toMatchObject({ publishedAt: stamps[version] });
+    }
+    rejects(() => metadata(body, "2.0.0", hidesNewest), "not_found");
+  });
+
+  it("keeps the publishedAt of a yanked release in the stored index, but its metadata answers 410 without it", () => {
+    const body = index(list(["1.1.0"])) as { releases: Record<string, { publishedAt: string }> };
+    expect(body.releases["1.1.0"]?.publishedAt).toBe(stamps["1.1.0"]);
+    const res = metadata(body, "1.1.0", all) as RawIndexBody;
+    expect(res.status).toBe(410);
+    expect(res.body).not.toContain("publishedAt");
+    expect(res.body).not.toContain(stamps["1.1.0"]);
   });
 });
 
