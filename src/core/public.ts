@@ -499,8 +499,11 @@ export async function markPublic<
   });
 }
 
-/** Every public grant: those of `/public` and of every public repository. */
-async function publicGrantsAnywhere(env: PublicEnv): Promise<Grant[]> {
+/**
+ * Every public grant: those of `/public` and of every public repository, read through the
+ * isolate cache (at most two KV reads). What `include_public` adds to a credential's grants.
+ */
+export async function publicGrantsAnywhere(env: PublicEnv): Promise<Grant[]> {
   const [main, repositories] = await Promise.all([
     readPublicGrants(env),
     readPublicRepositories(env),

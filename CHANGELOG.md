@@ -17,6 +17,11 @@ out breaking changes and changes that require a data migration in their own sect
   to unyank them. Browser login has a new `unyank` purpose (`sreg unyank --login`,
   `sreg login --unyank`) whose token allows only the listed unyanks; a yank token does not allow
   an unyank, nor the other way round. Existing credentials need no migration.
+- Grant check: `POST /api/v1/grants/check` (admin) analyses a list of grants without saving
+  them: how many packages and versions each grant matches, for `read` grants the packages they
+  reach explicitly and through dependencies, and non-blocking warnings (a grant that matches
+  nothing, a non-transitive grant that leaves a dependency closed, a dependency constraint that
+  no stored version satisfies, or only yanked ones do). It writes nothing.
 
 ### Fixed
 
