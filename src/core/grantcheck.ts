@@ -6,8 +6,9 @@
  * neither R2 nor KV, so everything but {@link GrantCheckInput.isYanked} is pure.
  */
 
+import { validateRange } from "../adapters/index";
 import type { Adapter, Eco } from "../adapters/types";
-import { emptyGrants, type GrantRole } from "./auth";
+import { emptyGrants, GRANT_ROLES, type GrantRole } from "./auth";
 import {
   closureOf,
   transitiveSources,
@@ -17,7 +18,15 @@ import {
   type DependencyGraph,
   type VersionRef,
 } from "./closure";
-import { isAllowed, isDependencyOnly, isTransitive, matchesPackage, type Grant } from "./grants";
+import { ValidationError } from "./errors";
+import {
+  isAllowed,
+  isDependencyOnly,
+  isTransitive,
+  matchesPackage,
+  validateGrants,
+  type Grant,
+} from "./grants";
 
 /** How many {@link GrantCheckInput.isYanked} calls one check may make by default. */
 export const YANK_CHECK_BUDGET = 20;
@@ -512,4 +521,43 @@ export async function checkGrants(input: GrantCheckInput): Promise<GrantCheck> {
   result.yankCheckIncomplete = yanks.incomplete;
   result.warnings.sort(compareWarnings);
   return result;
+}
+
+/** What `POST /api/v1/grants/check` asks for (docs/api.md 6.31). */
+export interface GrantCheckRequest {
+  role: GrantRole;
+  grants: Grant[];
+  /** Count the public grants as explicit `read` grants; meaningful only for `read`. */
+  includePublic: boolean;
+}
+
+const CHECK_FIELDS = new Set(["grants", "role", "include_public"]);
+
+/**
+ * Validates the body of `POST /api/v1/grants/check`: `grants` (required, validated like a
+ * credential's), `role` (default `read`) and `include_public` (default `false`). Throws
+ * `400 invalid_request`, naming an unknown field.
+ */
+export function parseGrantCheckBody(body: Record<string, unknown>): GrantCheckRequest {
+  for (const key of Object.keys(body)) {
+    if (!CHECK_FIELDS.has(key)) {
+      throw new ValidationError("invalid_request", `Unknown field \`${key}\`.`);
+    }
+  }
+  if (body.grants === undefined) {
+    throw new ValidationError("invalid_request", "`grants` is required.");
+  }
+  const grants = validateGrants(body.grants, validateRange);
+  const role = body.role === undefined ? "read" : body.role;
+  if (!GRANT_ROLES.includes(role as GrantRole)) {
+    throw new ValidationError(
+      "invalid_request",
+      "`role` must be one of read, publish, yank and delete.",
+    );
+  }
+  const includePublic = body.include_public === undefined ? false : body.include_public;
+  if (typeof includePublic !== "boolean") {
+    throw new ValidationError("invalid_request", "`include_public` must be a boolean.");
+  }
+  return { role: role as GrantRole, grants, includePublic };
 }

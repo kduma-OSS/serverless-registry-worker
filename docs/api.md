@@ -780,6 +780,7 @@ packages depend on, as long as they are in this registry:
 | GET    | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.28    |
 | PATCH  | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.29    |
 | DELETE | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.30    |
+| POST   | `/api/v1/grants/check`                                     | `admin`                           | 6.31    |
 
 ### 6.1 Auth entry identifiers
 
@@ -1980,9 +1981,9 @@ The installation has an id, kept in KV (`installation_id`) and in the bucket
 from before ids adopts the bucket it finds, unless KV says it was set up before
 (`schema_version`) while the bucket never was. When KV and the bucket disagree, which happens
 when a deploy repoints the `R2_BUCKET` binding at another or a new bucket, every request to
-the native protocols and to `/api/v1/packages…` and `/api/v1/publish/…` answers
-`503 bucket_mismatch`, no migration runs and the hourly cleanup is skipped, so nothing is
-written to the wrong bucket. The panel, the credential endpoints and the login endpoints keep
+the native protocols and to `/api/v1/packages…`, `/api/v1/publish/…` and
+`/api/v1/grants/check` answers `503 bucket_mismatch`, no migration runs and the hourly cleanup
+is skipped, so nothing is written to the wrong bucket. The panel, the credential endpoints and the login endpoints keep
 working; the panel shows a banner with a button that makes the same call.
 
 ```json
@@ -2109,6 +2110,193 @@ Role `admin`. Replaces the fields given of `name`, `hosts` and `grants` (validat
 
 Role `admin`. Deletes the repository; its hosts stop serving packages within the latency of
 6.24. Response `200`: `{ "id": "<id>", "deleted": true }`. Errors: `404 not_found`.
+
+### 6.31 `POST /api/v1/grants/check`
+
+Role `admin`. Analyses a list of grants while someone edits them, without storing anything:
+what each grant matches in the registry, what the resulting `read` access reaches (explicitly
+and through the closure of 5.3), and warnings that never block saving the grants. It is meant
+for clients that let an admin edit a credential's grants.
+
+```json
+{
+  "grants": [
+    { "eco": "composer", "package": "acme/app", "versions": "*" },
+    { "eco": "composer", "package": "acme/tools-*", "versions": "*" }
+  ],
+  "role": "read",
+  "include_public": false
+}
+```
+
+- `grants` (required): the grants to analyse, validated like a credential's grants (5.1;
+  `transitive` defaults to `true`). A missing `grants`, one that is not an array or a grant
+  that does not validate is `400 invalid_request`.
+- `role` (optional, default `"read"`): `"read"`, `"publish"`, `"yank"` or `"delete"`, the
+  role the grants belong to. Any other value is `400 invalid_request`. Only `read` gets the
+  dependency analysis (`packages` and the warnings `not_transitive`, `unsatisfiable` and
+  `all_yanked`); for the other roles a grant means exactly what it names (5.1), so only the
+  match counts and the warnings `ecosystem_disabled` and `no_match` apply.
+- `include_public` (optional boolean, default `false`): with `role` `read`, the public grants
+  (those of `/public`, 6.24, and of every public repository, 6.26) count as explicit `read`
+  grants, exactly as they do for a credential with `include_public` (2.4). They are not checked
+  themselves: they get no entry in `grants` and no `ecosystem_disabled` or `no_match` warning.
+  Ignored for the other roles. A value that is not a boolean is `400 invalid_request`.
+- Any other field is `400 invalid_request`, with a message that names the field.
+
+Response `200`, a `GrantCheck`:
+
+```json
+{
+  "grants": [
+    { "packages": 1, "versions": 2 },
+    { "packages": 0, "versions": 0 }
+  ],
+  "packages": [
+    {
+      "eco": "composer",
+      "name": "acme/app",
+      "versions": 2,
+      "explicit": 2,
+      "transitive": 0,
+      "via": [],
+      "dependency": false
+    },
+    {
+      "eco": "composer",
+      "name": "acme/http",
+      "versions": 3,
+      "explicit": 0,
+      "transitive": 2,
+      "via": ["acme/app"],
+      "dependency": false
+    },
+    {
+      "eco": "composer",
+      "name": "acme/legacy",
+      "versions": 1,
+      "explicit": 0,
+      "transitive": 1,
+      "via": ["acme/app"],
+      "dependency": false
+    }
+  ],
+  "warnings": [
+    {
+      "code": "no_match",
+      "grant": 1,
+      "eco": "composer",
+      "package": "acme/tools-*",
+      "message": "No composer package matches acme/tools-*."
+    },
+    {
+      "code": "unsatisfiable",
+      "eco": "composer",
+      "package": "acme/http",
+      "constraint": "^2.0",
+      "requiredBy": ["acme/app"],
+      "message": "No stored version of acme/http satisfies ^2.0, required by acme/app."
+    },
+    {
+      "code": "all_yanked",
+      "eco": "composer",
+      "package": "acme/legacy",
+      "constraint": "^1.0",
+      "requiredBy": ["acme/app"],
+      "message": "Every version of acme/legacy that satisfies ^1.0 is yanked, required by acme/app."
+    }
+  ],
+  "yankCheckIncomplete": false
+}
+```
+
+```ts
+interface GrantCheck {
+  grants: GrantMatch[]; // one per input grant, in order
+  packages: EffectivePackage[]; // `read` only; [] for the other roles
+  warnings: GrantWarning[];
+  yankCheckIncomplete: boolean;
+}
+
+interface GrantMatch {
+  packages: number;
+  versions: number;
+}
+
+interface EffectivePackage {
+  eco: Eco;
+  name: string;
+  versions: number;
+  explicit: number;
+  transitive: number;
+  via: string[];
+  dependency: boolean;
+}
+
+interface GrantWarning {
+  code: "ecosystem_disabled" | "no_match" | "not_transitive" | "unsatisfiable" | "all_yanked";
+  grant?: number;
+  eco: Eco;
+  package: string;
+  constraint?: string;
+  requiredBy?: string[];
+  message: string;
+}
+```
+
+- `grants[i]`, for the input grant at index `i`: `packages` is the number of packages of the
+  registry whose name the grant's pattern matches, `versions` the number of their stored
+  versions (yanked ones included) that the grant covers. A grant of a disabled ecosystem has
+  `{ "packages": 0, "versions": 0 }`.
+- `packages`: for `read`, every package the effective access reaches, that is the grants plus,
+  with `include_public`, the public grants, sorted by `eco` and `name` (byte order). For the
+  other roles it is `[]`.
+  - `name`: the name as the dependency graph stores it (lower case for nuget and swift, like
+    `dependencies` in 6.24).
+  - `versions`: every stored version of the package, yanked ones included.
+  - `explicit`: the versions an explicit grant (a public one included) covers.
+  - `transitive`: the versions reached only through the closure of grants with
+    `transitive: true` (5.3), not counted in `explicit`.
+  - `via`: the explicitly granted packages whose transitively granted versions lead, through
+    their dependencies, to the versions counted in `transitive`; sorted, `[]` when
+    `transitive` is `0`.
+  - `dependency`: only dependency grants (5.1) cover the package explicitly.
+- `warnings`: sorted by `code` in the order of the table below, then by `eco`, `package`,
+  `constraint` and `grant`. `grant` is the index of the input grant a warning is about, present
+  only for the warnings about one grant. `package` is the grant's pattern as given for those,
+  and otherwise the dependency the warning is about, as stored. `constraint` is the constraint
+  at fault: the grant's `versions`, or a declared dependency constraint as written.
+  `requiredBy` lists the packages (as stored, sorted) whose versions declare the dependency.
+  `message` is short human text that names packages and constraints only; it may change.
+- `yankCheckIncomplete`: `true` when the budget for the `all_yanked` check ran out before every
+  dependency was checked. Some `all_yanked` warnings may then be missing; a result is never
+  guessed.
+
+| Code                 | Fields                                                | Meaning                                                                                                                                                                                                                                                                                                       |
+| -------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ecosystem_disabled` | `grant`, `eco`, `package`                             | The grant names an ecosystem that is not enabled in `ECOSYSTEMS`. The grant is valid and takes effect once the ecosystem is enabled (5.1); it is reported, not analysed.                                                                                                                                      |
+| `no_match`           | `grant`, `eco`, `package`                             | No package of the ecosystem matches the grant's pattern.                                                                                                                                                                                                                                                      |
+| `no_match`           | `grant`, `eco`, `package`, `constraint`               | Packages match the pattern, but the grant's `versions` (`constraint`) matches none of their stored versions.                                                                                                                                                                                                  |
+| `not_transitive`     | `grant`, `eco`, `package`, `constraint`, `requiredBy` | `read` only. The grant has `transitive: false`, and versions it covers depend on `package` with a `constraint` that admits stored versions, none of which the effective access reaches (explicitly or through the closure). One warning per dependency and constraint.                                        |
+| `unsatisfiable`      | `eco`, `package`, `constraint`, `requiredBy`          | `read` only. A version the effective access reaches (explicitly or through the closure) depends on `package` with a `constraint` that no stored version satisfies.                                                                                                                                            |
+| `all_yanked`         | `eco`, `package`, `constraint`, `requiredBy`          | `read` only. A version the effective access reaches depends on `package` with a `constraint` whose satisfying stored versions are all yanked. The satisfying versions are checked highest first until one is not yanked; when the budget runs out first, the check stops and `yankCheckIncomplete` is `true`. |
+
+Dependencies on packages outside this registry are ignored, and so are constraints the adapter
+cannot evaluate (they open nothing, 5.3). Disabled ecosystems are reported (`ecosystem_disabled`)
+and not analysed; with `include_public`, public grants of a disabled ecosystem are left out.
+
+The call is read-only and cheap: it writes nothing (no KV, R2 or Cache API write) and reads
+at most one dependency graph `_meta/deps/<eco>.json` from R2 per enabled ecosystem that the
+grants (or the included public grants) name, at most two KV reads for the public grants (only
+with `include_public` and `role` `read`, through the isolate cache of 6.24) and at most 20
+version manifests for the `all_yanked` check. The closure is computed afresh from the stored
+graphs (not taken from the cache of 5.3), so the result may be ahead of a credential's real
+access by up to 60 seconds; the public grants may be up to 60 seconds old on a warm isolate.
+Like the package endpoints, it reads package data, so while the bucket check fails (6.23) it
+answers `503 bucket_mismatch`. Errors: `400 invalid_request`, `401 unauthorized`, `403 forbidden`
+(not an `admin`, or a login token with `ops`, 2.6), `503 bucket_mismatch`.
+
+The endpoint is additive: older clients are unaffected and `MIN_CLIENT_VERSION` is unchanged.
 
 ## 7. Client behaviour
 

@@ -9,9 +9,11 @@ import { DependencyGraph } from "../../src/core/closure";
 import {
   YANK_CHECK_BUDGET,
   checkGrants,
+  parseGrantCheckBody,
   type GrantCheck,
   type GrantCheckInput,
 } from "../../src/core/grantcheck";
+import { ValidationError } from "../../src/core/errors";
 import type { Grant } from "../../src/core/grants";
 import type { DepsGraph } from "../../src/core/storage";
 
@@ -416,5 +418,41 @@ describe("checkGrants: warnings", () => {
       "all_yanked acme/lib ^1.0",
       "all_yanked acme/lib ^1.1",
     ]);
+  });
+});
+
+describe("parseGrantCheckBody", () => {
+  const lib = { eco: "composer", package: "acme/lib", versions: "^1.0" };
+
+  it("defaults the role to read and include_public to false", () => {
+    expect(parseGrantCheckBody({ grants: [lib] })).toEqual({
+      role: "read",
+      grants: [{ ...lib, transitive: true }],
+      includePublic: false,
+    });
+    expect(parseGrantCheckBody({ grants: [], role: "yank", include_public: true })).toEqual({
+      role: "yank",
+      grants: [],
+      includePublic: true,
+    });
+  });
+
+  it.each([
+    [{}, "`grants` is required."],
+    [{ grants: {} }, "`grants` must be an array."],
+    [{ grants: [], role: "admin" }, "`role` must be one of read, publish, yank and delete."],
+    [{ grants: [], role: null }, "`role` must be one of read, publish, yank and delete."],
+    [{ grants: [], include_public: "true" }, "`include_public` must be a boolean."],
+    [{ grants: [], dependencies: [] }, "Unknown field `dependencies`."],
+  ])("rejects %j", (body, message) => {
+    const parse = () => parseGrantCheckBody(body as Record<string, unknown>);
+    expect(parse).toThrow(ValidationError);
+    expect(parse).toThrow(message);
+  });
+
+  it("validates each grant like a credential's", () => {
+    expect(() => parseGrantCheckBody({ grants: [{ ...lib, versions: "not a range" }] })).toThrow(
+      ValidationError,
+    );
   });
 });

@@ -4,6 +4,7 @@
  * Every response carries `X-Min-Client-Version`.
  */
 
+import { enabledAdapters } from "./adapters/index";
 import type { Eco } from "./adapters/types";
 import { backfillDigests } from "./core/backfill";
 import {
@@ -36,6 +37,9 @@ import {
   type KindHint,
 } from "./core/auth";
 import { acceptBucket, bucketProblem } from "./core/bucket";
+import { DependencyGraph } from "./core/closure";
+import { checkGrants, parseGrantCheckBody, type GrantCheck } from "./core/grantcheck";
+import { ownsManifest } from "./core/identity";
 import { identityMayModify } from "./core/modify";
 import { publicUrl } from "./core/config";
 import { createLoginSession, opsAllow, pollLoginSession } from "./core/login";
@@ -49,6 +53,7 @@ import {
   parsePublicAccessBody,
   parseRepositoryBody,
   publicDependencies,
+  publicGrantsAnywhere,
   readPublicGrants,
   readPublicRepositories,
   writePublicGrants,
@@ -59,6 +64,7 @@ import {
 } from "./core/public";
 import { commit, init } from "./core/publish";
 import { compareVersions, parseVersion } from "./core/semver";
+import { readManifest } from "./core/storage";
 import type { Env } from "./env";
 import { Router, type Params } from "./router";
 import { MIN_CLIENT_VERSION, SCHEMA_VERSION, VERSION } from "./version";
@@ -156,6 +162,43 @@ async function repositoryDependencies(
   } catch {
     return [];
   }
+}
+
+/**
+ * `POST /api/v1/grants/check` (docs/api.md 6.31): analyses grants being edited without writing
+ * anything. Reads the public grants (only for `read` with `include_public`; at most two KV
+ * reads), one dependency graph per enabled ecosystem that the grants or those public grants
+ * name, and at most `YANK_CHECK_BUDGET` manifests for the yanked flags.
+ */
+async function grantCheck(env: Env, body: Record<string, unknown>): Promise<GrantCheck> {
+  const { role, grants, includePublic } = parseGrantCheckBody(body);
+  const publicGrants = role === "read" && includePublic ? await publicGrantsAnywhere(env) : [];
+  const named = new Set([...grants, ...publicGrants].map((g) => g.eco));
+  const adapters = enabledAdapters(env).filter((adapter) => named.has(adapter.eco));
+  const graphs = new Map(
+    await Promise.all(
+      adapters.map(
+        async (adapter) => [adapter.eco, await DependencyGraph.load(env, adapter)] as const,
+      ),
+    ),
+  );
+  return checkGrants({
+    role,
+    grants,
+    publicGrants,
+    graphs,
+    // Graph keys are stored names; a manifest under a key another name shares is not its own.
+    isYanked: async (eco, name, version) => {
+      const adapter = graphs.get(eco)?.adapter;
+      const manifest = await readManifest(env, eco, name, version);
+      return (
+        adapter !== undefined &&
+        manifest !== null &&
+        ownsManifest(adapter, name, manifest, version) &&
+        manifest.yanked
+      );
+    },
+  });
 }
 
 /** One public repository read from KV, or `404 not_found`. */
@@ -259,6 +302,10 @@ const routes = new Router<ApiRoute>()
       await writePublicGrants(c.env, []);
       return ok({ grants: [], dependencies: [] });
     },
+  })
+  .add("POST", "/api/v1/grants/check", {
+    auth: ADMIN,
+    handler: async (c) => ok(await grantCheck(c.env, c.body)),
   })
   .add("GET", "/api/v1/public-repositories", {
     auth: ADMIN,
