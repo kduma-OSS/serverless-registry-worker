@@ -428,6 +428,51 @@ th {
   margin: 0;
 }
 
+/* What a grant matches: a line under the row's fields (`data-grant-hint`). */
+.grant-row .grant-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.grant-hint:empty,
+.grant-warnings[hidden],
+[data-grant-yank-incomplete][hidden] {
+  display: none;
+}
+
+.grant-hint.warn,
+.grant-warnings {
+  color: var(--text);
+}
+
+.grant-hint.warn {
+  padding: 0 0.5rem;
+  border-radius: var(--radius-lg);
+  background: var(--warn-bg);
+}
+
+.grant-warnings {
+  margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem 0.5rem 1.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--warn-bg);
+}
+
+/* The packages the read grants reach (`data-effective-access`). */
+.effective-access {
+  margin: var(--space-3) 0 var(--space-4);
+}
+
+.effective-access summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.effective-access table {
+  margin-top: var(--space-2);
+}
+
 /* The grants as text (`public/grants.js`). */
 .grants-text {
   display: block;
@@ -559,6 +604,11 @@ th {
   .grant-row [data-remove-grant] {
     grid-area: remove;
     justify-self: end;
+  }
+
+  .grant-row .grant-hint {
+    grid-area: auto;
+    grid-column: 1 / -1;
   }
 }
 

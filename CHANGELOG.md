@@ -22,6 +22,10 @@ out breaking changes and changes that require a data migration in their own sect
   reach explicitly and through dependencies, and non-blocking warnings (a grant that matches
   nothing, a non-transitive grant that leaves a dependency closed, a dependency constraint that
   no stored version satisfies, or only yanked ones do). It writes nothing.
+- The Grants tab of a credential shows what its saved grants match and reach: a hint under each
+  grant with the number of packages and versions it matches, the warnings of the grant check
+  above the rows, and under the read grants a collapsed "Effective access" list of every package
+  they reach, explicitly and through dependencies.
 
 ### Fixed
 
