@@ -31,6 +31,7 @@ export default defineConfig(
         Uint8Array: "readonly",
         Blob: "readonly",
         clearTimeout: "readonly",
+        AbortController: "readonly",
       },
     },
   },
