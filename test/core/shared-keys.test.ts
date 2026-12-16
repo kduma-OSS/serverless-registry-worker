@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAdapter } from "../../src/adapters/index";
 import type { Manifest } from "../../src/adapters/types";
-import { deletePackage, deleteVersion, reindex, yank } from "../../src/core/admin";
+import { deletePackage, deleteVersion, deprecate, reindex, yank } from "../../src/core/admin";
 import { ValidationError } from "../../src/core/errors";
 import { commit, init } from "../../src/core/publish";
 import { repairPackages, settlePackage } from "../../src/core/settle";
@@ -100,6 +100,31 @@ describe("a package settled while another one shares its keys", () => {
 
     expect(await served(a)).toEqual(["1.0.0"]);
     expect(await served(b)).toBe(404);
+  });
+});
+
+describe("deprecate with keys shared with another package", () => {
+  it("(i) answers 404 for the other package's version and changes nothing", async () => {
+    const { a, b } = pair(9);
+    await coexist(a, b, ["1.0.0"], ["2.0.0"]);
+    await deprecate(env, "npm", a, "1.0.0", "Use 2", T1, BASE);
+    const etags = async () =>
+      Promise.all(
+        [manifestKey("npm", a, "1.0.0"), manifestKey("npm", b, "2.0.0"), "_meta/packages.json"].map(
+          async (key) => (await env.R2_BUCKET.head(key))?.etag,
+        ),
+      );
+    const before = await etags();
+    const code = async (promise: Promise<unknown>) =>
+      promise.then(
+        () => "ok",
+        (err: unknown) => (err instanceof ValidationError ? err.code : "error"),
+      );
+    expect(await code(deprecate(env, "npm", b, "1.0.0", "x", T2, BASE))).toBe("not_found");
+    expect(await code(deprecate(env, "npm", b, "1.0.0", null, T2, BASE))).toBe("not_found");
+    expect(await code(deprecate(env, "npm", a, "2.0.0", "x", T2, BASE))).toBe("not_found");
+    expect(await etags()).toEqual(before);
+    expect((await readPackagesMeta(env)).npm[a]?.updated).toBe("2026-11-02T10:00:00Z");
   });
 });
 

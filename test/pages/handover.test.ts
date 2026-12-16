@@ -36,7 +36,7 @@ function input(overrides: Partial<HandoverInput> = {}): HandoverInput {
     login: "acme-ci",
     secret: { kind: "key", token: TOKEN },
     roles: ["read"],
-    grants: { read, publish, yank: [], delete: [] },
+    grants: { read, publish, yank: [], delete: [], deprecate: [] },
     expires: null,
     adapterOf: (eco) => ADAPTERS[eco],
     ...overrides,
@@ -89,15 +89,15 @@ describe("the message for a key secret", () => {
 
   it("leaves out the note about dependencies when no grant opens them", () => {
     const message = text({
-      grants: { read: [read[1] as Grant], publish: [], yank: [], delete: [] },
+      grants: { read: [read[1] as Grant], publish: [], yank: [], delete: [], deprecate: [] },
     });
     expect(message).not.toContain("depend on");
   });
 
   it("says when nothing is granted yet", () => {
-    expect(text({ grants: { read: [], publish: [], yank: [], delete: [] } })).toContain(
-      "No packages are granted to this login yet.",
-    );
+    expect(
+      text({ grants: { read: [], publish: [], yank: [], delete: [], deprecate: [] } }),
+    ).toContain("No packages are granted to this login yet.");
   });
 
   it("explains publish access and how to publish with sreg", () => {
@@ -123,7 +123,7 @@ describe("the message for a key secret", () => {
 
   it("mentions unyank for the yank role, with a command next to the yank one", () => {
     const yankGrants: Grant[] = [{ eco: "composer", package: "acme/sdk", versions: "*" }];
-    const grants = { read: [], publish: [], yank: yankGrants, delete: [] };
+    const grants = { read: [], publish: [], yank: yankGrants, delete: [], deprecate: [] };
     const message = text({ roles: ["yank"], grants });
     expect(message).toContain("Yank and unyank access");
     expect(message).toContain("You can yank and unyank versions of these packages");
@@ -139,10 +139,43 @@ describe("the message for a key secret", () => {
     expect(login).toContain("sreg unyank <ecosystem> <package> <version> --login");
   });
 
+  it("mentions --undeprecate for the deprecate role, in its own code block", () => {
+    const depGrants: Grant[] = [{ eco: "npm", package: "@acme/ui", versions: "*" }];
+    const grants = { read: [], publish: [], yank: [], delete: [], deprecate: depGrants };
+    const blocks = handoverBlocks(input({ roles: ["deprecate"], grants }));
+    const message = handoverText(blocks);
+    expect(headings(blocks)).toContain("Deprecate access");
+    expect(headings(blocks)).toContain("Deprecating versions");
+    expect(message).toContain("You can deprecate versions of these packages");
+    expect(message).toContain("it stays installable");
+    const codes = blocks.filter((b): b is Extract<Block, { t: "code" }> => b.t === "code");
+    const set = codes.find((b) => b.title === "Deprecate");
+    const remove = codes.find((b) => b.title === "Remove the deprecation");
+    expect(set?.text).toContain("export REGISTRY_TOKEN=");
+    expect(set?.text).toContain(
+      'sreg deprecate <ecosystem> <package> <version> --message "<text>"',
+    );
+    expect(remove?.text).toBe("sreg deprecate <ecosystem> <package> <version> --undeprecate");
+    expect(message).not.toContain("unyank");
+    const login = text({
+      roles: ["deprecate", "yank"],
+      grants,
+      secret: { kind: "login", password: "pw" },
+    });
+    expect(login).toContain(
+      'sreg deprecate <ecosystem> <package> <version> --message "<text>" --login',
+    );
+    expect(login).toContain("sreg deprecate <ecosystem> <package> <version> --undeprecate --login");
+    expect(login).toContain("sreg unyank <ecosystem> <package> <version> --login");
+  });
+
   it("puts yank and unyank in separate code blocks, unyank titled and without the yank", () => {
     const yankGrants: Grant[] = [{ eco: "composer", package: "acme/sdk", versions: "*" }];
     const blocks = handoverBlocks(
-      input({ roles: ["yank"], grants: { read: [], publish: [], yank: yankGrants, delete: [] } }),
+      input({
+        roles: ["yank"],
+        grants: { read: [], publish: [], yank: yankGrants, delete: [], deprecate: [] },
+      }),
     );
     const codes = blocks.filter((b): b is Extract<Block, { t: "code" }> => b.t === "code");
     const yank = codes.find((b) => b.text.includes("sreg yank <ecosystem>"));
@@ -171,7 +204,7 @@ describe("the message for a key secret", () => {
 
   it("only mentions the roles the secret may use", () => {
     const blocks = handoverBlocks(
-      input({ roles: ["read"], grants: { read, publish, yank: [], delete: [] } }),
+      input({ roles: ["read"], grants: { read, publish, yank: [], delete: [], deprecate: [] } }),
     );
     expect(handoverText(blocks)).not.toContain("acme/sdk");
   });
@@ -222,7 +255,7 @@ describe("every ecosystem", () => {
       versions: "*",
     }));
     const blocks = handoverBlocks(
-      input({ grants: { read: grants, publish: [], yank: [], delete: [] } }),
+      input({ grants: { read: grants, publish: [], yank: [], delete: [], deprecate: [] } }),
     );
     const found = headings(blocks).filter((h) => h.startsWith("Using "));
     expect(found).toHaveLength(ECOS.length);
@@ -246,6 +279,7 @@ describe("the renderings", () => {
         publish: [],
         yank: [],
         delete: [],
+        deprecate: [],
       },
     }),
   );
@@ -325,6 +359,7 @@ describe("the section of a page", () => {
           publish: [],
           yank: [],
           delete: [],
+          deprecate: [],
         },
       }),
     ).value;

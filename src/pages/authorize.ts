@@ -31,8 +31,8 @@ function operation(session: LoginSession, checks: readonly ScopeCheck[]): SafeHt
 }
 
 /**
- * A yank, unyank or delete login lists every package version (or, for a delete, whole package)
- * it names. A delete is irreversible, so it is shown with a warning.
+ * A yank, unyank, delete or deprecate login lists every package version (or, for a delete, whole
+ * package) it names. A delete is irreversible, so it is shown with a warning.
  */
 function adminOperation(session: LoginSession): SafeHtml {
   const ops = session.ops ?? [];
@@ -49,6 +49,10 @@ function adminOperation(session: LoginSession): SafeHtml {
   }
   if (session.purpose === "unyank") {
     return markup`<p class="sub">A command-line client asks to <strong>unyank</strong> ${versions} with a token valid for 15 minutes; an unyanked version is offered for new installs again:</p>
+<ul class="plain">${rows}</ul>`;
+  }
+  if (session.purpose === "deprecate") {
+    return markup`<p class="sub">A command-line client asks to <strong>deprecate</strong>, or to remove the deprecation of, ${versions} with a token valid for 15 minutes; a deprecated version stays installable:</p>
 <ul class="plain">${rows}</ul>`;
   }
   return markup`<p class="sub">A command-line client asks to <strong>yank</strong> ${versions} with a token valid for 15 minutes; a yanked version is no longer offered for new installs:</p>

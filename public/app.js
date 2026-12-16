@@ -188,6 +188,9 @@
       const expires = value(form, "expires");
       return expires === "" ? undefined : { expires: expires };
     },
+    deprecate: function (form) {
+      return { message: value(form, "message") };
+    },
     describe: function (form) {
       // An empty description clears it.
       return { description: value(form, "description") };
@@ -382,9 +385,16 @@
     if (generateButton) return generate(generateButton);
     const apiButton = target.closest("button[data-api-url]");
     if (apiButton) {
-      if (!confirmed(apiButton)) return;
+      // `data-api-prompt` asks for a message that becomes the JSON body instead of a confirmation.
+      const ask = apiButton.getAttribute("data-api-prompt");
+      let body;
+      if (ask !== null) {
+        const text = window.prompt(ask);
+        if (text === null || text.trim() === "") return;
+        body = { message: text.trim() };
+      } else if (!confirmed(apiButton)) return;
       apiButton.disabled = true;
-      api(apiButton.getAttribute("data-api-method"), apiButton.getAttribute("data-api-url"))
+      api(apiButton.getAttribute("data-api-method"), apiButton.getAttribute("data-api-url"), body)
         .then(function () {
           after(apiButton);
         })

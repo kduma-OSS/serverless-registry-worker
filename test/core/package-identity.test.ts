@@ -1,6 +1,13 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { deletePackage, deleteVersion, reindex, unyank, yank } from "../../src/core/admin";
+import {
+  deletePackage,
+  deleteVersion,
+  deprecate,
+  reindex,
+  unyank,
+  yank,
+} from "../../src/core/admin";
 import type { Manifest } from "../../src/adapters/types";
 import { backfillDigests } from "../../src/core/backfill";
 import { ValidationError } from "../../src/core/errors";
@@ -78,6 +85,27 @@ describe("a name that aliases another package's keys", () => {
     expect((await readManifest(env, "generic", REAL, "1.1.0"))?.yanked).toBe(false);
   });
 
+  it("does not deprecate or clear the deprecation of the other package", async () => {
+    await seed(REAL, [
+      ["6.0.0", false],
+      ["6.1.0", false],
+    ]);
+    await deprecate(env, "generic", REAL, "6.0.0", "Real", NOW, BASE);
+    const before = await snapshot();
+    expect(await code(deprecate(env, "generic", ALIAS, "6.0.0", "Alias", NOW, BASE))).toBe(
+      "not_found",
+    );
+    expect(await code(deprecate(env, "generic", ALIAS, "6.0.0", null, NOW, BASE))).toBe(
+      "not_found",
+    );
+    expect(await code(deprecate(env, "generic", ALIAS, "6.1.0", "Alias", NOW, BASE))).toBe(
+      "not_found",
+    );
+    expect(await snapshot()).toBe(before);
+    expect((await readManifest(env, "generic", REAL, "6.0.0"))?.deprecated?.message).toBe("Real");
+    expect((await readManifest(env, "generic", REAL, "6.1.0"))?.deprecated).toBeUndefined();
+  });
+
   it("does not reindex or backfill the other package", async () => {
     await seed(REAL, [["2.0.0", false]]);
     const before = await snapshot();
@@ -119,5 +147,19 @@ describe("a name that aliases another package's keys", () => {
     expect(res.status).toBe(404);
     expect(await snapshot()).toBe(before);
     expect((await readManifest(env, "generic", REAL, "5.0.0"))?.yanked).toBe(true);
+  });
+
+  it("refuses the alias through the API for a credential granted only the alias to deprecate", async () => {
+    await seed(REAL, [["7.0.0", false]]);
+    await deprecate(env, "generic", REAL, "7.0.0", "Real", NOW, BASE);
+    const grant: Grant = { eco: "generic", package: "acme*", versions: "*" };
+    const deprecator = await credential("alias-deprecator", "deprecate", [grant]);
+    const before = await snapshot();
+    const url = `/api/v1/packages/generic/${ALIAS}/7.0.0/deprecate`;
+    const set = await call("POST", url, { token: deprecator, body: { message: "Alias" } });
+    expect(set.status).toBe(404);
+    expect((await call("DELETE", url, { token: deprecator })).status).toBe(404);
+    expect(await snapshot()).toBe(before);
+    expect((await readManifest(env, "generic", REAL, "7.0.0"))?.deprecated?.message).toBe("Real");
   });
 });

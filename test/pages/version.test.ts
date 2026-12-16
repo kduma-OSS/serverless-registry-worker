@@ -43,6 +43,25 @@ describe("versionPage", () => {
     expect(page).not.toContain("yanked");
   });
 
+  it("shows the deprecation message escaped, and the admin form only for admins", () => {
+    const deprecated = { message: 'Use <b>2.0</b> "now"', at: "2026-10-29T10:00:00Z" };
+    const reader = versionPage(ctx, { ...data, deprecated });
+    expect(reader).toContain(
+      '<span class="badge warn">deprecated</span> Use &lt;b&gt;2.0&lt;/b&gt;',
+    );
+    expect(reader).not.toContain("<b>2.0</b>");
+    expect(reader).not.toContain('data-api-form="deprecate"');
+    const admin = { ...ctx, user: { project: "root", roles: ["admin"] as const } };
+    const page = versionPage(admin, { ...data, deprecated });
+    expect(page).toContain('data-api-form="deprecate"');
+    expect(page).toContain("Update message");
+    expect(page).toContain("Remove deprecation");
+    expect(page).toContain('value="Use &lt;b&gt;2.0&lt;/b&gt; &quot;now&quot;"');
+    const fresh = versionPage(admin, data);
+    expect(fresh).toContain(">Deprecate</button>");
+    expect(fresh).not.toContain("Remove deprecation");
+  });
+
   it("lists the files with size, sha256 and a download link", () => {
     const page = versionPage(ctx, data);
     expect(page).toContain('<table class="files">');

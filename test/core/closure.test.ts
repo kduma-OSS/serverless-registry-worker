@@ -347,7 +347,7 @@ describe("allowedFor", () => {
       env,
       {
         ...identity(unique("publisher-"), [], "publish"),
-        grants: { read: [grant(`${v}/a`)], publish: [], yank: [], delete: [] },
+        grants: { read: [grant(`${v}/a`)], publish: [], yank: [], delete: [], deprecate: [] },
       },
       "composer",
       adapter,

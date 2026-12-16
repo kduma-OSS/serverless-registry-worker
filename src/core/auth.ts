@@ -149,17 +149,17 @@ export function parseAuthorization(header: string | null, prefix = ""): ParsedTo
  * A role of a credential. A credential holds one or more of them; each secret is limited to some
  * of them with its `scope` (docs/spec.md "Credentials").
  */
-export type Kind = "read" | "publish" | "yank" | "delete" | "admin";
+export type Kind = "read" | "publish" | "yank" | "delete" | "deprecate" | "admin";
 
-export const KINDS: readonly Kind[] = ["read", "publish", "yank", "delete", "admin"];
+export const KINDS: readonly Kind[] = ["read", "publish", "yank", "delete", "deprecate", "admin"];
 
 /** The roles a secret can be limited to: any role of its credential. */
 export const SCOPE_ROLES: readonly Kind[] = KINDS;
 
 /** The roles that carry their own list of grants (`admin` has none). */
-export type GrantRole = "read" | "publish" | "yank" | "delete";
+export type GrantRole = "read" | "publish" | "yank" | "delete" | "deprecate";
 
-export const GRANT_ROLES: readonly GrantRole[] = ["read", "publish", "yank", "delete"];
+export const GRANT_ROLES: readonly GrantRole[] = ["read", "publish", "yank", "delete", "deprecate"];
 
 /** The grants of a credential, one list per role (always `[]` for a role it does not hold). */
 export interface RoleGrants {
@@ -167,11 +167,12 @@ export interface RoleGrants {
   publish: Grant[];
   yank: Grant[];
   delete: Grant[];
+  deprecate: Grant[];
 }
 
 /** Grants lists of a credential that holds no grants at all. */
 export function emptyGrants(): RoleGrants {
-  return { read: [], publish: [], yank: [], delete: [] };
+  return { read: [], publish: [], yank: [], delete: [], deprecate: [] };
 }
 
 /** A static secret, stored as its SHA-256. */
@@ -296,19 +297,21 @@ export interface Credential {
   publish_grants: Grant[];
   yank_grants: Grant[];
   delete_grants: Grant[];
+  deprecate_grants: Grant[];
   /** Whether it reads with the public grants too; `false` without the `read` role. */
   include_public: boolean;
 }
 
 /**
  * The role the legacy `kind` field reports for a set of roles: `admin` first, then `read`,
- * `publish`, `yank` and `delete`.
+ * `publish`, `yank`, `delete` and `deprecate`.
  */
 export function primaryKind(roles: readonly Kind[]): Kind {
   if (roles.includes("admin")) return "admin";
   if (roles.includes("read")) return "read";
   if (roles.includes("publish")) return "publish";
-  return roles.includes("yank") ? "yank" : "delete";
+  if (roles.includes("yank")) return "yank";
+  return roles.includes("delete") ? "delete" : "deprecate";
 }
 
 /** The grants the legacy flat `grants` field reports for a set of roles. */
@@ -373,16 +376,17 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
   const { project, auth } = value;
   const entries = auth as unknown as AuthRecordEntry[];
   if (isRoleSet(value.roles) && isRecord(value.grants) && !Array.isArray(value.grants)) {
-    const { read, publish, yank = [], delete: del = [] } = value.grants;
+    const { read, publish, yank = [], delete: del = [], deprecate = [] } = value.grants;
     if (
       !Array.isArray(read) ||
       !Array.isArray(publish) ||
       !Array.isArray(yank) ||
-      !Array.isArray(del)
+      !Array.isArray(del) ||
+      !Array.isArray(deprecate)
     ) {
       return null;
     }
-    // Records written before the `yank` and `delete` roles have no such lists: they read as `[]`.
+    // Records written before the `yank`, `delete` and `deprecate` roles have no such lists: they read as `[]`.
     return {
       project,
       roles: value.roles,
@@ -392,6 +396,7 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
         publish: publish as Grant[],
         yank: yank as Grant[],
         delete: del as Grant[],
+        deprecate: deprecate as Grant[],
       },
       ...(value.include_public === true ? { include_public: true } : {}),
     };
@@ -408,6 +413,7 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
       publish: kind === "publish" ? grants : [],
       yank: [],
       delete: [],
+      deprecate: [],
     },
   };
 }
@@ -434,6 +440,7 @@ function toCredentialRecord(value: unknown, project: string): CredentialRecord |
     publish: normalize(record.grants.publish),
     yank: normalize(record.grants.yank),
     delete: normalize(record.grants.delete),
+    deprecate: normalize(record.grants.deprecate),
   };
   return { ...record, grants };
 }
@@ -613,6 +620,7 @@ export async function toCredential(record: CredentialRecord): Promise<Credential
     publish_grants: grantsFor(record.roles, record.grants, "publish"),
     yank_grants: grantsFor(record.roles, record.grants, "yank"),
     delete_grants: grantsFor(record.roles, record.grants, "delete"),
+    deprecate_grants: grantsFor(record.roles, record.grants, "deprecate"),
     include_public: includesPublicGrants(record),
   };
 }
@@ -788,11 +796,11 @@ export interface PublishScope {
 }
 
 /**
- * One operation an admin login token allows (docs/api.md 2.6): yanking or unyanking an exact
- * package version, deleting one, or (`delete` without `version`) deleting a whole package.
+ * One operation an admin login token allows (docs/api.md 2.6): yanking, unyanking or deprecating
+ * an exact package version, deleting one, or (`delete` without `version`) deleting a whole package.
  */
 export interface AdminOp {
-  op: "yank" | "unyank" | "delete";
+  op: "yank" | "unyank" | "delete" | "deprecate";
   eco: Eco;
   package: string;
   /** Absent for a `delete` of the whole package. */
@@ -803,7 +811,7 @@ export interface AdminOp {
  * The role that permits an operation. Unyanking is the reverse of yanking and needs the same
  * role (and the same grants), so `unyank` maps to `yank`; there is no `unyank` role.
  */
-export function opRole(op: AdminOp["op"]): "yank" | "delete" {
+export function opRole(op: AdminOp["op"]): "yank" | "delete" | "deprecate" {
   return op === "unyank" ? "yank" : op;
 }
 
@@ -835,7 +843,7 @@ export async function verifyLoginPassword(
  * A signed login token for the `login` entry `entryId` of `project`, valid until `expiresAt`
  * (ms since the epoch): `[<prefix>]<project>:st.<payload>.<signature>`. A publish token names
  * the operations it allows in `scopes`; a pull token has none; an admin token (yank, unyank,
- * delete) names them in `ops`. It is verified against the credential on every request
+ * delete, deprecate) names them in `ops`. It is verified against the credential on every request
  * ({@link verifyLoginToken}), so ending the `login` entry ends the token.
  */
 export async function issueLoginToken(
@@ -886,7 +894,7 @@ function toAdminOps(value: unknown): AdminOp[] | null {
     if (!isRecord(item)) return null;
     const { op, eco, package: name, version } = item;
     if (
-      (op !== "yank" && op !== "unyank" && op !== "delete") ||
+      (op !== "yank" && op !== "unyank" && op !== "delete" && op !== "deprecate") ||
       typeof eco !== "string" ||
       typeof name !== "string"
     ) {
@@ -928,8 +936,8 @@ export async function verifyLoginToken(
   const parsedOps = ops === undefined ? undefined : toAdminOps(ops);
   if (parsedOps === null) return null;
   // A publish token names its operations and carries the `publish` role, a pull token names
-  // none and carries `read`. An admin token (yank, unyank, delete) names its operations and
-  // carries `admin`, or, for a credential without it, the `yank` and/or `delete` roles its
+  // none and carries `read`. An admin token (yank, unyank, delete, deprecate) names its operations and
+  // carries `admin`, or, for a credential without it, the `yank`, `delete` and/or `deprecate` roles its
   // operations need (`opRole`): the credential must hold the roles and the `login` secret's
   // scope must include them.
   for (const login of activeLogins(record, now)) {
@@ -1410,7 +1418,7 @@ export interface ResolvedCredential {
   roles: Kind[];
   /** For a login token issued for publishing: the only operations it may perform. */
   scopes?: PublishScope[];
-  /** For a login token issued for yank, unyank or delete: the only operations it may perform. */
+  /** For a login token issued for yank, unyank, delete or deprecate: the only operations it may perform. */
   ops?: AdminOp[];
 }
 
@@ -1493,7 +1501,7 @@ export interface Identity {
   entryId: string;
   /** For a login token issued for publishing: the only operations it may perform. */
   scopes?: PublishScope[];
-  /** For a login token issued for yank, unyank or delete: the only operations it may perform. */
+  /** For a login token issued for yank, unyank, delete or deprecate: the only operations it may perform. */
   ops?: AdminOp[];
 }
 

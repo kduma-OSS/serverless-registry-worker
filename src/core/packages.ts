@@ -54,6 +54,11 @@ export interface PackageView {
   name: string;
   versions: PackageVersion[];
   /**
+   * The native index marks the package abandoned because every non-yanked version is deprecated
+   * (Composer `p2`, by `Adapter.abandoned`).
+   */
+  abandoned?: true;
+  /**
    * `read` only: what the package's grant opens transitively, and the packages its versions
    * depend on that the caller's dependency grants open, sorted by name.
    */
@@ -105,12 +110,12 @@ function byteOrder(a: string, b: string): number {
 }
 
 /**
- * The grants that make a version visible in a listing: the `read` grants, and for the `yank` and
- * `delete` roles their own grants, so that they see what they may clean up (no dependencies).
+ * The grants that make a version visible in a listing: the `read` grants, and for the `yank`,
+ * `delete` and `deprecate` roles their own grants, so that they see what they may clean up (no dependencies).
  * Only roles the caller may use count: a secret scoped to `yank` does not see by `read` grants.
  */
 function listingGrants(identity: AccessIdentity): Grant[] {
-  return (["read", "yank", "delete"] as const).flatMap((role) =>
+  return (["read", "yank", "delete", "deprecate"] as const).flatMap((role) =>
     hasRole(identity, role) ? identity.grants[role] : [],
   );
 }
@@ -280,6 +285,8 @@ async function packageView(
     name: listedName(adapter, name, visible),
     versions: visible.map(toPackageVersion).reverse(),
   };
+  // The rule of the native index (Composer `p2`), over every version and not only the visible ones.
+  if (adapter.abandoned?.(name, manifests) === true) view.abandoned = true;
   if (hasRole(identity, "read") && view.versions.length > 0) {
     const names = view.versions.map((v) => v.version);
     view.dependencies = graph === null ? [] : dependenciesOf(graph, identity, name, names);
@@ -301,7 +308,7 @@ export async function listPackages(
   env: PackagesEnv,
   caller: AccessIdentity,
 ): Promise<{ packages: PackageView[] }> {
-  requireRole(caller, "read", "admin", "yank", "delete");
+  requireRole(caller, "read", "admin", "yank", "delete", "deprecate");
   const identity = await withPublicGrants(env, caller);
   const meta = await readPackagesMeta(env);
   const adapters = enabledAdapters(env).sort((a, b) => byteOrder(a.eco, b.eco));
@@ -331,7 +338,7 @@ export async function getPackage(
   eco: string,
   name: string,
 ): Promise<PackageView> {
-  requireRole(caller, "read", "admin", "yank", "delete");
+  requireRole(caller, "read", "admin", "yank", "delete", "deprecate");
   const identity = await withPublicGrants(env, caller);
   const notFound = new ValidationError("not_found", "Package not found.");
   const adapter = getAdapter(env, eco);
@@ -364,7 +371,7 @@ export async function listPackageSummaries(
   env: PackagesEnv,
   caller: AccessIdentity,
 ): Promise<PackageSummary[]> {
-  requireRole(caller, "read", "admin", "yank", "delete");
+  requireRole(caller, "read", "admin", "yank", "delete", "deprecate");
   const identity = await withPublicGrants(env, caller);
   const meta = await readPackagesMeta(env);
   const admin = hasRole(identity, "admin");

@@ -251,6 +251,22 @@ describe("distTags", () => {
 });
 
 describe("buildIndex", () => {
+  it("takes `deprecated` only from the registry's deprecation, not from package.json", () => {
+    const published = (version: string): Manifest => {
+      const m = manifest(version);
+      return { ...m, native: { ...m.native, deprecated: "old" } };
+    };
+    const deprecation = { message: "Use 2.0.0", at: "2026-10-29T10:00:00Z" };
+    const body = packument([
+      published("1.0.0"),
+      { ...published("2.0.0"), deprecated: deprecation },
+    ]);
+    const versions = body.versions as Record<string, Json>;
+    expect(versions["1.0.0"]).not.toHaveProperty("deprecated");
+    expect(versions["1.0.0"]?.description).toBe("x 1.0.0");
+    expect(versions["2.0.0"]?.deprecated).toBe("Use 2.0.0");
+  });
+
   it("writes the packument with dist, integrity, time and dist-tags", () => {
     const files = adapter.buildIndex(
       "@acme/x",
