@@ -20,6 +20,7 @@
 
 import { ValidationError } from "../../core/errors";
 import { fileKey, indexKey } from "../../core/storage";
+import { listOf, uniqueSorted } from "../warning";
 import {
   PUBLIC_PREFIX,
   RawIndexBody,
@@ -643,6 +644,21 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
   ];
 }
 
+/** The Maven Central warning for the groups of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const groups = uniqueSorted(
+    packages.map((n) => splitCoordinates(n)?.groupId).filter((g): g is string => g !== undefined),
+  );
+  if (groups.length === 0) groups.push("com.acme");
+  const many = groups.length > 1;
+  const list = listOf(groups);
+  return (
+    `Gradle's exclusive content pins the group${many ? "s" : ""} ${list} to this registry, ` +
+    `but Maven asks its repositories in order, so use exact versions. ` +
+    `Use ${many ? "groupIds" : "a groupId"} under a domain you own and verify the namespace${many ? "s" : ""} ${list} on Maven Central.`
+  );
+}
+
 function clientConfig(
   baseUrl: string,
   token: string | null,
@@ -775,6 +791,7 @@ export const mavenAdapter: Adapter = {
   fileUrl,
   versionUrl,
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: satisfiesMavenRange,
   validateRange: isValidMavenRange,

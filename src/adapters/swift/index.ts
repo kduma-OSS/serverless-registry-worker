@@ -23,6 +23,7 @@ import { ValidationError } from "../../core/errors";
 import { sha256HexToBase64 } from "../../core/presign";
 import { isValidRange, parseVersion, satisfies } from "../../core/semver";
 import { compareVersionStrings, fileKey, indexKey } from "../../core/storage";
+import { listOf, uniqueSorted } from "../warning";
 import {
   RawIndexBody,
   archiveFileOf,
@@ -716,6 +717,21 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
   ];
 }
 
+/** The warning about the default registry for the scopes of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const scopes = uniqueSorted(
+    packages.map((id) => splitIdentity(id)?.scope).filter((s): s is string => s !== undefined),
+  );
+  if (scopes.length === 0) scopes.push("acme");
+  const many = scopes.length > 1;
+  const list = listOf(scopes);
+  return (
+    `Only the scope${many ? "s" : ""} ${list} ${many ? "are" : "is"} routed to this registry. ` +
+    `Never set this registry as the default registry (without --scope). ` +
+    `Keep the .package(id:) identities in ${many ? "these scopes" : "that scope"}.`
+  );
+}
+
 function clientConfig(
   baseUrl: string,
   token: string | null,
@@ -807,6 +823,7 @@ export const swiftAdapter: Adapter = {
   fileUrl,
   versionUrl: (m, publicUrl) => `${releaseUrl(publicUrl, idOf(m), m.version)}.zip`,
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "npm"),
   validateRange: (constraint) => isValidRange(constraint, "npm"),

@@ -427,6 +427,15 @@ export interface Adapter {
     publicPrefix?: string,
   ): Snippet[];
   /**
+   * One plain-text warning (sentences ending with a period, no HTML) about the dependency
+   * confusion risk the snippets cannot remove: what a machine without the configuration resolves
+   * on the public registry, and which name to reserve there. It names the vendor, scope, prefix
+   * or group derived from `packages` (sorted, deduplicated; placeholders when there are none).
+   * Shown next to the snippets always, since the registry cannot know whether a name is reserved
+   * publicly. Optional; generic has none.
+   */
+  confusionWarning?(packages: string[]): string | undefined;
+  /**
    * Snippets that get exactly one version of a package (`name` as published), for the panel's
    * version page: an install command or a pinned dependency. They need no token; `anonymous`
    * asks for the variant of the public entry point. Optional.

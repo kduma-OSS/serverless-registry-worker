@@ -14,6 +14,7 @@ import {
   satisfies,
 } from "../../core/semver";
 import { encodePackageName, fileKey, indexKey } from "../../core/storage";
+import { listOf, uniqueSorted } from "../warning";
 import {
   archiveFileOf,
   PUBLIC_PREFIX,
@@ -442,6 +443,22 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
   ];
 }
 
+/** The npmjs.com warning for the scopes of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const scopes = uniqueSorted(
+    packages.filter((n) => isNpmName(n)).map((n) => `@${splitName(n)[0]}`),
+  );
+  if (scopes.length === 0) scopes.push("@acme");
+  const many = scopes.length > 1;
+  const list = listOf(scopes);
+  return (
+    `Only the scope${many ? "s" : ""} ${list} ${many ? "are" : "is"} routed to this registry. ` +
+    `Claim ${many ? "these scopes" : "the scope"} ${list} on npmjs.com (create the organisation) ` +
+    `so that a machine without this configuration cannot install somebody else's package under ${many ? "them" : "it"}. ` +
+    `Never point the unscoped registry setting at this registry, because it does not mirror npmjs.`
+  );
+}
+
 function clientConfig(
   baseUrl: string,
   token: string | null,
@@ -548,6 +565,7 @@ export const npmAdapter: Adapter = {
   fileUrl: (m, _file, publicUrl) => tarballUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => tarballUrl(publicUrl, m.name, m.version),
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "npm"),
   validateRange: (constraint) => isValidRange(constraint, "npm"),

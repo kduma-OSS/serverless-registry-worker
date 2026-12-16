@@ -43,7 +43,7 @@ export interface HandoverInput {
   /** When the secret stops working, `null` for never. */
   expires: string | null;
   /** The adapter of an ecosystem that is enabled, for its client configuration. */
-  adapterOf(eco: Eco): Pick<Adapter, "clientConfig"> | null;
+  adapterOf(eco: Eco): Pick<Adapter, "clientConfig" | "confusionWarning"> | null;
 }
 
 const ROLE_ORDER: readonly Kind[] = KINDS;
@@ -252,6 +252,8 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
         if (snippet.description !== undefined) out.push({ t: "p", text: snippet.description });
         out.push({ t: "code", title: snippet.title, text: snippet.body.replace(/\n+$/, "") });
       }
+      const warning = adapter.confusionWarning?.(exactNames(grants.read, eco));
+      if (warning !== undefined) out.push({ t: "note", text: warning });
     }
   }
   if (roles.includes("publish")) {

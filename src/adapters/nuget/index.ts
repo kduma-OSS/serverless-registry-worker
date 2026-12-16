@@ -12,6 +12,7 @@
 
 import { ValidationError } from "../../core/errors";
 import { fileKey, indexKey } from "../../core/storage";
+import { listOf, uniqueSorted } from "../warning";
 import {
   RawIndexBody,
   archiveFileOf,
@@ -735,6 +736,24 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
   return snippets;
 }
 
+/** The nuget.org warning for the package IDs of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const prefixes = uniqueSorted(
+    packages.map((id) => {
+      const dot = id.indexOf(".");
+      return dot === -1 ? id : id.slice(0, dot + 1);
+    }),
+  );
+  if (prefixes.length === 0) prefixes.push("Acme.");
+  const ids = uniqueSorted(packages);
+  const many = prefixes.length > 1;
+  return (
+    `The package source mapping in nuget.config pins ${ids.length > 0 ? listOf(ids) : "your package IDs"} to this registry. ` +
+    `A machine without that mapping takes ${ids.length === 1 ? "it" : "them"} from nuget.org. ` +
+    `Reserve the ID prefix${many ? "es" : ""} ${listOf(prefixes)} on nuget.org.`
+  );
+}
+
 function clientConfig(
   baseUrl: string,
   token: string | null,
@@ -839,6 +858,7 @@ export const nugetAdapter: Adapter = {
     file.role === "symbols" ? null : packageContentUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => packageContentUrl(publicUrl, m.name, m.version),
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: satisfiesNuGetRange,
   validateRange: isValidNuGetRange,

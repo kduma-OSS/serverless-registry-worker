@@ -8,6 +8,7 @@
 import { ValidationError } from "../../core/errors";
 import { compareVersions, isValidRange, parseVersion, satisfies } from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
+import { listOf, uniqueSorted } from "../warning";
 import {
   archiveFileOf,
   PUBLIC_PREFIX,
@@ -416,6 +417,20 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
   ];
 }
 
+/** The crates.io warning for the crates of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const crates = uniqueSorted(packages);
+  if (crates.length === 0) crates.push("my-crate");
+  const many = crates.length > 1;
+  const list = listOf(crates);
+  return (
+    `Crate names are global on crates.io. ` +
+    `A dependency without registry = "${REGISTRY_NAME}" resolves ${list} on crates.io instead of this registry. ` +
+    `Consider publishing a placeholder of ${many ? "each of them" : "it"} on crates.io. ` +
+    `Do not replace crates-io through [source], because this registry does not mirror crates.io.`
+  );
+}
+
 function clientConfig(
   baseUrl: string,
   token: string | null,
@@ -513,6 +528,7 @@ export const cargoAdapter: Adapter = {
   fileUrl: (m, _file, publicUrl) => dlUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => dlUrl(publicUrl, m.name, m.version),
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "cargo"),
   validateRange: (constraint) => isValidRange(constraint, "cargo"),

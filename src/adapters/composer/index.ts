@@ -7,6 +7,7 @@
 import { ValidationError } from "../../core/errors";
 import { isValidRange, satisfies } from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
+import { listOf, uniqueSorted } from "../warning";
 import {
   archiveFileOf,
   basePath,
@@ -417,6 +418,20 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
   return snippets;
 }
 
+/** The Packagist warning for the vendors of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const vendors = uniqueSorted(packages.filter((n) => n.includes("/")).map((n) => splitName(n)[0]));
+  if (vendors.length === 0) vendors.push("acme");
+  const many = vendors.length > 1;
+  const list = listOf(vendors);
+  return (
+    `The repository is canonical, so Composer takes the packages of this registry only from it. ` +
+    `A project without this repository resolves ${list}/... on Packagist instead. ` +
+    `Reserve the vendor${many ? "s" : ""} ${list} on Packagist, for example by publishing a placeholder package ` +
+    `under ${many ? "each of them" : "it"}, so nobody else can publish there.`
+  );
+}
+
 function clientConfig(
   baseUrl: string,
   token: string | null,
@@ -543,6 +558,7 @@ export const composerAdapter: Adapter = {
   fileUrl: (m, _file, publicUrl) => distUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => distUrl(publicUrl, m.name, m.version),
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "composer"),
   validateRange: (constraint) => isValidRange(constraint, "composer"),

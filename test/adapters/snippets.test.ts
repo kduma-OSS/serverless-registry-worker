@@ -159,6 +159,39 @@ describe("anonymous snippets of the public package pages", () => {
   });
 });
 
+describe("confusion warnings", () => {
+  const NAMED: Record<Exclude<Eco, "generic">, string> = {
+    composer: "acme",
+    npm: "@acme",
+    cargo: "acme-core",
+    nuget: "Acme",
+    swift: "acme",
+    maven: "com.acme",
+  };
+
+  it.each(Object.keys(NAMED) as Exclude<Eco, "generic">[])(
+    "%s: names what to reserve, with and without packages",
+    (eco) => {
+      const warning = ADAPTERS[eco].confusionWarning?.([NAMES[eco], NAMES[eco]]);
+      expect(warning).toMatch(/^[A-Z].+\.$/s);
+      expect(warning).toContain(NAMED[eco]);
+      expect(warning).not.toMatch(/[<>]/);
+      expect(ADAPTERS[eco].confusionWarning?.([])).toMatch(/^[A-Z].+\.$/s);
+    },
+  );
+
+  it("lists several names sorted and once", () => {
+    expect(ADAPTERS.npm.confusionWarning?.(["@zed/a", "@acme/b", "@acme/c"])).toContain(
+      "@acme and @zed",
+    );
+    expect(ADAPTERS.composer.confusionWarning?.(["b/x", "a/y", "a/z"])).toContain("a and b");
+  });
+
+  it("generic has none", () => {
+    expect(ADAPTERS.generic.confusionWarning).toBeUndefined();
+  });
+});
+
 describe("dependency confusion pinning", () => {
   /** The snippet sets a client sees: private, public and the first alternatives of each. */
   function views(eco: Eco): [string, Snippet[], string][] {

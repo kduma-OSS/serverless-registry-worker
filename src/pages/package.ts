@@ -39,6 +39,8 @@ export interface PackagePageData extends PackageDetails {
   view: PackageView;
   /** `adapter.clientConfig` for this package, with placeholders instead of the token. */
   snippets: Snippet[];
+  /** `adapter.confusionWarning` for this package, shown above the snippets. */
+  warning?: string;
   /** The package is visible only through the dependencies of another package's grant. */
   transitive?: boolean;
   /** Shown as a public package (docs/spec.md, Public access): through the public grants. */
@@ -197,11 +199,12 @@ export function exampleSnippet(data: PackagePageData): Snippet[] {
 }
 
 /** The client configuration, collapsed; nothing without snippets. */
-function configuration(snippets: readonly Snippet[]): SafeHtml {
+function configuration(snippets: readonly Snippet[], warning?: string): SafeHtml {
   if (snippets.length === 0) return markup``;
   return markup`<details class="collapsible" id="configuration">
 <summary>Configuration and installation</summary>
 ${placeholderNote(snippets)}
+${warning === undefined ? markup`` : markup`<p class="snippet-warning">${warning}</p>`}
 ${snippetList(snippets, "config")}
 </details>`;
 }
@@ -288,7 +291,7 @@ ${reindex}
 </header>
 ${versionList(view, actions, canRead, home)}
 ${canRead ? dependencies(view) : ""}
-${canRead ? configuration(data.snippets.length === 0 ? [] : [...data.snippets, ...exampleSnippet(data)]) : ""}
+${canRead ? configuration(data.snippets.length === 0 ? [] : [...data.snippets, ...exampleSnippet(data)], data.warning) : ""}
 ${actions.deletePackage ? deletePackage(view, admin ? "/admin/packages" : home) : ""}
 ${backLink(home, "All packages")}
 </div>`,
