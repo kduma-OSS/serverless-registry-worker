@@ -8,6 +8,7 @@
 import { ValidationError } from "../../core/errors";
 import { compareVersions, isValidRange, parseVersion, satisfies } from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
+import { publicationTime, rfc3339 } from "../../core/time";
 import {
   archiveFileOf,
   PUBLIC_PREFIX,
@@ -208,7 +209,12 @@ function parseManifest(input: PublishInit): Manifest {
   };
 }
 
-/** The sparse index line of a version: the stored fields plus `cksum`, `yanked` and `v: 2`. */
+/**
+ * The sparse index line of a version: the stored fields plus `cksum`, `yanked`, `pubtime` and
+ * `v: 2`. `pubtime` is the registry's publication time (`manifest.published`) as
+ * `yyyy-mm-ddThh:mm:ssZ`, the only form cargo parses; it is kept on yanked lines and omitted when
+ * the stored time is not a valid timestamp.
+ */
 function indexLine(m: Manifest): Json {
   const n = m.native;
   const line: Json = {
@@ -222,6 +228,8 @@ function indexLine(m: Manifest): Json {
   line.yanked = m.yanked;
   if (n.links !== undefined) line.links = n.links;
   if (n.rust_version !== undefined) line.rust_version = n.rust_version;
+  const published = publicationTime(m.published);
+  if (published !== null) line.pubtime = rfc3339(published);
   line.v = 2;
   return line;
 }

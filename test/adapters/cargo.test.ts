@@ -268,11 +268,8 @@ describe("buildIndex", () => {
     expect(files.map((f) => [f.key, f.contentType])).toEqual([
       ["cargo/index/se/rd/serde", "text/plain; charset=utf-8"],
     ]);
-    const expected = Object.fromEntries(
-      Object.entries(fixture as Json).filter(([key]) => key !== "pubtime"),
-    );
     const [line] = lines(files[0]?.body);
-    expect(line).toEqual({ ...expected, v: 2 });
+    expect(line).toEqual({ ...(fixture as Json), v: 2 });
     expect(Object.keys(line ?? {})).toEqual([
       "name",
       "vers",
@@ -281,6 +278,7 @@ describe("buildIndex", () => {
       "features",
       "yanked",
       "rust_version",
+      "pubtime",
       "v",
     ]);
   });
@@ -312,6 +310,7 @@ describe("buildIndex", () => {
       cksum: "1".repeat(64),
       features: {},
       yanked: true,
+      pubtime: "2026-10-28T10:00:00Z",
       v: 2,
     });
     expect(Object.keys(body[2] ?? {})).toEqual([
@@ -323,9 +322,48 @@ describe("buildIndex", () => {
       "features2",
       "yanked",
       "links",
+      "pubtime",
       "v",
     ]);
   });
+
+  it("writes pubtime on every line, yanked ones included, just before v", () => {
+    const files = adapter.buildIndex(
+      "acme-core",
+      [manifest("1.0.0"), manifest("1.1.0", true, { rust_version: "1.75" })],
+      { publicUrl: BASE },
+    );
+    const body = lines(files[0]?.body);
+    expect(body).toHaveLength(2);
+    for (const line of body) {
+      expect(line.pubtime).toBe("2026-10-28T10:00:00Z");
+      expect(line.pubtime).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+      const keys = Object.keys(line);
+      expect(keys.slice(-2)).toEqual(["pubtime", "v"]);
+    }
+    expect(Object.keys(body[1] ?? {}).slice(-3)).toEqual(["rust_version", "pubtime", "v"]);
+  });
+
+  it.each([
+    ["2026-10-28T12:00:00.5+02:00", "2026-10-28T10:00:00Z"],
+    ["2026-10-28T10:00:00.999Z", "2026-10-28T10:00:00Z"],
+    ["2026-10-28T10:00:00+00:00", "2026-10-28T10:00:00Z"],
+  ])("normalizes the publication time %s to %s", (published, pubtime) => {
+    const m = { ...manifest("1.0.0"), published };
+    const [line] = lines(adapter.buildIndex("acme-core", [m], { publicUrl: BASE })[0]?.body);
+    expect(line?.pubtime).toBe(pubtime);
+  });
+
+  it.each([[""], ["yesterday"], ["2026-13-45T10:00:00Z"]])(
+    "omits pubtime when the publication time is %j",
+    (published) => {
+      const m = { ...manifest("1.0.0"), published };
+      const [line] = lines(adapter.buildIndex("acme-core", [m], { publicUrl: BASE })[0]?.body);
+      expect(line).toBeDefined();
+      expect(Object.keys(line ?? {})).not.toContain("pubtime");
+      expect(Object.keys(line ?? {}).at(-1)).toBe("v");
+    },
+  );
 
   it.each([
     ["a", "cargo/index/1/a"],
@@ -352,6 +390,11 @@ describe("filterIndex", () => {
       ["1.4.0", false],
       ["1.5.0", true],
     ]);
+  });
+
+  it("keeps pubtime on the kept lines", () => {
+    const kept = lines(adapter.filterIndex(body, range));
+    expect(kept.map((l) => l.pubtime)).toEqual(["2026-10-28T10:00:00Z", "2026-10-28T10:00:00Z"]);
   });
 
   it("passes the crate name and version to the predicate", () => {
