@@ -23,6 +23,7 @@ import { ValidationError } from "../../core/errors";
 import { sha256HexToBase64 } from "../../core/presign";
 import { isValidRange, parseVersion, satisfies } from "../../core/semver";
 import { compareVersionStrings, fileKey, indexKey } from "../../core/storage";
+import { listOf, uniqueSorted } from "../warning";
 import {
   RawIndexBody,
   archiveFileOf,
@@ -705,7 +706,7 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     {
       title: "Configure the registry",
       description:
-        "Use the registry's public entry point for the package's scope; no login is needed.",
+        "Use the registry's public entry point for the package's scope only, never as the default registry; no login is needed.",
       group: "Set up the registry",
       variant: "Command",
       filename: "terminal",
@@ -714,6 +715,21 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     },
     packageSwiftSnippet(id, parts?.name ?? "Networking"),
   ];
+}
+
+/** The warning about the default registry for the scopes of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const scopes = uniqueSorted(
+    packages.map((id) => splitIdentity(id)?.scope).filter((s): s is string => s !== undefined),
+  );
+  if (scopes.length === 0) scopes.push("acme");
+  const many = scopes.length > 1;
+  const list = listOf(scopes);
+  return (
+    `Only the scope${many ? "s" : ""} ${list} ${many ? "are" : "is"} routed to this registry. ` +
+    `Never set this registry as the default registry (without --scope). ` +
+    `Keep the .package(id:) identities in ${many ? "these scopes" : "that scope"}.`
+  );
 }
 
 function clientConfig(
@@ -735,7 +751,7 @@ function clientConfig(
     {
       title: "Configure the registry",
       description:
-        "Use the registry for the package's scope and store the credentials in your keychain (or .netrc).",
+        "Use the registry for the package's scope only, never as the default registry, and store the credentials in your keychain (or .netrc).",
       group: "Set up the registry",
       variant: "Command",
       filename: "terminal",
@@ -749,7 +765,7 @@ function clientConfig(
     {
       title: "Configure the registry with the token from the environment",
       description:
-        "The same with the token taken from the environment (e.g. a CI secret); the login accepts the whole token as the password.",
+        "The same, for the package's scope only and never as the default registry, with the token taken from the environment (e.g. a CI secret); the login accepts the whole token as the password.",
       group: "Set up the registry",
       variant: "Environment variables",
       filename: "terminal",
@@ -807,6 +823,7 @@ export const swiftAdapter: Adapter = {
   fileUrl,
   versionUrl: (m, publicUrl) => `${releaseUrl(publicUrl, idOf(m), m.version)}.zip`,
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "npm"),
   validateRange: (constraint) => isValidRange(constraint, "npm"),

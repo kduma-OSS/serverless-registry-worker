@@ -544,6 +544,7 @@ async function publicPackageView(
     packagePage(ctx, {
       view: visible.view,
       snippets,
+      warning: visible.adapter.confusionWarning?.([visible.view.name]),
       transitive: visible.transitive,
       anonymous: true,
       ...visible.details,
@@ -570,6 +571,7 @@ const packageView = packageRoute(
       packagePage(ctx, {
         view: visible.view,
         snippets: canRead ? snippets : [],
+        warning: canRead ? visible.adapter.confusionWarning?.([visible.view.name]) : undefined,
         transitive: visible.transitive,
         ...visible.details,
         admin,

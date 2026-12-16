@@ -87,6 +87,18 @@ describe("the message for a key secret", () => {
     expect(message).not.toContain("REGISTRY_TOKEN");
   });
 
+  it("adds the confusion warning of each ecosystem of the read grants", () => {
+    const message = text();
+    expect(message).toContain("Packagist");
+    expect(message).toContain("npmjs.com");
+    expect(message).toContain("@acme");
+    expect(message).not.toContain("crates.io");
+    const notes = handoverBlocks(input()).filter(
+      (b) => b.t === "note" && /Packagist|npmjs\.com/.test(b.text),
+    );
+    expect(notes).toHaveLength(2);
+  });
+
   it("leaves out the note about dependencies when no grant opens them", () => {
     const message = text({
       grants: { read: [read[1] as Grant], publish: [], yank: [], delete: [] },
