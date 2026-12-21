@@ -275,6 +275,29 @@ fieldset.plain {
   margin-top: 0;
 }
 
+.group-display {
+  margin: 1rem 0;
+}
+
+.group-display-label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.group-display .seg {
+  max-width: 24rem;
+  margin-bottom: 0.5rem;
+}
+
+.group-display .seg label {
+  margin: 0;
+}
+
+.group-display .hint {
+  margin-top: 0;
+}
+
 fieldset label,
 label.inline {
   display: inline-flex;

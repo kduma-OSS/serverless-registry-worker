@@ -68,6 +68,7 @@ const shop: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
   migrationIssues: [narrowed, inactive, publishInactive],
 };
 
@@ -85,6 +86,7 @@ function grantsTab(credential: Credential, extra: Partial<CredentialPageData> = 
 function registry(extra: Partial<RegistryPageData> = {}): string {
   return publicRegistryPage(ctx, {
     grants: [],
+    groupDisplay: "off",
     migrationIssues: [],
     dependencies: [],
     ecosystems: ["composer", "npm"],
@@ -99,6 +101,7 @@ const repository = (migrationIssues: MigrationIssue[] = []) => ({
   name: "Acme SDK",
   hosts: ["sdk.example.com"],
   grants: [{ eco: "npm" as const, package: "@acme/sdk", versions: "1.*", transitive: false }],
+  group_display: "off" as const,
   migrationIssues,
 });
 
@@ -244,6 +247,7 @@ describe("the summary under a stored grant", () => {
           totp: false,
           description: "",
           includePublic: true,
+          groupDisplay: "full",
         },
       }),
     ).not.toContain("grant-note");
