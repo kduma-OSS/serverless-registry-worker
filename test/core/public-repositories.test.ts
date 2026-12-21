@@ -33,6 +33,7 @@ const SDK: PublicRepository = {
   name: "Acme SDK",
   hosts: ["sdk.example.com"],
   grants: [{ eco: "npm", package: "@acme/sdk", versions: "*", transitive: false }],
+  migrationIssues: [],
 };
 
 describe("hosts", () => {
@@ -59,6 +60,7 @@ describe("parseRepositoryBody", () => {
       name: "docs",
       hosts: ["docs.example.com"],
       grants: [],
+      migrationIssues: [],
     });
   });
 
@@ -137,8 +139,8 @@ describe("stored repositories", () => {
     );
     const read = await readPublicRepositories(env, { fresh: true });
     expect(read).toEqual([
-      { id: "aa", name: "aa", hosts: ["a.example"], grants: [] },
-      { id: "bb", name: "bb", hosts: ["same.example"], grants: [] },
+      { id: "aa", name: "aa", hosts: ["a.example"], grants: [], migrationIssues: [] },
+      { id: "bb", name: "bb", hosts: ["same.example"], grants: [], migrationIssues: [] },
     ]);
   });
 
@@ -164,6 +166,7 @@ describe("include_public", () => {
         roles: ["read"],
         auth: [],
         grants: { read: own, publish: [], yank: [], delete: [] },
+        migrationIssues: [],
         include_public: true,
       },
       entryId: "e",

@@ -58,6 +58,7 @@ describe("client version negotiation", () => {
       version: VERSION,
       minClientVersion: MIN_CLIENT_VERSION,
       schemaVersion: SCHEMA_VERSION,
+      apiVersions: ["v1", "v2"],
     });
   });
 });
@@ -72,7 +73,7 @@ describe("routing and bodies", () => {
   it("rejects bodies that are not JSON objects", async () => {
     const send = (body: string, type = "application/json") =>
       exports.default.fetch(
-        new Request(`${ORIGIN}/api/v1/credentials`, {
+        new Request(`${ORIGIN}/api/v2/credentials`, {
           method: "POST",
           headers: { authorization: `Bearer ${admin}`, "content-type": type },
           body,
@@ -136,7 +137,7 @@ describe("authentication and kinds", () => {
   it.each([
     ["read", "POST", "/api/v1/publish/init"],
     ["read", "POST", "/api/v1/publish/commit"],
-    ["read", "GET", "/api/v1/credentials"],
+    ["read", "GET", "/api/v2/credentials"],
     ["read", "POST", "/api/v1/packages/composer/acme%2Fsdk/1.0.0/yank"],
     ["read", "POST", "/api/v1/packages/composer/acme%2Fsdk/1.0.0/unyank"],
     ["publish", "POST", "/api/v1/packages/composer/acme%2Fsdk/1.0.0/unyank"],
@@ -169,11 +170,11 @@ describe("panel sessions", () => {
     const cookie = `sreg_session=${id}`;
     const body = { project: "panel-made", kind: "read" };
     await expectError(
-      await call("POST", "/api/v1/credentials", { headers: { cookie }, body }),
+      await call("POST", "/api/v2/credentials", { headers: { cookie }, body }),
       403,
       "forbidden",
     );
-    const res = await call("POST", "/api/v1/credentials", {
+    const res = await call("POST", "/api/v2/credentials", {
       headers: { cookie, "x-requested-with": "fetch" },
       body,
     });

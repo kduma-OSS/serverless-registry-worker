@@ -20,8 +20,8 @@ import {
   type VersionRef,
 } from "./closure";
 import { ValidationError } from "./errors";
+import { compileGrants, type CompiledGrants, type Grant } from "./grants";
 import { ownsManifest } from "./identity";
-import { isAllowed, isDependencyOnly, isPackageAllowed, type Grant } from "./grants";
 import { withPublicGrants } from "./public";
 import {
   listManifests,
@@ -92,10 +92,12 @@ export function markPublicOnly<T extends PackageSummary>(
   packages: readonly T[],
 ): T[] {
   const own = hasRole(identity, "read") ? identity.grants.read : [];
+  const compiled = new Map<Eco, CompiledGrants>();
   return packages.map((p) => {
     if (p.public !== true) return p;
-    const { satisfies } = ADAPTERS[p.eco];
-    const mine = p.versions.some((v) => isAllowed(own, p.eco, p.name, v.version, satisfies));
+    let grants = compiled.get(p.eco);
+    if (grants === undefined) compiled.set(p.eco, (grants = compileGrants(own, ADAPTERS[p.eco])));
+    const mine = p.versions.some((v) => grants.allows(p.name, v.version));
     return mine ? p : { ...p, publicOnly: true };
   });
 }
@@ -115,22 +117,23 @@ function listingGrants(identity: AccessIdentity): Grant[] {
   );
 }
 
+/** The listing grants of an ecosystem, parsed once for the loops over its packages and versions. */
+function compileListing(identity: AccessIdentity, adapter: Adapter): CompiledGrants {
+  return compileGrants(listingGrants(identity), adapter);
+}
+
 /** Whether the caller may see the package at all (any version). */
-function mayList(identity: AccessIdentity, eco: Eco, name: string): boolean {
-  return hasRole(identity, "admin") || isPackageAllowed(listingGrants(identity), eco, name);
+function mayList(identity: AccessIdentity, listing: CompiledGrants, name: string): boolean {
+  return hasRole(identity, "admin") || listing.packageGranted(name);
 }
 
 /** The manifests of a package the caller may see, lowest version first; yanked ones included. */
 function visibleManifests(
   identity: AccessIdentity,
-  adapter: Adapter,
+  listing: CompiledGrants,
   manifests: readonly Manifest[],
 ): Manifest[] {
-  return manifests.filter(
-    (m) =>
-      hasRole(identity, "admin") ||
-      isAllowed(listingGrants(identity), adapter.eco, m.name, m.version, adapter.satisfies),
-  );
+  return manifests.filter((m) => hasRole(identity, "admin") || listing.allows(m.name, m.version));
 }
 
 /**
@@ -205,18 +208,18 @@ function dependenciesOf(
   if (grants.length === 0) return opened;
   // The transitive grants already followed every visible version: nothing more to add.
   if (visible.every((v) => sources.some((s) => s.version === v))) return opened;
-  const { eco, satisfies } = graph.adapter;
   const stored = graph.resolve(name) ?? name;
+  const readGrants = compileGrants(identity.grants.read, graph.adapter);
+  const opening = compileGrants(grants, graph.adapter);
   // Follow only versions the caller may read, so that nothing is learnt through a package it
   // cannot see; keep the versions its dependency grants open.
-  const readable = (pkg: string, version: string) =>
-    isAllowed(identity.grants.read, eco, pkg, version, satisfies);
+  const readable = (pkg: string, version: string) => readGrants.allows(pkg, version);
   const reached = reachedFrom(
     readableGraph(graph, readable),
     stored,
     visible.map((version) => ({ name: stored, version })),
   ).flatMap((dep) => {
-    const versions = dep.versions.filter((v) => isAllowed(grants, eco, dep.name, v, satisfies));
+    const versions = dep.versions.filter((v) => opening.allows(dep.name, v));
     return versions.length === 0 ? [] : [{ ...dep, versions }];
   });
   const byName = new Map(opened.map((dep) => [dep.name, dep]));
@@ -274,7 +277,8 @@ async function packageView(
   const manifests = (await listManifests(env, adapter.eco, name, adapter.compareVersions)).filter(
     (m) => ownsManifest(adapter, name, m),
   );
-  const visible = visibleManifests(identity, adapter, manifests);
+  const listing = compileListing(identity, adapter);
+  const visible = visibleManifests(identity, listing, manifests);
   const view: PackageView = {
     eco: adapter.eco,
     name: listedName(adapter, name, visible),
@@ -283,10 +287,7 @@ async function packageView(
   if (hasRole(identity, "read") && view.versions.length > 0) {
     const names = view.versions.map((v) => v.version);
     view.dependencies = graph === null ? [] : dependenciesOf(graph, identity, name, names);
-    if (
-      !hasRole(identity, "admin") &&
-      isDependencyOnly(listingGrants(identity), adapter.eco, name, names, adapter.satisfies)
-    ) {
+    if (!hasRole(identity, "admin") && listing.dependencyOnly(name, names)) {
       view.dependency = true;
     }
   }
@@ -307,8 +308,9 @@ export async function listPackages(
   const adapters = enabledAdapters(env).sort((a, b) => byteOrder(a.eco, b.eco));
   const packages: PackageView[] = [];
   for (const adapter of adapters) {
+    const listing = compileListing(identity, adapter);
     const names = Object.keys(meta[adapter.eco])
-      .filter((name) => mayList(identity, adapter.eco, name))
+      .filter((name) => mayList(identity, listing, name))
       .sort(byteOrder);
     if (names.length === 0) continue;
     const graph = await graphFor(env, identity, adapter);
@@ -337,7 +339,7 @@ export async function getPackage(
   const adapter = getAdapter(env, eco);
   if (adapter === null) throw notFound;
   const stored = adapter.storedName?.(name) ?? name;
-  if (!mayList(identity, adapter.eco, stored)) throw notFound;
+  if (!mayList(identity, compileListing(identity, adapter), stored)) throw notFound;
   const graph = await graphFor(env, identity, adapter);
   const view = await packageView(env, adapter, graph, identity, stored);
   if (view.versions.length === 0) throw notFound;
@@ -370,8 +372,9 @@ export async function listPackageSummaries(
   const admin = hasRole(identity, "admin");
   const summaries: PackageSummary[] = [];
   for (const adapter of enabledAdapters(env).sort((a, b) => byteOrder(a.eco, b.eco))) {
+    const listing = compileListing(identity, adapter);
     const names = Object.keys(meta[adapter.eco])
-      .filter((name) => mayList(identity, adapter.eco, name))
+      .filter((name) => mayList(identity, listing, name))
       .sort(byteOrder);
     const found = await Promise.all(
       names.map(async (name): Promise<PackageSummary | null> => {
@@ -395,11 +398,7 @@ export async function listPackageSummaries(
           }
         }
         all ??= await listVersionNames(env, adapter.eco, name, adapter.compareVersions);
-        const versions = admin
-          ? [...all]
-          : all.filter((version) =>
-              isAllowed(listingGrants(identity), adapter.eco, name, version, adapter.satisfies),
-            );
+        const versions = admin ? [...all] : all.filter((version) => listing.allows(name, version));
         const top = versions[versions.length - 1];
         if (top === undefined) return null;
         let listed = name;
@@ -424,9 +423,7 @@ export async function listPackageSummaries(
           yanked = manifest?.yanked ?? false;
         }
         const dependency =
-          !admin &&
-          hasRole(identity, "read") &&
-          isDependencyOnly(listingGrants(identity), adapter.eco, name, versions, adapter.satisfies);
+          !admin && hasRole(identity, "read") && listing.dependencyOnly(name, versions);
         return {
           eco: adapter.eco,
           name: listed,

@@ -3,22 +3,25 @@
  * also opens the versions of the packages its versions depend on, as declared in their
  * manifests, as long as those packages are in this registry. The closure is computed from the
  * ecosystem's dependency graph `_meta/deps/<eco>.json` (one R2 read; the adapter's `satisfies`
- * evaluates the constraints) and cached per credential in the Cache API under
- * {@link closureCacheUrl} for 60 seconds. Nothing is written to KV and nothing is invalidated:
- * publications and grant changes show in transitive access once the cached entry expires.
+ * evaluates the dependency constraints of the manifests, while the grants themselves are
+ * evaluated in the shared grant syntax) and cached per credential in the Cache API under
+ * {@link closureCacheUrl} for 60 seconds. Nothing is written to KV and nothing is invalidated;
+ * the key holds a digest of the grants it was computed from, so a changed grant starts a new
+ * entry, and publications show in transitive access once the cached entry expires.
  */
 
 import type { Adapter, Dependency, Eco } from "../adapters/types";
 import type { Env } from "../env";
 import { hasRole, type Identity } from "./auth";
 import {
+  compileGrants,
   foldCase,
   isAllowed,
-  isPackageAllowed,
   isTransitive,
-  matchesPackage,
+  type CompiledGrants,
   type Grant,
 } from "./grants";
+import { SCHEMA_VERSION } from "../version";
 import { constraintList, readDepsGraph, type DepsGraph } from "./storage";
 
 export type ClosureEnv = Pick<Env, "R2_BUCKET">;
@@ -39,10 +42,30 @@ export const CLOSURE_TTL_SECONDS = 60;
 /**
  * Synthetic URL under which the closure of one credential in one ecosystem is kept in the Cache
  * API (`caches.default`); it is never fetched. The cache is per data centre and needs no KV
- * write.
+ * write. The key carries the schema version (a closure computed from grants of another syntax
+ * is never served) and `grantsHash`, the digest of the transitive grants it was computed from
+ * ({@link closureGrantsHash}), so an edited grant never serves a stale closure.
  */
-export function closureCacheUrl(eco: Eco, project: string): string {
-  return `https://cache.internal/closure/${eco}/${encodeURIComponent(project)}`;
+export function closureCacheUrl(eco: Eco, project: string, grantsHash: string): string {
+  return `https://cache.internal/closure/v${SCHEMA_VERSION}/${eco}/${encodeURIComponent(project)}/${grantsHash}`;
+}
+
+/**
+ * The first 32 hex characters of the SHA-256 of the canonical JSON of the transitive `read`
+ * grants of `eco` the closure is computed from (the identity's grants as they reach
+ * {@link computeClosure}, `include_public` merging included): package and `versions` of each,
+ * sorted and without repeats.
+ */
+export async function closureGrantsHash(identity: AccessIdentity, eco: Eco): Promise<string> {
+  const entries = new Set(
+    transitiveGrants(identity, eco).map((g) => JSON.stringify([g.package, g.versions])),
+  );
+  const canonical = `[${[...entries].sort().join(",")}]`;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)]
+    .slice(0, 16)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 /** The part of the Cache API the closure cache uses. */
@@ -171,20 +194,28 @@ export function transitiveSources(
   graph: DependencyGraph,
   identity: AccessIdentity,
   name: string,
+  compiled: CompiledGrants = compileTransitive(graph, identity),
 ): VersionRef[] {
-  const eco = graph.adapter.eco;
-  const grants = transitiveGrants(identity, eco);
-  if (!grants.some((g) => matchesPackage(g.package, name, eco))) return [];
+  if (!compiled.packageGranted(name)) return [];
   return graph
     .versions(name)
-    .filter((version) => isAllowed(grants, eco, name, version, graph.adapter.satisfies))
+    .filter((version) => compiled.allows(name, version))
     .map((version) => ({ name, version }));
+}
+
+/** The identity's transitive grants of the graph's ecosystem, parsed once for a loop over packages. */
+export function compileTransitive(
+  graph: DependencyGraph,
+  identity: AccessIdentity,
+): CompiledGrants {
+  return compileGrants(transitiveGrants(identity, graph.adapter.eco), graph.adapter);
 }
 
 /** The closure of the identity's transitive grants over a loaded graph, without any cache. */
 export function closureOf(graph: DependencyGraph, identity: AccessIdentity): Closure {
+  const compiled = compileTransitive(graph, identity);
   const sources = Object.keys(graph.graph).flatMap((name) =>
-    transitiveSources(graph, identity, name),
+    transitiveSources(graph, identity, name, compiled),
   );
   const closure: Closure = new Map();
   for (const [name, entry] of walkDependencies(graph, sources)) {
@@ -245,7 +276,7 @@ export async function computeClosure(
 ): Promise<Closure> {
   if (!needsClosure(identity, eco)) return new Map();
   const cache = options.cache ?? caches.default;
-  const url = closureCacheUrl(eco, identity.project);
+  const url = closureCacheUrl(eco, identity.project, await closureGrantsHash(identity, eco));
   if (!options.fresh) {
     const cached = await readCached(cache, url);
     if (cached !== null) return cached;
@@ -273,12 +304,12 @@ export async function accessFor(
 ): Promise<Access> {
   if (hasRole(identity, "admin")) return { allows: () => true, listable: () => true };
   const closure = await computeClosure(env, identity, eco, adapter, options);
-  const grants = identity.grants.read;
+  // The grants are parsed once, not once per version of every package the adapter filters.
+  const granted = compileGrants(identity.grants.read, adapter);
   return {
     allows: (name, version) =>
-      isAllowed(grants, eco, name, version, adapter.satisfies) ||
-      (closure.get(name)?.has(version) ?? false),
-    listable: (name) => isPackageAllowed(grants, eco, name) || closure.has(name),
+      granted.allows(name, version) || (closure.get(name)?.has(version) ?? false),
+    listable: (name) => granted.packageGranted(name) || closure.has(name),
   };
 }
 
@@ -296,7 +327,7 @@ export async function allowsVersion(
   options: ClosureOptions = {},
 ): Promise<boolean> {
   if (hasRole(identity, "admin")) return true;
-  if (isAllowed(identity.grants.read, eco, name, version, adapter.satisfies)) return true;
+  if (isAllowed(identity.grants.read, eco, name, version, adapter)) return true;
   const closure = await computeClosure(env, identity, eco, adapter, options);
   return closure.get(name)?.has(version) ?? false;
 }

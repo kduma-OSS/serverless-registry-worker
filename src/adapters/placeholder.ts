@@ -6,7 +6,16 @@
  */
 
 import { ValidationError } from "../core/errors";
-import { isValidRange, parseVersion, satisfies, type Dialect } from "../core/semver";
+import { translateSemverRange } from "../core/legacyRanges";
+import {
+  compareVersions as compareSemver,
+  isPrerelease,
+  isValidRange,
+  parseVersion,
+  prereleaseInfo,
+  satisfies,
+  type Dialect,
+} from "../core/semver";
 import { compareVersionStrings } from "../core/storage";
 import type { Adapter, Eco } from "./types";
 
@@ -24,6 +33,8 @@ export function placeholderAdapter(eco: Eco): Adapter {
   const unavailable = (): never => {
     throw new ValidationError("not_found", `The ${eco} ecosystem is not available yet.`);
   };
+  const validateVersion = (version: string): boolean =>
+    STRICT_SEMVER_RE.test(version) && parseVersion(version) !== null;
   return {
     eco,
     parseManifest: unavailable,
@@ -36,8 +47,13 @@ export function placeholderAdapter(eco: Eco): Adapter {
     clientConfig: () => [],
     satisfies: (version, constraint) => satisfies(version, constraint, dialect),
     validateRange: (constraint) => isValidRange(constraint, dialect),
-    validateVersion: (version) => STRICT_SEMVER_RE.test(version) && parseVersion(version) !== null,
+    validateVersion,
     compareVersions: compareVersionStrings,
+    isPrerelease,
+    prereleaseInfo,
+    compareGrantVersions: (a, b) => compareSemver(a, b),
+    translateLegacyVersions: (constraint) =>
+      translateSemverRange(constraint, dialect, { eco, validateVersion }),
     dependencies: () => [],
   };
 }

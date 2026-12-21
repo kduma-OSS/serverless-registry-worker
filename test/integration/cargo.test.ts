@@ -1,7 +1,15 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { stagingKey } from "../../src/core/storage";
-import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  sha256Hex,
+  type ErrorBody,
+  type InitResult,
+} from "./helpers";
 
 type Json = Record<string, unknown>;
 
@@ -84,7 +92,7 @@ beforeAll(async () => {
   admin = await credential("cargo-admin", "admin");
   ci = await credential("cargo-ci", "publish", [{ eco: "cargo", package: "*", versions: "*" }]);
   reader = await credential("cargo-reader", "read", [
-    { eco: "cargo", package: "acme-core", versions: ">=1.4, <2" },
+    { eco: "cargo", package: "acme-core", versions: ">=1.4.0 <2.0.0" },
   ]);
   const published: [string, string, Json][] = [
     ["acme-core", "1.0.0", {}],
@@ -141,6 +149,17 @@ describe("cargo publishing through the API", () => {
 });
 
 describe("cargo native reads", () => {
+  it.each([
+    ["/cargo/index/config.json", 200],
+    ["/cargo/index/ac/me/acme-core", 200],
+    ["/cargo/api/v1/crates/acme-core", 200],
+    ["/cargo/dl/acme-core/1.4.0", 302],
+    ["/cargo/dl/acme-core/2.0.0", 404],
+  ] as const)("matches GET for HEAD %s with a raw cargo token", async (path, status) => {
+    const head = await expectHeadParity(path, { headers: { authorization: reader } });
+    expect(head.status).toBe(status);
+  });
+
   it("serves config.json with the public URL to authenticated callers only", async () => {
     const res = await call("GET", "/cargo/index/config.json", { token: reader });
     expect(res.status).toBe(200);

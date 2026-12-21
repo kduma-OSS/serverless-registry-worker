@@ -15,6 +15,8 @@
  * minimum (`1.0` = `>=1.0`, docs/api.md 5.1) for grants.
  */
 
+import type { PrereleaseInfo } from "../types";
+
 /** One item of a parsed version. */
 type Item =
   | { kind: "int"; value: bigint }
@@ -253,6 +255,43 @@ function hasPrereleaseQualifier(item: Item): boolean {
  */
 export function isMavenPrerelease(version: string): boolean {
   return hasPrereleaseQualifier(parse(version));
+}
+
+/** `<numeric prefix>[.-]?<qualifier>([.-]?<number>)?` with a spelled-out qualifier. */
+const PRERELEASE_WORD_RE = /^(\d+(?:\.\d+)*)[.-]?(alpha|beta|milestone|rc|cr)(?:[.-]?(\d+))?$/i;
+/** The single-letter aliases `a`, `b`, `m`: Maven reads them only directly before a number. */
+const PRERELEASE_LETTER_RE = /^(\d+(?:\.\d+)*)[.-]?([abm])-?(\d+)$/i;
+const LETTER_QUALIFIERS: Readonly<Record<string, string>> = {
+  a: "alpha",
+  b: "beta",
+  m: "milestone",
+  cr: "rc",
+};
+
+/**
+ * Target and identifiers of a Maven prerelease, for the strict shapes only: a numeric prefix, an
+ * optional `.` or `-`, a qualifier (`alpha`, `beta`, `milestone`, `rc`, `cr`, or `a`, `b`, `m`
+ * directly followed by a number) and an optional number (`2.0.0-rc1`, `1.0-beta-2`, `1.0.0.RC1`,
+ * `2.0.0-m-3`). The target is the numeric prefix as written, the identifiers are the lower-cased
+ * canonical qualifier (`cr` is `rc`, `a` is `alpha`) and the number without leading zeros.
+ * Anything else, including prereleases with build metadata or further qualifiers, gives `null`,
+ * and so does a version whose target does not order above it.
+ */
+export function mavenPrereleaseInfo(version: string): PrereleaseInfo | null {
+  if (!isValidMavenVersion(version) || !isMavenPrerelease(version)) return null;
+  const m = PRERELEASE_WORD_RE.exec(version) ?? PRERELEASE_LETTER_RE.exec(version);
+  const target = m?.[1];
+  const qualifier = m?.[2]?.toLowerCase();
+  if (target === undefined || qualifier === undefined) return null;
+  if (compareMavenVersions(version, target) >= 0) return null;
+  const number = m?.[3];
+  return {
+    target,
+    identifiers: [
+      LETTER_QUALIFIERS[qualifier] ?? qualifier,
+      ...(number === undefined ? [] : [String(BigInt(number))]),
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------------------------

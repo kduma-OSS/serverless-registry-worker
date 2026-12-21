@@ -3,10 +3,12 @@ import {
   amzDate,
   presignGet,
   presignPut,
+  presignRead,
   presignUrl,
   sha256HexToBase64,
   uriEncode,
 } from "../../src/core/presign";
+import { referenceSignature, sha256 } from "../sigv4";
 
 // AWS documentation example "Authenticating Requests: Using Query Parameters (AWS Signature
 // Version 4)", GET /test.txt presigned for 24 hours.
@@ -23,32 +25,6 @@ const R2 = {
   secretAccessKey: "test-secret-key",
 };
 const SHA256_HEX = "9f2c4e0a1b3d5f7092a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8";
-
-// An independent, deliberately literal SigV4 implementation used to check the module.
-const enc = new TextEncoder();
-const hex = (b: ArrayBuffer): string =>
-  Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
-async function hmacRaw(key: ArrayBuffer | Uint8Array, data: string): Promise<ArrayBuffer> {
-  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, [
-    "sign",
-  ]);
-  return crypto.subtle.sign("HMAC", k, enc.encode(data));
-}
-async function referenceSignature(
-  secret: string,
-  date: string,
-  region: string,
-  stringToSign: string,
-): Promise<string> {
-  const kDate = await hmacRaw(enc.encode("AWS4" + secret), date);
-  const kRegion = await hmacRaw(kDate, region);
-  const kService = await hmacRaw(kRegion, "s3");
-  const kSigning = await hmacRaw(kService, "aws4_request");
-  return hex(await hmacRaw(kSigning, stringToSign));
-}
-async function sha256(text: string): Promise<string> {
-  return hex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
-}
 
 describe("uriEncode", () => {
   it("keeps unreserved characters", () => {
@@ -232,19 +208,24 @@ describe("presignPut", () => {
   });
 });
 
-describe("presignGet", () => {
-  it("signs only host and defaults to 15 minutes", async () => {
-    const get = await presignGet({ ...R2, key: "composer/pkg/acme__sdk/1.2.0/sdk.zip", now: NOW });
-    const url = new URL(get.url);
+describe("presignRead", () => {
+  it.each(["GET", "HEAD"] as const)("signs %s with host only for 15 minutes", async (method) => {
+    const read = await presignRead({
+      ...R2,
+      method,
+      key: "composer/pkg/acme__sdk/1.2.0/sdk.zip",
+      now: NOW,
+    });
+    const url = new URL(read.url);
     expect(url.pathname).toBe("/serverless-registry/composer/pkg/acme__sdk/1.2.0/sdk.zip");
     expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
     expect(url.searchParams.get("X-Amz-Expires")).toBe("900");
     expect(url.searchParams.has("X-Amz-Content-Sha256")).toBe(false);
-    expect(get.expires.toISOString()).toBe("2026-10-28T10:27:00.000Z");
+    expect(read.expires.toISOString()).toBe("2026-10-28T10:27:00.000Z");
 
-    const query = get.url.slice(get.url.indexOf("?") + 1).replace(/&X-Amz-Signature=.*$/, "");
+    const query = read.url.slice(read.url.indexOf("?") + 1).replace(/&X-Amz-Signature=.*$/, "");
     const canonicalRequest = [
-      "GET",
+      method,
       "/serverless-registry/composer/pkg/acme__sdk/1.2.0/sdk.zip",
       query,
       "host:0123456789abcdef.r2.cloudflarestorage.com",
@@ -260,6 +241,23 @@ describe("presignGet", () => {
     ].join("\n");
     expect(url.searchParams.get("X-Amz-Signature")).toBe(
       await referenceSignature(R2.secretAccessKey, "20261028", "auto", stringToSign),
+    );
+  });
+
+  it("binds the method even with the same key, time and attachment name", async () => {
+    const params = {
+      ...R2,
+      key: "sdk/π+1.jar",
+      now: NOW,
+      responseContentDisposition: 'attachment; filename="sdk.jar"',
+    };
+    const get = await presignRead({ ...params, method: "GET" });
+    const head = await presignRead({ ...params, method: "HEAD" });
+    expect(get.url === (await presignGet(params)).url).toBe(true);
+    expect(get.url === head.url).toBe(false);
+    expect(new URL(head.url).pathname).toBe("/serverless-registry/sdk/%CF%80%2B1.jar");
+    expect(new URL(head.url).searchParams.get("response-content-disposition")).toBe(
+      params.responseContentDisposition,
     );
   });
 

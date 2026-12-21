@@ -1,8 +1,16 @@
 import { env } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
-import { stagingKey } from "../../src/core/storage";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { fileKey, stagingKey } from "../../src/core/storage";
 import dumpPackage from "../fixtures/swift/dump-package.json";
-import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  sha256Hex,
+  type ErrorBody,
+  type InitResult,
+} from "./helpers";
 
 interface Problem {
   status: number;
@@ -163,6 +171,73 @@ describe("swift publishing", () => {
 });
 
 describe("swift registry", () => {
+  it("preserves Swift metadata, links and problem headers on HEAD", async () => {
+    const base = "/swift/acme/Networking";
+    const options = { headers: basic(reader) };
+    const lookup = "/swift/identifiers?url=https%3A%2F%2Fgithub.com%2Facme%2Fnetworking";
+    for (const path of [base, `${base}/1.1.0`, lookup]) {
+      expect((await expectHeadParity(path, options)).status).toBe(200);
+    }
+    expect((await expectHeadParity("/swift/identifiers", options)).status).toBe(400);
+    expect((await expectHeadParity(base)).status).toBe(401);
+    expect((await expectHeadParity("/swift/login", options)).status).toBe(404);
+    const unsupported = await expectHeadParity(base, {
+      headers: basic(reader, { accept: "application/vnd.swift.registry.v2+json" }),
+    });
+    expect(unsupported.status).toBe(415);
+    expect(unsupported.headers.get("content-type")).toBe("application/problem+json");
+  });
+
+  it("returns metadata for the Swift manifest selected by the tools version on HEAD", async () => {
+    const version = "1.2.0-beta.1";
+    const path = `/swift/acme/networking/${version}/Package.swift`;
+    const options = {
+      headers: basic(reader, { accept: "application/vnd.swift.registry.v1+swift" }),
+    };
+    const single = await expectHeadParity("/swift/acme/networking/1.1.0/Package.swift", options);
+    expect(single.status).toBe(200);
+    expect(single.headers.has("link")).toBe(false);
+
+    for (const [query, file] of [
+      ["", "Package.swift"],
+      ["?swift-version=5.7", "Package.swift"],
+      ["?swift-version=5.9", "Package@swift-5.8.swift"],
+      ["?swift-version=5.10", "Package@swift-5.10.swift"],
+    ] as const) {
+      const object = await env.R2_BUCKET.head(fileKey("swift", "acme.networking", version, file));
+      expect(object).not.toBeNull();
+      const head = await expectHeadParity(path + query, options);
+      expect(head.status).toBe(200);
+      expect(head.headers.get("etag")).toBe(object?.httpEtag);
+      expect(head.headers.get("last-modified")).toBe(object?.uploaded.toUTCString());
+      const length = head.headers.get("content-length");
+      if (length !== null) expect(length).toBe(String(object?.size));
+    }
+  });
+
+  it("checks inline manifest availability without reading any Swift file bytes on HEAD", async () => {
+    const key = fileKey("swift", "acme.networking", "1.2.0-beta.1", "Package@swift-5.8.swift");
+    const readMetadata = env.R2_BUCKET.head.bind(env.R2_BUCKET);
+    const head = vi.spyOn(env.R2_BUCKET, "head");
+    const get = vi.spyOn(env.R2_BUCKET, "get");
+    try {
+      const path = "/swift/acme/networking/1.2.0-beta.1/Package.swift?swift-version=5.9";
+      expect((await expectHeadParity(path, { token: narrow })).status).toBe(404);
+      expect(head).not.toHaveBeenCalledWith(key);
+      expect((await call("HEAD", path, { token: reader })).status).toBe(200);
+      expect(head).toHaveBeenCalledWith(key);
+      // A published version can outlive the file in a damaged bucket.
+      head.mockImplementation((name) =>
+        name === key ? Promise.resolve(null) : readMetadata(name),
+      );
+      expect((await call("HEAD", path, { token: reader })).status).toBe(404);
+      expect(get.mock.calls.some(([name]) => name.endsWith(".swift"))).toBe(false);
+    } finally {
+      get.mockRestore();
+      head.mockRestore();
+    }
+  });
+
   it("lists the granted releases with Content-Version", async () => {
     const res = await swift("/swift/acme/networking");
     expect(res.status).toBe(200);
@@ -237,8 +312,8 @@ describe("swift registry", () => {
   });
 
   it("redirects the source archive with its Digest", async () => {
-    const res = await swift("/swift/acme/Networking/1.0.0.zip", reader, {
-      accept: "application/vnd.swift.registry.v1+zip",
+    const res = await expectHeadParity("/swift/acme/Networking/1.0.0.zip", {
+      headers: basic(reader, { accept: "application/vnd.swift.registry.v1+zip" }),
     });
     expect(res.status).toBe(302);
     expect(res.headers.get("content-version")).toBe("1");
@@ -335,6 +410,7 @@ describe("swift registry", () => {
       "1.0.0": { url: `${RELEASE}/1.0.0` },
     });
     const gone = await swift("/swift/acme/Networking/1.1.0");
+    await expectHeadParity("/swift/acme/Networking/1.1.0", { headers: basic(reader) });
     expect(gone.status).toBe(410);
     expect(gone.headers.get("content-type")).toBe("application/problem+json");
     expect(gone.headers.get("content-version")).toBe("1");

@@ -12,7 +12,7 @@ const ctx = {
 
 const READ: Grant[] = [
   { eco: "composer", package: "acme/*", versions: "*", transitive: true },
-  { eco: "composer", package: "acme/none", versions: "^9.0", transitive: false },
+  { eco: "composer", package: "acme/none", versions: "9.*", transitive: false },
   { eco: "npm", package: "@acme/sdk", versions: "*", transitive: true },
 ];
 
@@ -28,6 +28,7 @@ function credential(read: Grant[] = READ): Credential {
     yank_grants: [],
     delete_grants: [],
     include_public: false,
+    migrationIssues: [],
   };
 }
 
@@ -70,7 +71,7 @@ const CHECK: GrantCheck = {
       grant: 1,
       eco: "composer",
       package: "acme/none",
-      message: "The constraint ^9.0 matches no stored version of acme/none.",
+      message: "The constraint 9.* matches no stored version of acme/none.",
     },
     {
       code: "not_transitive",
@@ -140,7 +141,7 @@ describe("the grants tab with an analysis", () => {
   it("lists the warnings that are not about a row, escaped, and names the grant", () => {
     expect(html).toContain('<ul class="grant-warnings" data-grant-warnings role="status">');
     expect(html).toContain(
-      '<li data-warning="not_transitive"><strong>Grant 2</strong> (<code>composer:acme/none:^9.0</code>): acme/app depends on acme/&lt;core&gt;&amp;co ^1.0, which no grant opens.</li>',
+      '<li data-warning="not_transitive"><strong>Grant 2</strong> (<code>composer:acme/none:9.*</code>): acme/app depends on acme/&lt;core&gt;&amp;co ^1.0, which no grant opens.</li>',
     );
     expect(html).toContain(
       '<li data-warning="unsatisfiable">No stored version of x/y satisfies ^2.0.</li>',

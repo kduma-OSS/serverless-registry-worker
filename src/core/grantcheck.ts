@@ -6,11 +6,11 @@
  * neither R2 nor KV, so everything but {@link GrantCheckInput.isYanked} is pure.
  */
 
-import { validateRange } from "../adapters/index";
 import type { Adapter, Eco } from "../adapters/types";
 import { emptyGrants, GRANT_ROLES, type GrantRole } from "./auth";
 import {
   closureOf,
+  compileTransitive,
   transitiveSources,
   walkDependencies,
   type AccessIdentity,
@@ -20,11 +20,10 @@ import {
 } from "./closure";
 import { ValidationError } from "./errors";
 import {
-  isAllowed,
-  isDependencyOnly,
+  compileGrants,
   isTransitive,
-  matchesPackage,
   validateGrants,
+  type CompiledGrants,
   type Grant,
 } from "./grants";
 
@@ -150,15 +149,13 @@ function names(list: readonly string[]): string {
 
 /** What one grant covers explicitly in the graph of its ecosystem. */
 export function grantMatch(graph: DependencyGraph, grant: Grant): GrantMatch {
-  const { adapter } = graph;
+  const compiled = compileGrants([grant], graph.adapter);
   let packages = 0;
   let versions = 0;
   for (const name of Object.keys(graph.graph)) {
-    if (!matchesPackage(grant.package, name, adapter.eco)) continue;
+    if (!compiled.packageGranted(name)) continue;
     packages += 1;
-    versions += graph
-      .versions(name)
-      .filter((v) => isAllowed([grant], adapter.eco, name, v, adapter.satisfies)).length;
+    versions += graph.versions(name).filter((v) => compiled.allows(name, v)).length;
   }
   return { packages, versions };
 }
@@ -200,8 +197,8 @@ function matchWarning(grant: Grant, index: number, match: GrantMatch | null): Gr
 /** What the effective `read` grants reach in one ecosystem. */
 interface Reach {
   graph: DependencyGraph;
-  /** The effective `read` grants of the ecosystem. */
-  grants: Grant[];
+  /** The effective `read` grants of the ecosystem, parsed once. */
+  granted: CompiledGrants;
   identity: AccessIdentity;
   closure: Closure;
   /** Whether an explicit grant covers the version. */
@@ -219,11 +216,11 @@ function reachOf(graph: DependencyGraph, effective: readonly Grant[]): Reach {
     grants: { ...emptyGrants(), read: grants },
   };
   const closure = closureOf(graph, identity);
-  const explicit = (name: string, version: string) =>
-    isAllowed(grants, adapter.eco, name, version, adapter.satisfies);
+  const granted = compileGrants(grants, adapter);
+  const explicit = (name: string, version: string) => granted.allows(name, version);
   return {
     graph,
-    grants,
+    granted,
     identity,
     closure,
     explicit,
@@ -248,8 +245,9 @@ function effectivePackages(reach: Reach): EffectivePackage[] {
     if (only.length > 0) transitiveOnly.set(name, new Set(only));
   }
   const via = new Map<string, Set<string>>();
+  const compiled = compileTransitive(graph, reach.identity);
   for (const source of all) {
-    const sources = transitiveSources(graph, reach.identity, source);
+    const sources = transitiveSources(graph, reach.identity, source, compiled);
     if (sources.length === 0) continue;
     for (const [name, entry] of walkDependencies(graph, sources)) {
       const only = transitiveOnly.get(name);
@@ -273,7 +271,7 @@ function effectivePackages(reach: Reach): EffectivePackage[] {
         explicit,
         transitive,
         via: transitive > 0 ? [...(via.get(name) ?? [])].sort(byteOrder) : [],
-        dependency: isDependencyOnly(reach.grants, eco, name, versions, graph.adapter.satisfies),
+        dependency: reach.granted.dependencyOnly(name, versions),
       },
     ];
   });
@@ -353,13 +351,8 @@ function versionsWhere(
  */
 function notTransitiveWarnings(reach: Reach, grant: Grant, index: number): GrantWarning[] {
   const { graph } = reach;
-  const { adapter } = graph;
-  const covered = versionsWhere(
-    graph,
-    (name, version) =>
-      matchesPackage(grant.package, name, adapter.eco) &&
-      isAllowed([grant], adapter.eco, name, version, adapter.satisfies),
-  );
+  const compiled = compileGrants([grant], graph.adapter);
+  const covered = versionsWhere(graph, (name, version) => compiled.allows(name, version));
   const edges = collectEdges(
     graph,
     covered,
@@ -547,7 +540,6 @@ export function parseGrantCheckBody(body: Record<string, unknown>): GrantCheckRe
   if (body.grants === undefined) {
     throw new ValidationError("invalid_request", "`grants` is required.");
   }
-  const grants = validateGrants(body.grants, validateRange);
   const role = body.role === undefined ? "read" : body.role;
   if (!GRANT_ROLES.includes(role as GrantRole)) {
     throw new ValidationError(
@@ -555,6 +547,7 @@ export function parseGrantCheckBody(body: Record<string, unknown>): GrantCheckRe
       "`role` must be one of read, publish, yank and delete.",
     );
   }
+  const grants = validateGrants(body.grants, role as GrantRole);
   const includePublic = body.include_public === undefined ? false : body.include_public;
   if (typeof includePublic !== "boolean") {
     throw new ValidationError("invalid_request", "`include_public` must be a boolean.");

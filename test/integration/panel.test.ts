@@ -252,6 +252,13 @@ describe("HTML responses", () => {
     expect(script).toContain('document.body.getAttribute("data-page")');
     expect(script).toContain('"X-Requested-With": "fetch"');
   });
+
+  it("disable the form's own button while saving, not a button of another form inside it", async () => {
+    // "Mark as reviewed" buttons sit inside the grants form but belong to other forms.
+    const script = await (await get("/app.js")).text();
+    expect(script).toContain("form.elements");
+    expect(script).toContain('element.type === "submit"');
+  });
 });
 
 describe("views", () => {
@@ -273,7 +280,7 @@ describe("views", () => {
       token: adminToken,
     });
     const reader = await credential("panel-shop", "read", [
-      { eco: "composer", package: "acme/sdk", versions: "^1.1" },
+      { eco: "composer", package: "acme/sdk", versions: ">=1.1.0 <2.0.0" },
       { eco: "composer", package: "acme/billing", versions: "*" },
     ]);
     readerCookie = await login(reader);
@@ -332,7 +339,7 @@ describe("views", () => {
     const page = await shop.text();
     expect(page).toContain("<div><dt>Login</dt><dd><code>panel-shop</code></dd></div>");
     const danger = await (await get("/admin/credentials/panel-shop?tab=danger", cookie)).text();
-    expect(danger).toContain('data-api-url="/api/v1/credentials/panel-shop" data-confirm-name');
+    expect(danger).toContain('data-api-url="/api/v2/credentials/panel-shop" data-confirm-name');
     const secrets = await (await get("/admin/credentials/panel-shop?tab=secrets", cookie)).text();
     expect(secrets).toContain('action="/admin/credentials/panel-shop/secrets"');
     expect(secrets).toContain('<details class="add-secret" id="add-secret">');
@@ -459,7 +466,7 @@ describe("credential forms", () => {
         ["read_grant", "0"],
         ["read_grant_eco", "composer"],
         ["read_grant_package", "acme/sdk"],
-        ["read_grant_versions", "^1.1"],
+        ["read_grant_versions", ">=1.1.0 <2.0.0"],
         ["read_grant", "added-1"],
         ["read_grant_eco", "composer"],
         ["read_grant_package", "acme/billing"],
@@ -487,7 +494,7 @@ describe("credential forms", () => {
     expect(message).toMatch(/Login:\s+form-shop/);
     expect(message).toContain(token);
     expect(message).toContain("Read access");
-    expect(message).toContain("Composer: acme/sdk (versions ^1.1)");
+    expect(message).toContain("Composer: acme/sdk (versions &gt;=1.1.0 &lt;2.0.0)");
     expect(message).toContain("Composer: acme/billing (all versions)");
     expect(message).toContain("Using Composer packages");
     expect(message).not.toContain("Publish access");
@@ -497,17 +504,93 @@ describe("credential forms", () => {
       "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     );
     const stored = await (
-      await call("GET", "/api/v1/credentials/form-shop", { token: adminToken })
+      await call("GET", "/api/v2/credentials/form-shop", { token: adminToken })
     ).json();
     expect(stored).toMatchObject({
       kind: "read",
       roles: ["read"],
       auth: [{ type: "key", description: "CI of the shop", scope: ["read"] }],
       grants: [
-        { eco: "composer", package: "acme/sdk", versions: "^1.1", transitive: false },
+        { eco: "composer", package: "acme/sdk", versions: ">=1.1.0 <2.0.0", transitive: false },
         { eco: "composer", package: "acme/billing", versions: "*", transitive: true },
       ],
     });
+  });
+
+  it("stores full expressions of the create form in canonical form and words them for the handover", async () => {
+    const cookie = await login(adminToken);
+    const res = await adminPost(
+      "/admin/credentials/new",
+      [
+        ["project", "form-expr"],
+        ["roles", "read"],
+        ["roles", "publish"],
+        ["first_secret", "key"],
+        ["scope", "read"],
+        ["scope", "publish"],
+        ["read_grant", "0"],
+        ["read_grant_eco", "npm"],
+        ["read_grant_package", "@acme/sdk"],
+        ["read_grant_versions", "  1.*   ||  2.0.0-beta.*  "],
+        ["read_grant_transitive", "0"],
+        ["read_grant_dependency", "0"],
+        ["publish_grant", "0"],
+        ["publish_grant_eco", "composer"],
+        ["publish_grant_package", "acme/sdk"],
+        ["publish_grant_versions", "1.2.* || 1.5.* @pre"],
+      ],
+      cookie,
+    );
+    expect(res.status).toBe(200);
+    const page = await res.text();
+    const message =
+      /<textarea hidden readonly data-handover-text>([\s\S]*?)<\/textarea>/.exec(page)?.[1] ?? "";
+    expect(message).toContain("npm: @acme/sdk (versions 1.* or 2.0.0-beta.*)");
+    expect(message).toContain("Composer: acme/sdk (versions 1.2.* or 1.5.* @pre)");
+    const stored = await (
+      await call("GET", "/api/v2/credentials/form-expr", { token: adminToken })
+    ).json<{ read_grants: unknown[]; publish_grants: unknown[] }>();
+    expect(stored.read_grants).toEqual([
+      {
+        eco: "npm",
+        package: "@acme/sdk",
+        versions: "1.* || 2.0.0-beta.*",
+        transitive: true,
+        dependency: true,
+      },
+    ]);
+    expect(stored.publish_grants).toMatchObject([{ versions: "1.2.* || 1.5.* @pre" }]);
+  });
+
+  it("shows the server's message when a grant of the create form is invalid, with the rows kept", async () => {
+    const cookie = await login(adminToken);
+    const res = await adminPost(
+      "/admin/credentials/new",
+      [
+        ["project", "form-bad"],
+        ["roles", "read"],
+        ["roles", "publish"],
+        ["read_grant", "0"],
+        ["read_grant_eco", "composer"],
+        ["read_grant_package", "acme/ok"],
+        ["read_grant_versions", "1.*"],
+        ["publish_grant", "0"],
+        ["publish_grant_eco", "composer"],
+        ["publish_grant_package", "acme/sdk"],
+        ["publish_grant_versions", "1.* || ^2.0"],
+      ],
+      cookie,
+    );
+    expect(res.status).toBe(400);
+    const page = await res.text();
+    // The role, the grant, the clause, the reason and an example.
+    expect(page).toContain("<code>publish</code> grant 1 (<code>composer:acme/sdk</code>)");
+    expect(page).toContain("clause 2 <code>^2.0</code>");
+    expect(page).toContain("native <code>^</code>/<code>~</code> ranges are not supported");
+    expect(page).toContain("Example:");
+    expect(page).toContain('value="1.* || ^2.0"');
+    expect(page).toContain('value="acme/ok"');
+    expect(await env.AUTH.get("cred:form-bad")).toBeNull();
   });
 
   it("create a credential without a secret by default and go to its secrets", async () => {
@@ -527,7 +610,7 @@ describe("credential forms", () => {
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("/admin/credentials/form-bare?tab=secrets");
     const stored = await (
-      await call("GET", "/api/v1/credentials/form-bare", { token: adminToken })
+      await call("GET", "/api/v2/credentials/form-bare", { token: adminToken })
     ).json();
     expect(stored).toMatchObject({ kind: "publish", auth: [] });
   });
@@ -560,7 +643,7 @@ describe("credential forms", () => {
     expect(page).toMatch(/<canvas width="1" height="1" data-handover-qr="[01,]+"/);
     expect(res.headers.get("content-security-policy")).toContain("https://cdnjs.cloudflare.com");
     const stored = await (
-      await call("GET", "/api/v1/credentials/form-login", { token: adminToken })
+      await call("GET", "/api/v2/credentials/form-login", { token: adminToken })
     ).json();
     expect(stored).toMatchObject({
       auth: [{ type: "login", totp: true, description: "Jane" }],
@@ -580,7 +663,7 @@ describe("credential forms", () => {
       cookie,
     );
     expect(refused.status).toBe(400);
-    expect(await refused.text()).toContain("`scope` is required");
+    expect(await refused.text()).toContain("<code>scope</code> is required");
 
     const res = await adminPost(
       "/admin/credentials/new",
@@ -605,7 +688,7 @@ describe("credential forms", () => {
     const token = tokenOf(await res.text());
     const whoami = await call("GET", "/api/v1/whoami", { token });
     expect(await whoami.json()).toMatchObject({ project: "form-dual", roles: ["read"] });
-    const stored = await call("GET", "/api/v1/credentials/form-dual", { token: adminToken });
+    const stored = await call("GET", "/api/v2/credentials/form-dual", { token: adminToken });
     expect(await stored.json()).toMatchObject({
       roles: ["read", "publish"],
       read_grants: [{ package: "acme/sdk" }],
@@ -715,7 +798,7 @@ describe("credential forms", () => {
   it("edits the roles of an existing secret in place, like editing a GitHub Actions secret", async () => {
     const cookie = await login(adminToken);
     const stored = await (
-      await call("GET", "/api/v1/credentials/form-dual", { token: adminToken })
+      await call("GET", "/api/v2/credentials/form-dual", { token: adminToken })
     ).json<{ auth: { id: string; type: string; scope: string[] }[] }>();
     const key = stored.auth.find((e) => e.type === "key" && e.scope.join() === "read");
     expect(key).toBeDefined();
@@ -747,7 +830,7 @@ describe("credential forms", () => {
     expect(saved.status).toBe(303);
     expect(saved.headers.get("location")).toBe("/admin/credentials/form-dual?tab=secrets");
     const after = await (
-      await call("GET", "/api/v1/credentials/form-dual", { token: adminToken })
+      await call("GET", "/api/v2/credentials/form-dual", { token: adminToken })
     ).json<{ auth: { id: string; scope: string[] }[] }>();
     expect(after.auth.find((e) => e.id === id)?.scope).toEqual(["read", "publish"]);
 
@@ -889,7 +972,7 @@ describe("credential forms", () => {
     );
     expect(unpinned.status).toBe(303);
     const stored = await (
-      await call("GET", "/api/v1/credentials/form-shop", { token: adminToken })
+      await call("GET", "/api/v2/credentials/form-shop", { token: adminToken })
     ).json();
     expect(stored).toMatchObject({
       auth: [
@@ -904,7 +987,7 @@ describe("credential forms", () => {
   });
 
   it("add a login secret and show its password and one-time code once", async () => {
-    await call("POST", "/api/v1/credentials", {
+    await call("POST", "/api/v2/credentials", {
       token: adminToken,
       body: { project: "login-shop", kind: "read", grants: [] },
     });
@@ -935,7 +1018,7 @@ describe("credential forms", () => {
     expect(page).toContain('<div class="qr"><svg ');
     expect(page).toMatch(/otpauth:\/\/totp\/[^<]*login-shop\?secret=[A-Z2-7]+/);
     const stored = JSON.stringify(
-      await (await call("GET", "/api/v1/credentials/login-shop", { token: adminToken })).json(),
+      await (await call("GET", "/api/v2/credentials/login-shop", { token: adminToken })).json(),
     );
     expect(stored).toContain('"type":"login"');
     expect(stored).toContain('"totp":true');
@@ -989,7 +1072,9 @@ describe("credential forms", () => {
     );
     expect(res.status).toBe(400);
     const page = await res.text();
-    expect(page).toContain("`repository` must be `owner/repo` or `owner/*`.");
+    expect(page).toContain(
+      "<code>repository</code> must be <code>owner/repo</code> or <code>owner/*</code>.",
+    );
     expect(page).toContain("<h1>form-shop");
     // The tabs of a page answering a post link to the credential, not to the post's path.
     expect(page).toContain('href="/admin/credentials/form-shop?tab=secrets" aria-current="page"');
@@ -1019,7 +1104,7 @@ describe("credential forms", () => {
     expect(page).toContain('value="CI of the shop"');
     // The same endpoint the cell uses changes and clears the description.
     const view = await (
-      await call("GET", "/api/v1/credentials/form-shop", { token: adminToken })
+      await call("GET", "/api/v2/credentials/form-shop", { token: adminToken })
     ).json<{ auth: { id: string; type: string }[] }>();
     const key = view.auth.find((e) => e.type === "key");
     const patched = await call("PATCH", `/api/v1/credentials/form-shop/secrets/${key?.id}`, {
@@ -1034,7 +1119,7 @@ describe("credential forms", () => {
     const ghEntries = async () =>
       (
         await (
-          await call("GET", "/api/v1/credentials/form-shop", { token: adminToken })
+          await call("GET", "/api/v2/credentials/form-shop", { token: adminToken })
         ).json<{
           auth: { id: string; type: string; repository?: string; expires: string | null }[];
         }>()
@@ -1058,7 +1143,7 @@ describe("credential forms", () => {
       expect(page).toContain("Save as a new secret");
       // Only a gh secret can be edited; anything else opens the plain form.
       const view = await (
-        await call("GET", "/api/v1/credentials/form-shop", { token: adminToken })
+        await call("GET", "/api/v2/credentials/form-shop", { token: adminToken })
       ).json<{ auth: { id: string; type: string }[] }>();
       const key = view.auth.find((e) => e.type === "key");
       const plain = await (
@@ -1095,7 +1180,9 @@ describe("credential forms", () => {
       ]);
       // The first copy is now an identical active entry, so this one is refused.
       expect(replaced.status).toBe(400);
-      expect(await replaced.text()).toContain("An identical active `gh` entry already exists.");
+      expect(await replaced.text()).toContain(
+        "An identical active <code>gh</code> entry already exists.",
+      );
 
       const changed = await adminPost(
         "/admin/credentials/form-shop/secrets",
@@ -1457,6 +1544,9 @@ describe("package groups", () => {
     expect(created.headers.get("location")).toBe("/admin/packages/groups?notice=created");
     const notice = await (await get("/admin/packages/groups?notice=created", cookie)).text();
     expect(notice).toContain("Group created.");
+    expect(
+      await (await get("/admin/packages/groups?notice=constructor", cookie)).text(),
+    ).not.toContain("native code");
     expect(await (await get("/admin/packages/groups?notice=<b>", cookie)).text()).not.toContain(
       "<b>",
     );
@@ -1709,9 +1799,9 @@ describe("session API calls", () => {
   it("need X-Requested-With for mutations", async () => {
     await credential("panel-doomed", "read", []);
     const cookie = await login(adminToken);
-    const bare = await call("DELETE", "/api/v1/credentials/panel-doomed", { headers: { cookie } });
+    const bare = await call("DELETE", "/api/v2/credentials/panel-doomed", { headers: { cookie } });
     expect(bare.status).toBe(403);
-    const withHeader = await call("DELETE", "/api/v1/credentials/panel-doomed", {
+    const withHeader = await call("DELETE", "/api/v2/credentials/panel-doomed", {
       headers: { cookie, "x-requested-with": "fetch" },
     });
     expect(withHeader.status).toBe(200);
