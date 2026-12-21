@@ -54,7 +54,12 @@ beforeAll(async () => {
 describe("GET and PUT /api/v2/public-access", () => {
   it("starts with no public grants", async () => {
     await env.AUTH.delete(PUBLIC_ACCESS_KEY);
-    expect(await view()).toEqual({ grants: [], dependencies: [], migrationIssues: [] });
+    expect(await view()).toEqual({
+      grants: [],
+      dependencies: [],
+      migrationIssues: [],
+      group_display: "off",
+    });
   });
 
   it("is for admins only", async () => {

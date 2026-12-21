@@ -1,5 +1,6 @@
 /** Small pieces of markup shared by several pages. */
 
+import type { GroupDisplay } from "../core/groups";
 import { inlineCode, markup, type SafeHtml } from "./html";
 
 /**
@@ -102,6 +103,23 @@ export function segmented(
   );
   return markup`<div class="seg" role="radiogroup" aria-label="${label}">
 ${items}
+</div>`;
+}
+
+/**
+ * How much of the package groups a list shows (`group_display`): a pill switch with a caption
+ * and `hint` under it, for the settings of a public registry and of a credential.
+ */
+export function groupDisplayField(current: GroupDisplay, hint: string): SafeHtml {
+  const choices: Segment[] = [
+    { value: "off", label: "Off" },
+    { value: "full", label: "Full tree" },
+    { value: "simplified", label: "Simplified" },
+  ];
+  return markup`<div class="group-display">
+<span class="group-display-label">Package groups</span>
+${segmented("group_display", "Package groups", choices, current)}
+<p class="hint">${hint} Simplified leaves out the levels that say nothing: a single group around everything, and a group that holds only one other group.</p>
 </div>`;
 }
 

@@ -12,7 +12,7 @@
  */
 
 import { getAdapter } from "./adapters/index";
-import { ECOS, isReadMethod } from "./adapters/types";
+import { ECOS, isReadMethod, type Eco } from "./adapters/types";
 import {
   addSecret,
   updateSecret,
@@ -32,6 +32,7 @@ import {
   createSession,
   effectiveRoles,
   getCredential,
+  groupDisplayOf,
   hasRole,
   KINDS,
   pendingCookie,
@@ -90,6 +91,7 @@ import {
   readGroups,
   updateGroup,
   writeGroups,
+  type GroupDisplay,
   type PackageGroups,
   isPackageHidden,
 } from "./core/groups";
@@ -118,6 +120,7 @@ import {
   type PublicRepository,
 } from "./core/public";
 import type { AccessIdentity } from "./core/closure";
+import { displayTree, treePath } from "./core/groupTree";
 import { IsolateCache } from "./core/isolatecache";
 import { checkLatestRelease, releaseForHeader, updateStatus, updatesEnabled } from "./core/updates";
 import type { Env } from "./env";
@@ -129,7 +132,7 @@ import {
   authorizeDonePage,
   authorizeSignInPage,
 } from "./pages/authorize";
-import { consumerPage, managePage } from "./pages/consumer";
+import { consumerPage, managePage, ownPackages } from "./pages/consumer";
 import { MIN_PASSWORD_LENGTH } from "./pages/components";
 import {
   credentialPage,
@@ -152,7 +155,7 @@ import type { HandoverInput } from "./pages/handover";
 import { loginCodePage, loginPage, type LoginMode } from "./pages/login";
 import { messagePage } from "./pages/message";
 import { packageHref } from "./pages/catalog";
-import { packagePage, type PackageActions } from "./pages/package";
+import { groupCrumbs, packagePage, type GroupCrumb, type PackageActions } from "./pages/package";
 import { publishPage } from "./pages/publish";
 import {
   DEFAULT_REGISTRY_HREF,
@@ -163,7 +166,7 @@ import {
   type RegistriesPageData,
   type RegistryPageData,
 } from "./pages/public";
-import { publicSitePage } from "./pages/site";
+import { publicSitePage, sitePackages, type PublicSiteData } from "./pages/site";
 import { settingsPage, type AdminSettings, type Setting } from "./pages/settings";
 import { setupPage } from "./pages/setup";
 import { placeholderSnippets } from "./pages/snippets";
@@ -202,6 +205,8 @@ interface PanelRequest {
    * the base of the snippets of its pages instead of `PUBLIC_URL`.
    */
   siteBase?: string;
+  /** On such a host: how much of the package groups its pages show. */
+  siteGroupDisplay?: GroupDisplay;
 }
 
 /** The base URL of the snippets of the public pages: the repository's host, or `PUBLIC_URL`. */
@@ -346,6 +351,12 @@ async function signedInContext(r: PanelRequest, identity: Identity): Promise<Pag
   return ctx;
 }
 
+/** The packages of a `read` credential's list, the public ones marked. */
+async function consumerPackages(env: Env, identity: Identity): Promise<PackageSummary[]> {
+  const packages = await markPublic(env, await listPackageSummaries(env, identity));
+  return markPublicOnly(identity, packages);
+}
+
 async function renderHome(r: PanelRequest, identity: Identity): Promise<Response> {
   const ctx = await signedInContext(r, identity);
   if (hasRole(identity, "admin")) {
@@ -356,12 +367,10 @@ async function renderHome(r: PanelRequest, identity: Identity): Promise<Response
   }
   if (hasRole(identity, "read")) {
     const [packages, groups] = await Promise.all([
-      listPackageSummaries(r.env, identity)
-        .then((list) => markPublic(r.env, list))
-        .then((list) => markPublicOnly(identity, list)),
+      consumerPackages(r.env, identity),
       readGroups(r.env),
     ]);
-    return htmlResponse(consumerPage(ctx, packages, groups));
+    return htmlResponse(consumerPage(ctx, packages, groups, groupDisplayOf(identity.record)));
   }
   if (hasRole(identity, "yank", "delete")) {
     return htmlResponse(managePage(ctx, await listPackageSummaries(r.env, identity)));
@@ -531,6 +540,73 @@ function packageActions(env: Env, identity: Identity, view: PackageView): Packag
   };
 }
 
+/**
+ * The groups above a package in the breadcrumb of its pages, as the viewer's list at `home`
+ * shows them. The simplified tree depends on everything in that list (`listed`); a package that
+ * is not in it, or a list that cannot be read, leaves the breadcrumb without groups.
+ */
+async function groupTrail(
+  state: PackageGroups,
+  display: GroupDisplay,
+  view: { eco: Eco; name: string },
+  home: string,
+  listed: () => Promise<readonly PackageSummary[]>,
+): Promise<GroupCrumb[]> {
+  const current = groupOf(state, view.eco, view.name);
+  if (display === "off" || current === null) return [];
+  if (display === "full") return groupCrumbs({ state, current }, false, home);
+  let packages: readonly PackageSummary[];
+  try {
+    packages = await listed();
+  } catch {
+    return [];
+  }
+  const shown = packages.filter((p) => !isPackageHidden(state, p.eco, p.name));
+  const tree = displayTree(state, shown, display);
+  if (tree === null) return [];
+  return treePath(tree, view.eco, view.name).map((node) => ({
+    label: node.name,
+    href: `${home}#group-${node.id}`,
+  }));
+}
+
+/** {@link groupTrail} on the package pages of a signed-in reader, as its own list shows them. */
+function readerGroupTrail(
+  r: PanelRequest,
+  identity: Identity,
+  state: PackageGroups,
+  view: { eco: Eco; name: string },
+): Promise<GroupCrumb[]> {
+  return groupTrail(state, groupDisplayOf(identity.record), view, "/", async () =>
+    ownPackages(await consumerPackages(r.env, identity)),
+  );
+}
+
+/** How much of the package groups the public registry of this request's host shows. */
+async function publicGroupDisplay(r: PanelRequest): Promise<GroupDisplay> {
+  return r.siteGroupDisplay ?? (await readPublicAccess(r.env)).group_display;
+}
+
+/**
+ * {@link groupTrail} on the public pages. A signed-in user who sees one gets no groups: the
+ * public list they would link to sends it to its own.
+ */
+async function publicGroupTrail(
+  r: PanelRequest,
+  visitor: AccessIdentity,
+  ctx: PageContext,
+  view: { eco: Eco; name: string },
+): Promise<GroupCrumb[]> {
+  if (ctx.user !== undefined) return [];
+  const [state, display] = await Promise.all([readGroups(r.env), publicGroupDisplay(r)]);
+  const own = r.siteBase === undefined;
+  return groupTrail(state, display, view, own ? "/packages" : "/", async () =>
+    sitePackages(
+      own ? ((await publicPackagesFor(r)) ?? []) : await listPackageSummaries(r.env, visitor),
+    ),
+  );
+}
+
 /** A public package page for anyone, or `null` when it is not public. */
 async function publicPackageView(
   r: PanelRequest,
@@ -556,6 +632,7 @@ async function publicPackageView(
       admin: false,
       canRead: true,
       actions: { yank: [], unyank: [], delete: [], deletePackage: false },
+      trail: await publicGroupTrail(r, visitor, ctx, visible.view),
     }),
   );
 }
@@ -582,7 +659,7 @@ const packageView = packageRoute(
         canRead,
         actions: packageActions(r.env, identity, visible.view),
         // Without `read` the home page has no groups to link to.
-        ...(canRead
+        ...(admin
           ? {
               groups: {
                 state: groups,
@@ -590,7 +667,9 @@ const packageView = packageRoute(
                 current: groupOf(groups, viewEco, viewName),
               },
             }
-          : {}),
+          : canRead
+            ? { trail: await readerGroupTrail(r, identity, groups, visible.view) }
+            : {}),
       }),
     );
   },
@@ -608,7 +687,9 @@ const versionView = packageRoute(
     return htmlResponse(
       versionPage(ctx, {
         ...data,
-        groups: { state: groups, current: groupOf(groups, data.eco, data.name) },
+        ...(hasRole(identity, "admin")
+          ? { groups: { state: groups, current: groupOf(groups, data.eco, data.name) } }
+          : { trail: await readerGroupTrail(r, identity, groups, data) }),
       }),
     );
   },
@@ -633,7 +714,9 @@ async function publicVersionView(
     true,
     snippetPrefix(r),
   );
-  return data === null ? null : htmlResponse(versionPage(ctx, data));
+  if (data === null) return null;
+  const trail = await publicGroupTrail(r, visitor, ctx, data);
+  return htmlResponse(versionPage(ctx, { ...data, trail }));
 }
 
 /** The `302` to a presigned download, or `null` when the file is not visible. */
@@ -1194,9 +1277,7 @@ async function registryView(
   status = 200,
 ): Promise<Response> {
   const access =
-    repository === undefined
-      ? await readPublicAccess(r.env, { fresh: true })
-      : { grants: repository.grants, migrationIssues: repository.migrationIssues };
+    repository === undefined ? await readPublicAccess(r.env, { fresh: true }) : repository;
   const { grants } = access;
   const known = ctx.bucketProblem === undefined;
   const dependencies = known ? await publicDependencies(r.env, grants) : [];
@@ -1205,6 +1286,7 @@ async function registryView(
       ...(repository === undefined ? {} : { repository }),
       tab: registryTab(r.url.searchParams.get("tab")),
       grants,
+      groupDisplay: access.group_display,
       migrationIssues: access.migrationIssues,
       dependencies: dependencies.map((dep) => ({
         ...dep,
@@ -2001,15 +2083,18 @@ export async function handlePanel(
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The packages of a public list without those in hidden groups (groups organise the lists and
- * their names stay internal, so a public list is never grouped).
+ * What the list of a public registry shows: its packages without those in hidden groups and,
+ * where the registry shows the package groups, the groups (otherwise their names stay internal).
  */
-async function visiblePublicPackages(
+async function publicList(
   r: PanelRequest,
   packages: readonly PackageSummary[],
-): Promise<PackageSummary[]> {
-  const groups = await readGroups(r.env);
-  return packages.filter((p) => !isPackageHidden(groups, p.eco, p.name));
+): Promise<Pick<PublicSiteData, "packages" | "groups">> {
+  const [state, display] = await Promise.all([readGroups(r.env), publicGroupDisplay(r)]);
+  return {
+    packages: packages.filter((p) => !isPackageHidden(state, p.eco, p.name)),
+    ...(display === "off" ? {} : { groups: { state, display } }),
+  };
 }
 
 /**
@@ -2024,7 +2109,7 @@ async function publicPackagesView(r: PanelRequest): Promise<Response> {
   return htmlResponse(
     publicSitePage(r.ctx, {
       name: "Public packages",
-      packages: await visiblePublicPackages(r, packages),
+      ...(await publicList(r, packages)),
       base: `${publicUrl(r.env, r.request)}/public`,
     }),
   );
@@ -2035,9 +2120,9 @@ const siteRoutes = new Router<
   (r: PanelRequest, visitor: AccessIdentity) => Promise<Response | null>
 >()
   .add("GET", "/", async (r, visitor) => {
-    const packages = await visiblePublicPackages(r, await listPackageSummaries(r.env, visitor));
+    const list = await publicList(r, await listPackageSummaries(r.env, visitor));
     return htmlResponse(
-      publicSitePage(r.ctx, { name: r.ctx.site ?? r.ctx.host, packages, base: r.url.origin }),
+      publicSitePage(r.ctx, { name: r.ctx.site ?? r.ctx.host, ...list, base: r.url.origin }),
     );
   })
   .add("GET", "/packages/:eco/:name", (r, visitor) => publicPackageView(r, visitor, r.ctx))
@@ -2093,6 +2178,7 @@ export async function handlePublicSitePanel(
       ctx,
       params: match.params,
       siteBase: url.origin,
+      siteGroupDisplay: site.group_display,
     };
     try {
       response = (await match.value(r, repositoryIdentity(site))) ?? notFound();

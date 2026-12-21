@@ -660,6 +660,7 @@ describe("credentials", () => {
     expect(res.credential).toEqual({
       project,
       include_public: false,
+      group_display: "full",
       kind: "read",
       roles: ["read"],
       auth: [
