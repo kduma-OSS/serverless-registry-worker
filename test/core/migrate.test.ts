@@ -1,6 +1,8 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  MIGRATE6_CHUNK,
+  MIGRATE6_CURSOR_KEY,
   MIGRATE_LOCK_KEY,
   MIGRATIONS,
   SCHEMA_STAMP_INTERVAL_MS,
@@ -16,9 +18,12 @@ import {
   addPackageToMeta,
   depsGraphKey,
   readDepsGraph,
+  readIndex,
   readPackagesMeta,
   writeManifest,
 } from "../../src/core/storage";
+import { getAdapter } from "../../src/adapters/index";
+import type { Eco, Manifest } from "../../src/adapters/types";
 import {
   clearCredentialCache,
   getCredential,
@@ -37,6 +42,7 @@ import {
   writePublicGrants,
   writePublicRepositories,
 } from "../../src/core/public";
+import { REPAIR_CURSOR_KEY, REPAIR_PREFIX, repairPackages } from "../../src/core/settle";
 import { SCHEMA_VERSION } from "../../src/version";
 import { legacy } from "../records";
 
@@ -239,9 +245,9 @@ describe("migration 2", () => {
 });
 
 describe("migration 3", () => {
-  it("is the current schema version", () => {
-    expect(SCHEMA_VERSION).toBe(5);
-    expect(MIGRATIONS.map((m) => m.to)).toEqual([1, 2, 3]);
+  it("is followed by migrations up to the current schema version", () => {
+    expect(SCHEMA_VERSION).toBe(6);
+    expect(MIGRATIONS.map((m) => m.to)).toEqual([1, 2, 3, 6]);
   });
 
   it("builds the dependency graph of every ecosystem from the manifests", async () => {
@@ -507,12 +513,12 @@ describe("migrations 4 and 5", () => {
   it("advances the schema version to 5 and writes no credential or public key", async () => {
     await seedRaw(rawSeed());
     const before = await dump();
-    expect((await runMigrations(env)).ran).toEqual([]);
+    expect((await runMigrations(env, { target: 5 })).ran).toEqual([]);
     expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("5");
     expect(await dump()).toEqual(before);
 
     await env.AUTH.put(SCHEMA_VERSION_KEY, "3");
-    expect((await runMigrations(env)).ran).toEqual([]);
+    expect((await runMigrations(env, { target: 5 })).ran).toEqual([]);
     expect(await dump()).toEqual(before);
   });
 
@@ -520,7 +526,7 @@ describe("migrations 4 and 5", () => {
     await wipe();
     await env.AUTH.put(SCHEMA_VERSION_KEY, "4");
     const counted = countingEnv();
-    expect((await runMigrations(counted.env)).ran).toEqual([]);
+    expect((await runMigrations(counted.env, { target: 5 })).ran).toEqual([]);
     const keys = [...counted.puts.keys()].filter(
       (k) => k !== MIGRATE_LOCK_KEY && k !== SCHEMA_VERSION_KEY,
     );
@@ -608,7 +614,7 @@ describe("migrations 4 and 5", () => {
     await seedRaw(rawSeed());
     const before = await dump();
     await ensureMigrated(env);
-    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("5");
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
     expect(await dump()).toEqual(before);
     expect(Object.keys(before).filter((k) => k.startsWith("migrate:"))).toEqual([]);
     // Reading converts in memory only.
@@ -680,7 +686,7 @@ describe("migrations 4 and 5", () => {
     await seedRaw(rawSeed());
     expect(await ensureMigrated(env)).toBe(true);
     expect(await ensureMigrated(env)).toBe(true);
-    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("5");
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
   });
 });
 
@@ -710,5 +716,161 @@ describe("runMigrations with an incomplete migration", () => {
       ran: [2, 3],
     });
     expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("3");
+  });
+});
+
+describe("migration 6", () => {
+  const BASE = "https://packages.example.com";
+  const NOW = new Date("2026-12-01T08:00:00Z");
+  const withUrl = { ...env, PUBLIC_URL: `${BASE}/` };
+  const entry = { versions: 1, updated: "2026-10-28T10:12:00Z" };
+
+  async function markers(): Promise<Record<string, unknown>[]> {
+    const listed = await env.R2_BUCKET.list({ prefix: REPAIR_PREFIX });
+    const out = [];
+    for (const { key } of listed.objects) {
+      const object = await env.R2_BUCKET.get(key);
+      out.push(JSON.parse((await object?.text()) ?? "{}") as Record<string, unknown>);
+    }
+    return out;
+  }
+
+  beforeEach(async () => {
+    const listed = await env.R2_BUCKET.list({ prefix: REPAIR_PREFIX });
+    if (listed.objects.length > 0) await env.R2_BUCKET.delete(listed.objects.map((o) => o.key));
+    await env.R2_BUCKET.delete(REPAIR_CURSOR_KEY);
+    await env.R2_BUCKET.put(PACKAGES_META_KEY, "{}");
+    await env.AUTH.put(SCHEMA_VERSION_KEY, "5");
+    await env.AUTH.delete(MIGRATE6_CURSOR_KEY);
+  });
+
+  it("queues a repair of every composer and cargo package", async () => {
+    const packages: [Eco, string][] = [
+      ["composer", "m6/app"],
+      ["composer", "m6/lib"],
+      ["cargo", "m6-core"],
+      ["npm", "@m6/sdk"],
+      ["generic", "m6-tool"],
+    ];
+    for (const [eco, name] of packages) await addPackageToMeta(env, eco, name, entry);
+
+    expect((await runMigrations(withUrl, { now: () => NOW.getTime() })).ran).toEqual([6]);
+
+    const found = (await markers()).map((m) => `${String(m.eco)} ${String(m.name)}`).sort();
+    expect(found).toEqual(["cargo m6-core", "composer m6/app", "composer m6/lib"]);
+    for (const marker of await markers()) {
+      expect(marker).toMatchObject({ publicUrl: BASE, indexKeys: [], at: "2026-12-01T08:00:00Z" });
+    }
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
+  });
+
+  it("continues after the last whole chunk when a run is cut short", async () => {
+    // Composer names first in the meta, so the order cannot come from the stored order.
+    const names = Array.from(
+      { length: MIGRATE6_CHUNK + 20 },
+      (_, i) => `m6/p${String(i).padStart(4, "0")}`,
+    );
+    const composer = Object.fromEntries(names.map((n) => [n, entry]));
+    await env.R2_BUCKET.put(
+      PACKAGES_META_KEY,
+      JSON.stringify({ composer, cargo: { "m6-crate": entry } }),
+    );
+    // The order: every cargo package, then every composer package, by name.
+    const order = ["cargo m6-crate", ...names.map((n) => `composer ${n}`)];
+
+    // The put of the marker after the first whole chunk and one more fails.
+    let puts = 0;
+    const bucket = new Proxy(env.R2_BUCKET, {
+      get(target, prop) {
+        const value: unknown = Reflect.get(target, prop, target);
+        if (prop !== "put" || typeof value !== "function") {
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+        return (key: string, ...rest: unknown[]) => {
+          if (key.startsWith(REPAIR_PREFIX) && ++puts === MIGRATE6_CHUNK + 2) {
+            throw new Error("subrequest limit");
+          }
+          return Reflect.apply(value, target, [key, ...rest]) as unknown;
+        };
+      },
+    });
+    await expect(
+      runMigrations({ ...withUrl, R2_BUCKET: bucket }, { now: () => NOW.getTime() }),
+    ).rejects.toThrow("subrequest limit");
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("5");
+    expect(await env.AUTH.get(MIGRATE6_CURSOR_KEY)).toBe(
+      `composer/${names[MIGRATE6_CHUNK - 2] ?? ""}`,
+    );
+
+    expect((await runMigrations(withUrl, { now: () => NOW.getTime() })).ran).toEqual([6]);
+
+    const counts = new Map<string, number>();
+    for (const m of await markers()) {
+      const id = `${String(m.eco)} ${String(m.name)}`;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    // Only the package after the cursor, written before the failure, was written twice.
+    expect(order.map((id) => counts.get(id))).toEqual(
+      order.map((_, i) => (i === MIGRATE6_CHUNK ? 2 : 1)),
+    );
+    expect(counts.size).toBe(order.length);
+    expect(await env.AUTH.get(MIGRATE6_CURSOR_KEY)).toBeNull();
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
+  });
+
+  it("writes nothing for an empty registry", async () => {
+    expect((await runMigrations(withUrl, { now: () => NOW.getTime() })).ran).toEqual([6]);
+    expect(await markers()).toEqual([]);
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
+  });
+
+  it("writes nothing without PUBLIC_URL, which the markers need", async () => {
+    await addPackageToMeta(env, "composer", "m6/nourl", entry);
+    expect((await runMigrations(env, { now: () => NOW.getTime() })).ran).toEqual([6]);
+    expect(await markers()).toEqual([]);
+  });
+
+  it("lets the hourly repair rebuild the indexes", async () => {
+    const manifests: Manifest[] = [
+      {
+        eco: "composer",
+        name: "m6/rebuilt",
+        version: "1.0.0",
+        files: [{ name: "a.zip", size: 1, sha256: "a".repeat(64), role: "archive" }],
+        published: "2026-10-28T10:12:00Z",
+        publishedBy: "ci-acme",
+        yanked: false,
+        native: { name: "m6/rebuilt" },
+      },
+      {
+        eco: "cargo",
+        name: "m6-rebuilt",
+        version: "1.0.0",
+        files: [{ name: "m6-rebuilt-1.0.0.crate", size: 1, sha256: "b".repeat(64) }],
+        published: "2026-10-28T10:12:00Z",
+        publishedBy: "ci-acme",
+        yanked: false,
+        native: { deps: [], features: {} },
+      },
+    ];
+    const expected = [];
+    for (const m of manifests) {
+      await writeManifest(env, m);
+      await addPackageToMeta(env, m.eco, m.name, entry);
+      const adapter = getAdapter(env, m.eco);
+      if (adapter === null) throw new Error(m.eco);
+      for (const file of adapter.buildIndex(m.name, [m], { publicUrl: BASE })) {
+        // The index as an older Worker wrote it: stale.
+        await env.R2_BUCKET.put(file.key, "stale");
+        expected.push(file);
+      }
+    }
+    expect(expected.length).toBeGreaterThanOrEqual(2);
+
+    await runMigrations(withUrl, { now: () => NOW.getTime() });
+    expect(await repairPackages(withUrl, NOW)).toBe(2);
+
+    for (const file of expected) expect((await readIndex(env, file.key))?.body).toBe(file.body);
+    expect(await markers()).toEqual([]);
   });
 });

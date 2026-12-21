@@ -31,7 +31,10 @@ function init(overrides: Partial<PublishInit> = {}): PublishInit {
 }
 
 /** A stored manifest as `commit` writes it. */
-function stored(version: string, options: { yanked?: boolean; id?: string } = {}): Manifest {
+function stored(
+  version: string,
+  options: { yanked?: boolean; id?: string; published?: string } = {},
+): Manifest {
   const id = options.id ?? "Acme.Sdk";
   const m = adapter.parseManifest(
     init({
@@ -43,7 +46,7 @@ function stored(version: string, options: { yanked?: boolean; id?: string } = {}
   );
   return {
     ...m,
-    published: "2026-10-28T10:12:00Z",
+    published: options.published ?? "2026-10-28T10:12:00Z",
     publishedBy: "ci",
     yanked: options.yanked ?? false,
   };
@@ -378,6 +381,55 @@ describe("filterIndex", () => {
   it("refuses malformed bodies", () => {
     rejects(() => adapter.filterIndex("x", all), "internal_error");
     rejects(() => adapter.filterIndex({ name: "x" }, all), "internal_error");
+  });
+});
+
+describe("publication times (cooldown clients)", () => {
+  const stamps: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.2.0-beta.1": "2026-01-02T23:59:59Z",
+    "2.0.0": "2026-09-17T12:00:01Z",
+    "2.1.0": "2026-06-30T00:00:00Z",
+  };
+  const list = (yanked: string[] = []) =>
+    Object.entries(stamps).map(([v, published]) =>
+      stored(v, { published, yanked: yanked.includes(v) }),
+    );
+  interface Leaf {
+    catalogEntry: { version: string; published: string; listed: boolean };
+  }
+  const leavesOf = (body: unknown): Leaf["catalogEntry"][] =>
+    (body as { items: { items: Leaf[] }[] }).items[0]?.items.map((l) => l.catalogEntry) ?? [];
+  const registrationOf = (manifests: Manifest[]) =>
+    indexes(manifests)["nuget/index/acme.sdk/registration.json"];
+
+  it("exposes catalogEntry.published exactly equal to manifest.published for every version", () => {
+    const entries = leavesOf(registrationOf(list()));
+    expect(entries.map((e) => [e.version, e.published])).toEqual([
+      ["1.0.0", stamps["1.0.0"]],
+      ["1.2.0-beta.1", stamps["1.2.0-beta.1"]],
+      ["2.0.0", stamps["2.0.0"]],
+      ["2.1.0", stamps["2.1.0"]],
+    ]);
+  });
+
+  it("keeps catalogEntry.published unchanged after filterIndex hides some versions", () => {
+    const filtered = adapter.filterIndex(
+      registrationOf(list()),
+      (_name, version) => version !== "1.0.0" && version !== "2.0.0",
+    );
+    expect(leavesOf(filtered).map((e) => [e.version, e.published])).toEqual([
+      ["1.2.0-beta.1", stamps["1.2.0-beta.1"]],
+      ["2.1.0", stamps["2.1.0"]],
+    ]);
+  });
+
+  it("keeps a yanked version's leaf with listed false and its original published time, also after filterIndex", () => {
+    const registration = registrationOf(list(["2.0.0"]));
+    for (const body of [registration, adapter.filterIndex(registration, all)]) {
+      const yanked = leavesOf(body).find((e) => e.version === "2.0.0");
+      expect(yanked).toMatchObject({ listed: false, published: stamps["2.0.0"] });
+    }
   });
 });
 

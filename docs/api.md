@@ -508,29 +508,29 @@ and `bucket_mismatch` (`reason`) keep them flat, next to `error` and `message`, 
 `gone` and `invalid_request` for an invalid grant nest theirs under one `details` object
 (1.1, and below). Clients ignore fields they do not know.
 
-| Code                    | Status | Meaning                                                                                                                                                                                                                                                                       |
-| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`       | 400    | Malformed JSON, missing or invalid field, malformed header, grant `versions` that cannot be parsed (5.1.4), and similar.                                                                                                                                                      |
-| `upload_incomplete`     | 400    | On `commit`: at least one declared file is missing from staging (its `PUT` never completed).                                                                                                                                                                                  |
-| `unauthorized`          | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                                                                                                                                                                     |
-| `forbidden`             | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.                                                                                                                                                              |
-| `not_found`             | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`.                                                                                                                                                  |
-| `version_exists`        | 409    | The version is already published (on `init` without `append`, and on `commit`).                                                                                                                                                                                               |
-| `version_closed`        | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                                                                                                                                                                              |
-| `file_exists`           | 409    | `append` with a file name that already exists in the version.                                                                                                                                                                                                                 |
-| `upload_mismatch`       | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                                                                                                                                                                        |
-| `artifact_mismatch`     | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                                                                                                                                                                            |
-| `version_changed`       | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                                                                                                                                                                      |
-| `credential_exists`     | 409    | `POST /api/v2/credentials` for a project that already exists.                                                                                                                                                                                                                 |
-| `ambiguous`             | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.                                                                                                                                                   |
-| `gone`                  | 410    | The operation moved to `/api/v2` (1.1). `details.replacement` is the path to use; the message names the moved operation (the default is "This operation has moved to a newer API version."). Not related to yanked Swift releases (10).                                       |
-| `payload_too_large`     | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                                                                                                                                                                          |
-| `client_too_old`        | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`.                                                                                                                                                                                                                      |
-| `rate_limited`          | 429    | Reserved; not emitted in `v1`. If received, wait for `Retry-After` seconds (default 10) and retry.                                                                                                                                                                            |
-| `internal_error`        | 500    | Unexpected failure in the Worker.                                                                                                                                                                                                                                             |
-| `provider_unavailable`  | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                                                                                                                                                                           |
-| `bucket_mismatch`       | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.                                                                                                                                                            |
-| `migration_in_progress` | 503    | A data migration is running or another isolate holds the migration lock (since 0.6.0 only migrations 1 to 3 of an installation from before 0.5.0 take time). Has `Retry-After: 5`; retry later. Default message: "The registry is migrating its data; try again in a moment." |
+| Code                    | Status | Meaning                                                                                                                                                                                                                                                                                         |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`       | 400    | Malformed JSON, missing or invalid field, malformed header, grant `versions` that cannot be parsed (5.1.4), and similar.                                                                                                                                                                        |
+| `upload_incomplete`     | 400    | On `commit`: at least one declared file is missing from staging (its `PUT` never completed).                                                                                                                                                                                                    |
+| `unauthorized`          | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                                                                                                                                                                                       |
+| `forbidden`             | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.                                                                                                                                                                                |
+| `not_found`             | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`.                                                                                                                                                                    |
+| `version_exists`        | 409    | The version is already published (on `init` without `append`, and on `commit`).                                                                                                                                                                                                                 |
+| `version_closed`        | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                                                                                                                                                                                                |
+| `file_exists`           | 409    | `append` with a file name that already exists in the version.                                                                                                                                                                                                                                   |
+| `upload_mismatch`       | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                                                                                                                                                                                          |
+| `artifact_mismatch`     | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                                                                                                                                                                                              |
+| `version_changed`       | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                                                                                                                                                                                        |
+| `credential_exists`     | 409    | `POST /api/v2/credentials` for a project that already exists.                                                                                                                                                                                                                                   |
+| `ambiguous`             | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.                                                                                                                                                                     |
+| `gone`                  | 410    | The operation moved to `/api/v2` (1.1). `details.replacement` is the path to use; the message names the moved operation (the default is "This operation has moved to a newer API version."). Not related to yanked Swift releases (10).                                                         |
+| `payload_too_large`     | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                                                                                                                                                                                            |
+| `client_too_old`        | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`.                                                                                                                                                                                                                                        |
+| `rate_limited`          | 429    | Reserved; not emitted in `v1`. If received, wait for `Retry-After` seconds (default 10) and retry.                                                                                                                                                                                              |
+| `internal_error`        | 500    | Unexpected failure in the Worker.                                                                                                                                                                                                                                                               |
+| `provider_unavailable`  | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                                                                                                                                                                                             |
+| `bucket_mismatch`       | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.                                                                                                                                                                              |
+| `migration_in_progress` | 503    | A data migration is running or another isolate holds the migration lock (since 0.6.0 only migrations 1 to 3 of an installation from before 0.5.0, and migration 6, take time). Has `Retry-After: 5`; retry later. Default message: "The registry is migrating its data; try again in a moment." |
 
 To avoid leaking the existence of packages, a `read` credential asking for a package it has
 no grant for receives `404 not_found`, not `403`.
@@ -1317,7 +1317,7 @@ Response `200`:
 {
   "version": "0.6.0",
   "minClientVersion": "0.1.0",
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "apiVersions": ["v1", "v2"]
 }
 ```
@@ -1434,7 +1434,8 @@ Rules per ecosystem:
 
 - **composer**: the complete `composer.json` of the version as a JSON object. `name` is
   required and must equal `name`. If it contains `version`, that must equal `version`. The
-  Worker adds `version`, `version_normalized` and `dist` itself when building the index.
+  Worker adds `version`, `version_normalized`, `time`, `published-time` and `dist` itself when
+  building the index (12); a `time` or `published-time` in the manifest is ignored.
 - **npm**: the `package.json` found inside the tarball (`package/package.json`), as a JSON
   object. `name` and `version` must equal the request's `name` and `version`. The Worker adds
   `_id` and `dist` (`tarball` pointing to the Worker, see 12.1, and `integrity` as
@@ -3249,8 +3250,10 @@ served, so their `@id` values are the URL of this document with a fragment.
 
 `catalogEntry` carries `id` (original casing), `version`, `listed` (not yanked), `published`,
 `packageContent`, `dependencyGroups`, and `description`, `authors` and `tags` when the manifest
-has them. A dependency group whose `targetFramework` is `null` is served without
-`targetFramework`. Errors: `404 not_found`.
+has them. `published` is the version's publication time (RFC 3339 in UTC, `Z`); a yanked
+version keeps it (with `listed: false`) instead of nuget.org's `1900-01-01` marker. A
+dependency group whose `targetFramework` is `null` is served without `targetFramework`. Errors:
+`404 not_found`.
 
 ### 9.7 `GET /nuget/search?q=&skip=&take=&prerelease=`
 
@@ -3365,7 +3368,8 @@ Release metadata:
 }
 ```
 
-`checksum` is the hex SHA-256 of the archive. `metadata.repositoryURLs` and
+`checksum` is the hex SHA-256 of the archive. `publishedAt` is the version's publication time
+(`published`, RFC 3339 in UTC, `Z`). `metadata.repositoryURLs` and
 `metadata.readmeURL` are present only when the manifest had `repositoryURL` / `readmeURL`.
 `Link` headers point at neighbouring releases among the visible, non-yanked ones:
 `rel="latest-version"` (the highest), `rel="successor-version"` (the next higher) and
@@ -3459,7 +3463,8 @@ Generated from the manifests of the visible, non-yanked versions, as
 
 `<versions>` is in ascending `ComparableVersion` order; `<latest>` is the highest version,
 `<release>` the highest non-prerelease version (5.2), omitted when there is none;
-`<lastUpdated>` is the newest `published` of the listed versions as `yyyyMMddHHmmss` in UTC.
+`<lastUpdated>` is the newest `published` of the listed versions as `yyyyMMddHHmmss` in UTC;
+the Maven layout has no per-version publication time.
 `maven-metadata.xml.sha1`, `.md5`, `.sha256` and `.sha512` are computed from the generated XML
 (which depends on the credential) and returned as lower-case hex in `text/plain`. Errors:
 `404` when no version is visible.
@@ -3489,6 +3494,14 @@ empty document: a packument whose `versions`, `dist-tags` and `time` are empty, 
 composer `{ "packages": { "<name>": [] }, "minified": "composer/2.0" }`. The cargo index
 answers `404` in both cases, and the single-version endpoint `/npm/<name>/<version>` answers
 `404` whenever the version is not visible.
+
+Composer p2 entries (`GET /composer/p2/<vendor>/<package>.json`, before minification): the
+version's `composer.json` without `version`, `version_normalized`, `time`, `published-time`,
+`dist` and `source`, plus `name`, `version`, `version_normalized`, `time`, `published-time` and
+`dist` computed by the registry. `time` and `published-time` are both the version's
+`published` in PHP's `DATE_RFC3339` form, `2026-10-28T10:12:00+00:00`; Composer's cooldown
+reads `published-time`. They are omitted only when the stored `published` is not a valid
+timestamp, which never happens for data written by the Worker.
 
 ### 12.1 npm (`/npm/…`)
 
@@ -3521,7 +3534,9 @@ answers `404` in both cases, and the single-version endpoint `/npm/<name>/<versi
 - **Index files**: one JSON line per version, in ascending version order, yanked versions
   included (`"yanked": true`). The keys of a line, in this order: `name`, `vers`, `deps`,
   `cksum`, `features`, `features2` (when present), `yanked`, `links` (when present),
-  `rust_version` (when present), `v` (always `2`).
+  `rust_version` (when present), `pubtime` (when present), `v` (always `2`). `pubtime` is the
+  version's `published` as `yyyy-mm-ddThh:mm:ssZ`, the only form cargo parses, also on yanked
+  lines; it is omitted only when the stored `published` is not a valid timestamp.
 - **`GET /cargo/api/v1/crates/<name>`**:
   `{ "crate": { "name", "max_version", "versions": [ { "num", "yanked" } ] } }`, versions
   highest first.

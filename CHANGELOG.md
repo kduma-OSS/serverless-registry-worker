@@ -19,6 +19,26 @@ out breaking changes and changes that require a data migration in their own sect
 - `group_display` (`off`, `full` or `simplified`) in `/api/v2/public-access`,
   `/api/v2/public-repositories` and `/api/v2/credentials`, and `PATCH /api/v2/public-access`, which sets it without
   sending the grants.
+- Composer p2 entries have `published-time` and `time`, both the version's publication time
+  (`published`, set by the Worker at `commit`) as `2026-10-28T10:12:00+00:00`, the form
+  Packagist writes. A `time` or `published-time` in the published `composer.json` is ignored.
+  Composer 2.11's cooldown (`config.policy.cooldown`) no longer fails `update` and `require` on
+  this registry's packages for want of `published-time`.
+- cargo sparse index lines have `pubtime` (`2026-10-28T10:12:00Z`, yanked lines included), which
+  Cargo's `min-publish-age` compares against.
+- `docs/spec.md` (Publishing) lists the field each ecosystem fills from `published` for
+  client-side cooldowns; npm, NuGet, Swift, generic and Maven already had theirs and are
+  unchanged.
+
+### Requires migration
+
+- Data schema version 6: the first request after the deploy writes a repair marker for every
+  composer and cargo package in `_meta/packages.json` (disabled ecosystems included; their
+  markers wait until they are enabled), and the hourly repair rebuilds their indexes with the
+  new fields, at most 50 packages a run, so a large registry is up to date within some hours.
+  Run **Reindex** on a package to update it sooner. A failed attempt resumes from a cursor in KV
+  instead of starting over. Without `PUBLIC_URL` no markers are written, and each package gains
+  the fields on its next change or reindex.
 
 ### Security
 
