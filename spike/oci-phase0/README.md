@@ -266,6 +266,71 @@ In the variants the curl checks `challenge-without-credentials` and `blob-head` 
 by design (they assert the default behaviour); what matters there is whether the real clients
 still pass.
 
+## Bulk publish (hundreds of files)
+
+The plan allows one publish (`init`, then `commit`, each **one** Worker invocation) to carry up
+to 512 files and 64 manifests in a request of at most 4 MiB. `POST /x/bulk-init` (validates the
+graph, presigns every upload) and `POST /x/bulk-commit` (heads every file through the binding,
+checks size and stored SHA-256, writes every manifest and the tag) measure that with generated
+multi-platform images that real clients can pull. Deploy the current code first:
+
+```sh
+npx wrangler deploy -c spike/oci-phase0/wrangler.jsonc
+bash spike/oci-phase0/scripts/bulk.sh
+```
+
+`bulk.sh` runs four images (tag `1.0.0`), then the clients that are installed, and ends with a
+table of the four runs:
+
+| Run     | Repository        | Files | Manifests | Question                                       |
+| ------- | ----------------- | ----- | --------- | ---------------------------------------------- |
+| `2x63`  | `spike/bulk-128`  | 128   | 3         | baseline                                       |
+| `8x63`  | `spike/bulk-512`  | 512   | 9         | the proposed file limit                        |
+| `63x7`  | `spike/bulk-m64`  | 504   | 64        | the proposed manifest limit                    |
+| `16x63` | `spike/bulk-1024` | 1024  | 17        | twice the limit: does it stop, and where? (\*) |
+
+(\*) Run with `--expect-fail`: a failure is the recorded observation, not an error.
+
+`PxL` is P platforms with L layers each (P × (L + 1) files, P + 1 manifests). Docker and
+containerd refuse images of more than about 127 layers, hence 63. Options: `--skip-matrix`
+(clients only), `--skip-clients`, `BULK_TAIL=0` (no `wrangler tail`), and everything after `--`
+goes to `bulk.mjs`. One run by hand:
+
+```sh
+node spike/oci-phase0/scripts/bulk.mjs --platforms 8 --layers 63 --repo spike/bulk-512 --tag 1.0.0
+```
+
+Each run first deletes `blobs/<repo>/` and the tag (`--no-clean` keeps them), so it always
+measures a full publish.
+
+How to read `results/bulk-PxL.json`:
+
+| Field                | Meaning                                                                                                                                                                                                                             |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`              | Files, manifests, `requestBytes` (the JSON body of `init` and `commit`, manifests as base64) next to `requestLimitBytes` (4 MiB).                                                                                                   |
+| `init`               | HTTP status, `clientMs` (wall clock of the one request), `responseBytes`, and the Worker's `counts` and `timing` (`verifyMs`, `walkMs`, `presignMs`).                                                                               |
+| `commitBeforeUpload` | The negative check: a commit before any upload must answer `ok: false` with every file `missing` and write no manifest (`asExpected`).                                                                                              |
+| `upload`             | Total time and failures of the presigned `PUT`s (straight to R2).                                                                                                                                                                   |
+| `commit`             | HTTP status, `clientMs`, `counts` (`heads`, `manifestPuts`, `tagPuts`, `r2Operations`: the R2 calls of the one invocation), `timing`. On a failure: `error`, `stage` (`head`, `put`, `tag`) and `completedHeads`: where R2 stopped. |
+| `verify`             | The tag manifest through `/v2/` (digest equals the root), `HEAD` of every blob (`ok200`), and one blob fetched through the `302` without `Authorization`.                                                                           |
+| `result`             | `ok`, `init-failed`, `commit-failed`, `upload-failed`, `verify-failed`.                                                                                                                                                             |
+
+The Worker's `timing` values are approximate (`Date.now()` only advances across I/O in
+Workers; see `note` in the file). The real cost is `cpuTime`/`wallTime` of the invocation:
+`bulk.sh` records `wrangler tail` into `results/bulk-tail.jsonl` and prints those numbers
+(`results/bulk-tail-summary.txt`; by hand:
+`node spike/oci-phase0/scripts/bulk.mjs --summarize-tail spike/oci-phase0/results/bulk-tail.jsonl`).
+An invocation with an `outcome` other than `ok` (`exceededCpu`, …) is listed too. Stop the tail
+of section 6 first if the account limits concurrent tails.
+
+`results/bulk-clients.txt` has one `PASS`/`FAIL`/`SKIP` line with the duration per client check:
+`skopeo copy --all` of `spike/bulk-512` and `spike/bulk-m64` (and the number of blobs that
+arrived), `crane manifest` / `crane pull`, `oras manifest fetch`, and `docker pull` /
+`podman pull` of `spike/bulk-512` (63 layers expected, image removed again).
+
+Teardown: nothing extra; the repositories `spike/bulk-*` live under `blobs/` and `tags/` and go
+away with the bucket (section 12).
+
 ## 11. What the results answer
 
 Everything is under `spike/oci-phase0/results/` (gitignored). The files contain raw status

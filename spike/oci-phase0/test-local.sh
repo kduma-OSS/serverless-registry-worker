@@ -206,6 +206,134 @@ check "experiments clean up" "$(field "$(x list '{"prefix":"x/"}')" 'd.keys.leng
 check "unknown experiment is 404" "$(status -u "$AUTH" -X POST "$BASE/x/experiments/nope")" 404
 if [ -n "${KEEP_REPORTS:-}" ]; then mkdir -p "$KEEP_REPORTS" && cp "$TMP"/*.json "$KEEP_REPORTS"/; fi
 
+echo "== bulk publish (/x/bulk-init, /x/bulk-commit)"
+BULK="$HERE/scripts/bulk.mjs"
+BREPO="bulk/local"
+B="$TMP/bulk"
+mkdir -p "$B"
+# A generated image of 1 platform x 3 layers: 4 files (3 layers + config), 2 manifests.
+node "$BULK" --platforms 1 --layers 3 --repo "$BREPO" --offline --dump "$B/layout" --write-request "$B/req.json" > "$B/generate.log" 2>&1
+check "bulk.mjs generates an image offline" "$?" 0
+# xf <endpoint> <file>: POST a request body from a file; xfs: only the status.
+xf() { curl -s -u "$AUTH" -X POST -H 'Content-Type: application/json' --data-binary "@$2" "$BASE/x/$1"; }
+xfs() { status -u "$AUTH" -X POST -H 'Content-Type: application/json' --data-binary "@$2" "$BASE/x/$1"; }
+# mutate <out-file> <js statements over d>: a variant of the valid request.
+mutate() { node -e 'const fs = require("node:fs"); const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); eval(process.argv[3]); fs.writeFileSync(process.argv[2], JSON.stringify(d));' "$B/req.json" "$B/$1" "$2"; }
+bq() { node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); console.log(eval(process.argv[2]));' "$B/req.json" "$1"; }
+BROOT="$(bq 'd.root')"
+BLAYER0="$(bq 'd.files[0].digest.slice(7)')"; BLAYER1="$(bq 'd.files[1].digest.slice(7)')"
+BLAYER2="$(bq 'd.files[2].digest.slice(7)')"; BCONFIG="$(bq 'd.files[3].digest.slice(7)')"
+bulk_put() { # <hex> [sha256 hex]: stores a blob of the layout through /x/put
+  local extra=""
+  [ $# -gt 1 ] && extra=",\"sha256\":\"$2\""
+  x put "{\"key\":\"blobs/$BREPO/sha256/$1\",\"base64\":\"$(base64 < "$B/layout/blobs/sha256/$1" | tr -d '\n')\"$extra}" > /dev/null
+}
+
+check "a generated layer is a gzip'd tar" "$(tar -tzf "$B/layout/blobs/sha256/$BLAYER0")" "bulk-p0-l0.txt"
+check "diff_id is the sha256 of the uncompressed layer" \
+  "sha256:$(gunzip -c "$B/layout/blobs/sha256/$BLAYER0" | sha256sum | cut -d' ' -f1)" \
+  "$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).rootfs.diff_ids[0])' "$B/layout/blobs/sha256/$BCONFIG")"
+
+mutate bad-digest.json 'd.manifests[0].digest = "sha256:" + "0".repeat(64)'
+check "bulk-init: bad manifest digest is 400" "$(xfs bulk-init "$B/bad-digest.json")" 400
+contains "bulk-init: bad manifest digest is named" "$(xf bulk-init "$B/bad-digest.json")" 'manifest digest mismatch'
+mutate undeclared.json 'd.files.shift()'
+check "bulk-init: undeclared layer is 400" "$(xfs bulk-init "$B/undeclared.json")" 400
+contains "bulk-init: undeclared layer is named" "$(xf bulk-init "$B/undeclared.json")" "layers[0] sha256:$BLAYER0 is not declared"
+mutate unreachable.json 'd.files.push({ digest: "sha256:" + "1".repeat(64), size: 1 })'
+check "bulk-init: unreachable file is 400" "$(xfs bulk-init "$B/unreachable.json")" 400
+contains "bulk-init: unreachable file is named" "$(xf bulk-init "$B/unreachable.json")" "file sha256:$(printf '1%.0s' $(seq 1 64)) is not reachable"
+mutate size.json 'd.files[1].size += 1'
+check "bulk-init: size mismatch is 400" "$(xfs bulk-init "$B/size.json")" 400
+contains "bulk-init: size mismatch is named" "$(xf bulk-init "$B/size.json")" 'size mismatch'
+mutate no-child.json 'd.manifests.shift()'
+contains "bulk-init: child manifest missing from the request" "$(xf bulk-init "$B/no-child.json")" 'is not in \"manifests\"'
+mutate no-root.json 'd.root = "sha256:" + "2".repeat(64)'
+contains "bulk-init: unknown root" "$(xf bulk-init "$B/no-root.json")" 'is not in \"manifests\"'
+mutate nested.json 'const crypto = require("node:crypto"); const root = d.manifests[1]; const body = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: root.mediaType, manifests: [{ mediaType: root.mediaType, digest: root.digest, size: Buffer.from(root.body, "base64").length }] })); d.root = "sha256:" + crypto.createHash("sha256").update(body).digest("hex"); d.manifests.push({ digest: d.root, mediaType: root.mediaType, body: body.toString("base64") })'
+contains "bulk-init: nested index is refused" "$(xf bulk-init "$B/nested.json")" 'nested index'
+mutate big.json 'd.padding = "x".repeat(4 * 1024 * 1024)'
+check "bulk-init: a body over 4 MiB is 413" "$(xfs bulk-init "$B/big.json")" 413
+check "bulk-commit: a body over 4 MiB is 413" "$(xfs bulk-commit "$B/big.json")" 413
+check "bulk-commit validates like bulk-init" "$(xfs bulk-commit "$B/bad-digest.json")" 400
+check "bulk-init needs credentials" "$(status -X POST --data-binary "@$B/req.json" "$BASE/x/bulk-init")" 401
+
+INIT="$(xf bulk-init "$B/req.json")"
+check "bulk-init: one upload per file, counts" "$(field "$INIT" 'd.uploads.length + " " + d.counts.files + " " + d.counts.manifests + " " + (d.counts.requestBytes > 0)')" "4 4 2 true"
+check "bulk-init: presigned PUT of the blob key" "$(field "$INIT" 'const u = d.uploads[0]; new URL(u.url).pathname + " " + new URL(u.url).searchParams.has("X-Amz-Signature") + " " + (u.headers["content-length"] > 0) + " " + (u.headers["x-amz-checksum-sha256"].length > 0)')" "/sreg-oci-spike/blobs/$BREPO/sha256/$BLAYER0 true true true"
+check "bulk-init: timing and note" "$(field "$INIT" '["verifyMs", "walkMs", "presignMs", "totalMs"].every((k) => typeof d.timing[k] === "number") + " " + (typeof d.note)')" "true string"
+
+EARLY="$(xf bulk-commit "$B/req.json")"
+check "bulk-commit before any upload: ok=false, all missing" "$(field "$EARLY" 'd.ok + " " + d.failures.missing.length + " " + d.counts.heads + " " + d.counts.manifestPuts')" "false 4 4 0"
+check "bulk-commit before any upload: HTTP 409" "$(xfs bulk-commit "$B/req.json")" 409
+check "bulk-commit before any upload wrote no manifest" "$(status -u "$AUTH" "$BASE/v2/$BREPO/manifests/$BROOT")" 404
+
+# One failure of each kind: layer 0 stored without a checksum, layer 1 with other bytes of the
+# same size, layer 2 with another size, the config missing.
+bulk_put "$BLAYER0"
+SAME_SIZE="$(head -c "$(wc -c < "$B/layout/blobs/sha256/$BLAYER1" | tr -d ' ')" /dev/zero | tr '\0' 'a')"
+x put "{\"key\":\"blobs/$BREPO/sha256/$BLAYER1\",\"text\":\"$SAME_SIZE\",\"sha256\":\"$(sha "$SAME_SIZE")\"}" > /dev/null
+x put "{\"key\":\"blobs/$BREPO/sha256/$BLAYER2\",\"text\":\"short\",\"sha256\":\"$(sha short)\"}" > /dev/null
+MIXED="$(xf bulk-commit "$B/req.json")"
+check "bulk-commit: every failure kind is told apart" "$(field "$MIXED" 'const f = d.failures; d.ok + " " + f.noChecksum.join() + " " + f.checksumMismatch.map((x) => x.digest).join() + " " + f.sizeMismatch.map((x) => x.digest + "=" + x.actual).join() + " " + f.missing.join()')" "false sha256:$BLAYER0 sha256:$BLAYER1 sha256:$BLAYER2=5 sha256:$BCONFIG"
+check "bulk-commit with failures wrote no manifest and no tag" "$(status -u "$AUTH" "$BASE/v2/$BREPO/manifests/$BROOT") $(status -u "$AUTH" "$BASE/v2/$BREPO/manifests/1.0.0")" "404 404"
+
+for hex in "$BLAYER0" "$BLAYER1" "$BLAYER2"; do bulk_put "$hex" "$hex"; done
+ONE_MISSING="$(xf bulk-commit "$B/req.json")"
+check "bulk-commit with one missing file: ok=false" "$(field "$ONE_MISSING" 'd.ok + " " + d.failures.missing.join()')" "false sha256:$BCONFIG"
+bulk_put "$BCONFIG" "$BCONFIG"
+DONE="$(xf bulk-commit "$B/req.json")"
+check "bulk-commit: ok, counts" "$(field "$DONE" 'd.ok + " " + d.counts.heads + " " + d.counts.manifestPuts + " " + d.counts.tagPuts + " " + d.counts.r2Operations')" "true 4 2 1 8"
+check "bulk-commit: timing" "$(field "$DONE" '["headMs", "putMs", "totalMs"].every((k) => typeof d.timing[k] === "number")')" "true"
+check "committed tag: status" "$(status -u "$AUTH" "$BASE/v2/$BREPO/manifests/1.0.0")" 200
+check "committed tag: digest header is the root" "$(header Docker-Content-Digest -u "$AUTH" "$BASE/v2/$BREPO/manifests/1.0.0")" "$BROOT"
+check "committed tag: bytes" "sha256:$(curl -s -u "$AUTH" "$BASE/v2/$BREPO/manifests/1.0.0" | sha256sum | cut -d' ' -f1)" "$BROOT"
+check "committed tag: Content-Type" "$(header Content-Type -u "$AUTH" "$BASE/v2/$BREPO/manifests/1.0.0")" "application/vnd.oci.image.index.v1+json"
+CHILD="$(bq 'd.manifests[0].digest')"
+check "committed child manifest: Content-Type" "$(header Content-Type -u "$AUTH" "$BASE/v2/$BREPO/manifests/$CHILD")" "application/vnd.oci.image.manifest.v1+json"
+check "committed child manifest has its sha256 stored" "$(field "$(x head "{\"key\":\"blobs/$BREPO/sha256/${CHILD#sha256:}\"}")" 'd.checksums.sha256')" "${CHILD#sha256:}"
+check "tags/list of the committed repository" "$(curl -s -u "$AUTH" "$BASE/v2/$BREPO/tags/list")" "{\"name\":\"$BREPO\",\"tags\":[\"1.0.0\"]}"
+mutate no-tag.json 'delete d.tag'
+check "bulk-commit without a tag writes none" "$(field "$(xf bulk-commit "$B/no-tag.json")" 'd.ok + " " + d.counts.tagPuts')" "true 0"
+
+# The script itself, end to end against the local Worker (uploads through /x/put).
+bulk_mjs() {
+  SPIKE_URL="$BASE" SPIKE_USER="${AUTH%%:*}" SPIKE_PASSWORD="${AUTH#*:}" SPIKE_RESULTS_DIR="$B/results" \
+    node "$BULK" "$@" > "$B/run.log" 2>&1
+}
+bulk_mjs --platforms 2 --layers 3 --no-upload
+check "bulk.mjs --no-upload: exit code" "$?" 0
+check "bulk.mjs --no-upload: init only" "$(field "$(cat "$B/results/bulk-2x3.json")" 'd.result + " " + d.init.status + " " + d.init.uploads + " " + d.image.files + " " + d.image.manifests')" "init-only 200 8 8 3"
+bulk_mjs --platforms 3 --layers 5 --local
+check "bulk.mjs --local: exit code" "$?" 0
+RUN="$(cat "$B/results/bulk-3x5.json" 2>/dev/null)"
+check "bulk.mjs --local: result" "$(field "$RUN" 'd.result + " " + d.image.files + " " + d.image.manifests')" "ok 18 4"
+check "bulk.mjs --local: commit before upload refused" "$(field "$RUN" 'const c = d.commitBeforeUpload; c.asExpected + " " + c.ok + " " + c.failures.missing.count + " " + c.rootManifestStatus')" "true false 18 404"
+check "bulk.mjs --local: commit" "$(field "$RUN" 'd.commit.ok + " " + d.commit.counts.heads + " " + d.commit.counts.manifestPuts + " " + d.commit.counts.tagPuts')" "true 18 4 1"
+check "bulk.mjs --local: verified through /v2/" "$(field "$RUN" 'd.verify.manifest.ok + " " + d.verify.blobHeads.ok200 + " " + d.verify.blobGet.status')" "true 18 302"
+check "bulk.mjs: the result file holds no signature" "$(grep -c 'X-Amz-Signature=[0-9a-f]' "$B/results/bulk-2x3.json" "$B/results/bulk-3x5.json" | tr '\n' ' ')" "$B/results/bulk-2x3.json:0 $B/results/bulk-3x5.json:0 "
+bulk_mjs --platforms 3 --layers 5 --local
+check "bulk.mjs --local: a second run cleans the repository first" "$(field "$(cat "$B/results/bulk-3x5.json")" 'd.result + " " + d.cleaned.deletedBlobs')" "ok 22"
+contains "bulk.mjs --table" "$(node "$BULK" --table "$B/results/bulk-3x5.json" "$B/results/none.json")" "3x5           18          4"
+# The marker line of every bulk request reaches the log (what `wrangler tail` matches on).
+contains "bulk requests are logged with the marker" "$(cat "$TMP/wrangler.log")" '"bulk":"commit","files":18,"manifests":4'
+cat > "$B/tail.jsonl" <<'TAIL'
+{
+  "outcome": "ok",
+  "event": { "request": { "url": "https://example.invalid/x/bulk-init", "method": "POST" } },
+  "logs": [{ "message": ["{\"bulk\":\"init\",\"files\":512,\"manifests\":9,\"requestBytes\":158000,\"status\":200}"], "level": "log" }],
+  "cpuTime": 41,
+  "wallTime": 97
+}
+{ "outcome": "exceededCpu", "event": { "request": { "url": "https://example.invalid/x/bulk-commit" } }, "logs": [], "cpuTime": 12, "wallTime": 30 }
+{ "outcome": "ok", "event": { "request": { "url": "https://example.invalid/v2/" } }, "logs": [], "cpuTime": 1, "wallTime": 1 }
+TAIL
+TAIL_OUT="$(node "$BULK" --summarize-tail "$B/tail.jsonl")"
+contains "bulk.mjs --summarize-tail: logged request" "$TAIL_OUT" "init    512    9          158000    200     ok              41       97"
+contains "bulk.mjs --summarize-tail: killed request" "$TAIL_OUT" "exceededCpu"
+check "bulk.mjs --summarize-tail: only bulk requests" "$(printf '%s\n' "$TAIL_OUT" | grep -c 'init\|commit')" "2"
+if [ -n "${KEEP_REPORTS:-}" ]; then mkdir -p "$KEEP_REPORTS" && cp "$B"/results/*.json "$KEEP_REPORTS"/; fi
+
 echo "== CHALLENGE_MODE and BLOB_HEAD_MODE"
 stop
 start --var CHALLENGE_MODE:bearer+basic --var BLOB_HEAD_MODE:redirect

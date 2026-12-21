@@ -1,5 +1,6 @@
 /** The `/x/` admin API: raw bucket operations for the scripts, and the experiments. */
 import { presignPut, presignRead, sha256HexToBase64 } from "../../../src/core/presign";
+import { handleBulk } from "./bulk";
 import { runExperiment } from "./experiments/index";
 import { type Env, HttpError, fromHex, json, toHex } from "./http";
 
@@ -158,6 +159,9 @@ export async function handleAdmin(request: Request, env: Env, path: string): Pro
   if (request.method !== "POST") {
     return json({ error: "method_not_allowed", message: "Use POST." }, 405, { Allow: "POST" });
   }
+  // The bulk endpoints read the body themselves: they measure and limit its size in bytes.
+  if (path === "/x/bulk-init") return handleBulk(request, env, "init");
+  if (path === "/x/bulk-commit") return handleBulk(request, env, "commit");
   let body: Body = {};
   const text = await request.text();
   if (text.trim() !== "") {
