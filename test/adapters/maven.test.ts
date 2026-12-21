@@ -533,3 +533,56 @@ describe("URLs and snippets", () => {
     expect(adapter.clientConfig(BASE, "shop:x", [])[2]?.body).toContain("com.acme:sdk:1.0.0");
   });
 });
+
+describe("Gradle snippets", () => {
+  const gradle = (token: string | null) =>
+    adapter
+      .clientConfig(BASE, token, ["com.acme:sdk"])
+      .filter((s) => s.filename === "build.gradle.kts");
+
+  it("makes the registry exclusive for the group, with credentials", () => {
+    const [plain, env] = gradle("shop:secret");
+    expect(plain?.body).toBe(
+      "repositories {\n" +
+        "    mavenCentral()\n" +
+        "    exclusiveContent {\n" +
+        "        forRepository {\n" +
+        "            maven {\n" +
+        '                name = "sreg"\n' +
+        `                url = uri("${BASE}/maven")\n` +
+        "                credentials {\n" +
+        '                    username = "shop"\n' +
+        '                    password = "secret"\n' +
+        "                }\n" +
+        "            }\n" +
+        "        }\n" +
+        '        filter { includeGroup("com.acme") }\n' +
+        "    }\n" +
+        "}\n\n" +
+        "dependencies {\n" +
+        '    implementation("com.acme:sdk:1.0.0")\n' +
+        "}\n",
+    );
+    expect(env?.body).toContain('username = System.getenv("REGISTRY_LOGIN")');
+    expect(env?.body).toContain('filter { includeGroup("com.acme") }');
+    expect(env?.body).not.toContain("dependencies");
+  });
+
+  it("makes the public entry point exclusive without credentials", () => {
+    const [snippet] = gradle(null);
+    expect(snippet?.body).toContain('name = "sreg-public"');
+    expect(snippet?.body).toContain("exclusiveContent");
+    expect(snippet?.body).toContain('includeGroup("com.acme")');
+    expect(snippet?.body).not.toContain("credentials");
+  });
+
+  it("tells Maven users to pin exact versions under a verified groupId", () => {
+    for (const token of ["shop:secret", null]) {
+      const pom = adapter
+        .clientConfig(BASE, token, ["com.acme:sdk"])
+        .find((s) => s.filename === "pom.xml");
+      expect(pom?.description).toContain("exact versions (no ranges)");
+      expect(pom?.description).toContain("verified");
+    }
+  });
+});
