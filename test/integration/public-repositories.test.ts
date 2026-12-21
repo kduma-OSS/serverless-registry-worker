@@ -84,6 +84,7 @@ describe("the public repositories API", () => {
       name: "Scratch",
       hosts: ["scratch.example.com"],
       grants: [],
+      group_display: "off",
       migrationIssues: [],
     });
     const again = await call("POST", "/api/v2/public-repositories", {

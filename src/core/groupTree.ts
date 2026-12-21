@@ -5,7 +5,13 @@
  */
 
 import type { Eco } from "../adapters/types";
-import { childrenOf, groupOf, packageGroupKey, type PackageGroups } from "./groups";
+import {
+  childrenOf,
+  groupOf,
+  packageGroupKey,
+  type GroupDisplay,
+  type PackageGroups,
+} from "./groups";
 
 /** What the tree needs to know about a package. */
 export interface GroupedPackage {
@@ -34,6 +40,11 @@ export interface GroupNode<T extends GroupedPackage> {
 export interface GroupTree<T extends GroupedPackage> {
   /** The packages in no group. */
   ungrouped: T[];
+  /**
+   * The packages of a group that {@link simplifyTree} took away: listed first, without a
+   * heading. Never set together with `ungrouped`.
+   */
+  loose: T[];
   roots: GroupNode<T>[];
 }
 
@@ -83,7 +94,63 @@ export function groupTree<T extends GroupedPackage>(
     });
   const roots = build(null, []);
   if (options.keepEmpty !== true && roots.length === 0) return null;
-  return { ungrouped, roots };
+  return { ungrouped, loose: [], roots };
+}
+
+/** Joins the names of merged groups. */
+const PATH_SEPARATOR = " › ";
+
+/** Merges a group that holds nothing but one subgroup with it; `above` is the new chain. */
+function mergeChains<T extends GroupedPackage>(node: GroupNode<T>, above: string[]): GroupNode<T> {
+  let at = node;
+  let only = at.children[0];
+  while (at.packages.length === 0 && at.children.length === 1 && only !== undefined) {
+    at = {
+      ...only,
+      name: `${at.name}${PATH_SEPARATOR}${only.name}`,
+      collapsed: at.collapsed || only.collapsed,
+    };
+    only = at.children[0];
+  }
+  const chain = [...above, at.id];
+  return { ...at, chain, children: at.children.map((child) => mergeChains(child, chain)) };
+}
+
+/**
+ * The tree without the levels that tell its reader nothing; `null` when no group is left.
+ *
+ * 1. While everything is in one top group, that group goes and what is in it moves up; its own
+ *    packages become `loose`.
+ * 2. Of the groups that stay, one that holds nothing but a single subgroup is merged with it
+ *    into "A › B", with the id of the innermost one (collapsed when any of them is).
+ */
+export function simplifyTree<T extends GroupedPackage>(tree: GroupTree<T>): GroupTree<T> | null {
+  let { loose, roots } = tree;
+  let [only] = roots;
+  while (
+    tree.ungrouped.length === 0 &&
+    loose.length === 0 &&
+    roots.length === 1 &&
+    only !== undefined
+  ) {
+    loose = only.packages;
+    roots = only.children;
+    [only] = roots;
+  }
+  if (roots.length === 0) return null;
+  return { ungrouped: tree.ungrouped, loose, roots: roots.map((node) => mergeChains(node, [])) };
+}
+
+/** The tree a reader's list shows with this display; `null` for a plain list. */
+export function displayTree<T extends GroupedPackage>(
+  state: PackageGroups,
+  packages: readonly T[],
+  display: GroupDisplay,
+  options: GroupTreeOptions = {},
+): GroupTree<T> | null {
+  if (display === "off") return null;
+  const tree = groupTree(state, packages, options);
+  return tree === null || display === "full" ? tree : simplifyTree(tree);
 }
 
 /** The groups above a package in a tree, from the top down; empty when it is in none of them. */

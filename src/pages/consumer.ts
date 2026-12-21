@@ -11,8 +11,13 @@
  */
 
 import type { Eco } from "../adapters/types";
-import { groupTree, type GroupNode, type GroupTree } from "../core/groupTree";
-import { isPackageHidden, packageGroupKey, type PackageGroups } from "../core/groups";
+import { displayTree, type GroupNode, type GroupTree } from "../core/groupTree";
+import {
+  isPackageHidden,
+  packageGroupKey,
+  type GroupDisplay,
+  type PackageGroups,
+} from "../core/groups";
 import type { PackageSummary } from "../core/packages";
 import { sortPackages } from "../core/sort";
 import { ECO_NAMES, ecoBadge, packageHref, plural } from "./catalog";
@@ -219,6 +224,8 @@ export interface Organize {
 export interface ListOptions {
   /** Split the list by these groups. */
   groups?: PackageGroups;
+  /** How much of the groups to show; default `full`. Hidden packages are left out in any case. */
+  display?: GroupDisplay;
   /** Keep groups without packages (the admin sees them to fill them). */
   keepEmptyGroups?: boolean;
   /** Show the hidden groups (and the packages in them) too; the admin asks for it. */
@@ -267,7 +274,10 @@ export function packageList(
   const split =
     state === undefined
       ? null
-      : groupTree(state, sorted, { keepEmpty: options.keepEmptyGroups === true, showHidden });
+      : displayTree(state, sorted, options.display ?? "full", {
+          keepEmpty: options.keepEmptyGroups === true,
+          showHidden,
+        });
   let list: SafeHtml;
   let choices: FilterChoice[] = [];
   // Packages a consumer sees only because they are public: apart, after its own.
@@ -311,8 +321,15 @@ ${publicSection}
 ${split.ungrouped.map((view) => row(view, rowActions, [UNGROUPED], select, badges))}
 </ul>
 </details>`;
+    // The packages of a group the simplified tree left out: rows without a heading, first.
+    const loose =
+      split.loose.length === 0
+        ? ""
+        : markup`<ul class="pkg-list">
+${split.loose.map((view) => rowOf(view, []))}
+</ul>`;
     list = markup`<div class="pkg-grouped" data-pkg-list>
-${ungrouped}
+${ungrouped}${loose}
 ${split.roots.map((node) => groupSection(node, rowOf))}
 ${publicSection}
 </div>`;

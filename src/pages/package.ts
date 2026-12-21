@@ -61,6 +61,14 @@ export interface PackagePageData extends PackageDetails {
    * the groups above the package, and an admin can move the package.
    */
   groups?: { state: PackageGroups; key: string; current: string | null };
+  /** The groups of the breadcrumb as the viewer's list shows them, instead of those of `groups`. */
+  trail?: readonly GroupCrumb[];
+}
+
+/** A group in the breadcrumb of a package or version page. */
+export interface GroupCrumb {
+  label: string;
+  href: string;
 }
 
 type Version = PackageView["versions"][number];
@@ -228,7 +236,7 @@ export function groupCrumbs(
   groups: { state: PackageGroups; current: string | null } | undefined,
   admin: boolean,
   home: string,
-): { label: string; href: string }[] {
+): GroupCrumb[] {
   if (groups === undefined || groups.current === null) return [];
   const { state, current } = groups;
   if (!admin && isGroupHidden(state, current)) return [];
@@ -275,7 +283,7 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
     markup`<div class="catalog">
 ${breadcrumbs([
   { label: "Packages", href: home },
-  ...groupCrumbs(data.groups, admin, home),
+  ...(data.trail ?? groupCrumbs(data.groups, admin, home)),
   { label: view.name },
 ])}
 <header class="pkg-header">

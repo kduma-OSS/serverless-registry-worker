@@ -184,7 +184,7 @@
     roles: function (form) {
       return { roles: rolesOf(form) };
     },
-    // A public registry's name and hosts, separated by spaces or commas.
+    // A public registry's name, its hosts (separated by spaces or commas) and group display.
     repository: function (form) {
       return {
         name: value(form, "name"),
@@ -193,7 +193,12 @@
           .filter(function (host) {
             return host !== "";
           }),
+        group_display: checked(form, "group_display"),
       };
+    },
+    // How much of the package groups the default public registry shows.
+    display: function (form) {
+      return { group_display: checked(form, "group_display") };
     },
     expire: function (form) {
       const expires = value(form, "expires");
@@ -689,7 +694,7 @@
 // The group and the groups above it are opened, however they are collapsed, and scrolled to.
 (function () {
   const page = document.body.getAttribute("data-page");
-  if (page !== "packages") return;
+  if (page !== "packages" && page !== "site") return;
 
   function openTarget() {
     const id = window.location.hash.slice(1);

@@ -31,7 +31,7 @@ to `/api/v2` in Worker 0.6.0 answer `410 gone` on `/api/v1` immediately (1.1).
 - **What is in `/api/v2`.** Worker 0.6.0 moved the operations that manage grants, because
   their shape changed with the shared grant syntax (5.1): `GET` and `POST /api/v2/credentials`,
   `GET`, `PATCH` and `DELETE /api/v2/credentials/<project>` (6.12 to 6.16), `GET`, `PUT` and
-  `DELETE /api/v2/public-access` (6.24, 6.25, 6.25.1) and `GET` and `POST
+  `DELETE /api/v2/public-access` (6.24, 6.25, 6.25.1; its `PATCH`, 6.25.2, never existed in `/api/v1`) and `GET` and `POST
 /api/v2/public-repositories`, `GET`, `PATCH` and `DELETE /api/v2/public-repositories/<id>`
   (6.26 to 6.30). They keep the request and response shapes of 0.5.0 and add `migrationIssues`
   (5.4). Everything else stays in `/api/v1`: the secrets of a credential
@@ -711,7 +711,12 @@ interface PublicAccess {
   grants: Grant[]; // the public grants (6.24); [] = public access is off
   dependencies: PublicDependency[]; // what the public versions depend on (6.24)
   migrationIssues: MigrationIssue[]; // /api/v2 only (5.4)
+  group_display: GroupDisplay; // the package groups the default public registry shows; default "off"
 }
+
+// How much of the panel's package groups a list of packages shows (spec, "Package groups"):
+// none, the whole tree, or the tree without the levels that say nothing.
+type GroupDisplay = "off" | "full" | "simplified";
 
 interface PublicDependency {
   eco: Eco;
@@ -1280,6 +1285,7 @@ a `GET` response can be sent back after editing its grants, like `dependencies`.
 | GET    | `/api/v2/public-access`                                    | `admin`                           | 6.24    |
 | PUT    | `/api/v2/public-access`                                    | `admin`                           | 6.25    |
 | DELETE | `/api/v2/public-access`                                    | `admin`                           | 6.25.1  |
+| PATCH  | `/api/v2/public-access`                                    | `admin`                           | 6.25.2  |
 | GET    | `/api/v2/public-repositories`                              | `admin`                           | 6.26    |
 | POST   | `/api/v2/public-repositories`                              | `admin`                           | 6.27    |
 | GET    | `/api/v2/public-repositories/<id>`                         | `admin`                           | 6.28    |
@@ -1287,7 +1293,8 @@ a `GET` response can be sent back after editing its grants, like `dependencies`.
 | DELETE | `/api/v2/public-repositories/<id>`                         | `admin`                           | 6.30    |
 
 Rows 6.12 to 6.16 and 6.24 to 6.30 are `/api/v2` paths: the same method and path under
-`/api/v1` answers `410 gone` (1.1). Every other row is `/api/v1`.
+`/api/v1` answers `410 gone` (1.1), except the `PATCH` of 6.25.2, which is new in `/api/v2`
+(`404`). Every other row is `/api/v1`.
 
 ### 6.1 Auth entry identifiers
 
@@ -2587,9 +2594,14 @@ versions depend on:
       "missing": ["1.4.0", "1.1.0"]
     }
   ],
-  "migrationIssues": []
+  "migrationIssues": [],
+  "group_display": "off"
 }
 ```
+
+`group_display` is how much of the package groups the public package list and the public pages
+of this host show to anyone. It is presentation only: no protocol and no other response knows
+about the groups.
 
 `constraints` are the dependency constraints of the manifests, in the native syntax of their
 ecosystem (5.3), not grant expressions. The panel's "Add to public" turns them into proposed
@@ -2625,6 +2637,8 @@ Role `admin`. Replaces the public grants.
 defaults to `false`; the Worker stores it explicitly. One invalid grant rejects the whole
 request (section 4; the `role` of the error is `read`). `dependencies` and `migrationIssues`
 are accepted and ignored, so a `GET` response can be sent back after editing its grants;
+`group_display` (optional) is `off`, `full` or `simplified` (anything else is `400`), and is kept
+as it is when absent;
 `resolveMigrationIssues` drops issues by id (5.4), and a `narrowed` issue whose `result` grant
 is not in `grants` after the write is dropped automatically; the type of
 `resolveMigrationIssues` is always checked (anything but an array of strings is `400`,
@@ -2637,12 +2651,19 @@ Response `200`: the new `PublicAccess` (6.24). Errors: `400 invalid_request`.
 
 ### 6.25.1 `DELETE /api/v2/public-access`
 
-Role `admin`. No body. Removes every public grant, which turns the default public registry off:
+Role `admin`. No body. Removes every public grant (`group_display` stays), which turns the default public registry off:
 every `/public/…` path of this host answers `404`. The public repositories (6.26) are not
 affected. It is idempotent: when the default registry is off already it answers the same.
 Response `200`: the resulting `PublicAccess` (`grants: []`, `dependencies: []`, and
 `migrationIssues`: the `narrowed` issues drop with their grants, the `unsupported` ones stay,
 5.4).
+
+### 6.25.2 `PATCH /api/v2/public-access`
+
+Role `admin`. Sets how much of the package groups the default public registry shows, without
+touching its grants: `{ "group_display": "off" | "full" | "simplified" }`. The field is required
+and any other is `400 invalid_request`. It works while the bucket check fails. Response `200`: the
+resulting `PublicAccess` (6.24). Errors: `400 invalid_request`.
 
 ### 6.26 `GET /api/v2/public-repositories`
 
@@ -2656,6 +2677,7 @@ Role `admin`. The public repositories on domains of their own (13.3), sorted by 
       "name": "Acme SDK",
       "hosts": ["sdk.example.com"],
       "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": false }],
+      "group_display": "off",
       "migrationIssues": []
     }
   ]
@@ -2668,14 +2690,15 @@ interface PublicRepository {
   name: string; // 1 to 60 characters; default the id
   hosts: string[]; // 1 to 10 lower-case host names (a port only for local development)
   grants: Grant[]; // like the public grants (6.25): `transitive` defaults to false
+  group_display: GroupDisplay; // the package groups its pages show (6.24); default "off"
   migrationIssues: MigrationIssue[]; // of this repository (5.4); the role is "read"
 }
 ```
 
 ### 6.27 `POST /api/v2/public-repositories`
 
-Role `admin`. Creates a public repository: `id` and `hosts` are required, `name` and `grants`
-optional (default the id and `[]`; the grants are validated as in 6.25, an invalid one rejects
+Role `admin`. Creates a public repository: `id` and `hosts` are required, `name`, `grants`
+and `group_display` optional (default the id, `[]` and `off`; the grants are validated as in 6.25, an invalid one rejects
 the request); `dependencies` and `migrationIssues` are accepted and ignored, and so are the
 ids in `resolveMigrationIssues` (a new repository has no issues), but its type is checked:
 anything but an array of strings is `400`. A host is a bare
@@ -2694,7 +2717,7 @@ Role `admin`. Response `200`: `{ "repository", "dependencies" }` as in 6.27. Err
 
 ### 6.29 `PATCH /api/v2/public-repositories/<id>`
 
-Role `admin`. Replaces the fields given of `name`, `hosts` and `grants` (validated as in
+Role `admin`. Replaces the fields given of `name`, `hosts`, `grants` and `group_display` (validated as in
 6.27, an invalid grant rejects the whole request); `id` cannot change, `dependencies` and an
 echoed `migrationIssues` are ignored, `resolveMigrationIssues` drops issues of this repository
 by id (5.4; a `narrowed` issue whose `result` grant is not in the repository's `grants` after the

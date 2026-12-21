@@ -85,6 +85,7 @@ function grantsTab(credential: Credential, extra: Partial<CredentialPageData> = 
 function registry(extra: Partial<RegistryPageData> = {}): string {
   return publicRegistryPage(ctx, {
     grants: [],
+    groupDisplay: "off",
     migrationIssues: [],
     dependencies: [],
     ecosystems: ["composer", "npm"],
@@ -99,6 +100,7 @@ const repository = (migrationIssues: MigrationIssue[] = []) => ({
   name: "Acme SDK",
   hosts: ["sdk.example.com"],
   grants: [{ eco: "npm" as const, package: "@acme/sdk", versions: "1.*", transitive: false }],
+  group_display: "off" as const,
   migrationIssues,
 });
 

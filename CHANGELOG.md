@@ -8,6 +8,16 @@ out breaking changes and changes that require a data migration in their own sect
 
 ## [Unreleased]
 
+### Added
+
+- A public registry can show the package groups in its list and in the breadcrumbs of its
+  pages: **Settings** of each registry under **Public** has "Package groups" with Off (the
+  default, as before), Full tree and Simplified. Simplified leaves out a single group around
+  everything and joins a group that holds only one other group with it ("A › B").
+- `group_display` (`off`, `full` or `simplified`) in `/api/v2/public-access` and
+  `/api/v2/public-repositories`, and `PATCH /api/v2/public-access`, which sets it without
+  sending the grants.
+
 ## [0.6.2] - 2026-12-17
 
 ### Added
