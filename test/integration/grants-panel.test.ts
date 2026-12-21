@@ -27,7 +27,7 @@ beforeAll(async () => {
     });
     expect(res.status).toBe(201);
   }
-  const created = await call("POST", "/api/v1/credentials", {
+  const created = await call("POST", "/api/v2/credentials", {
     token: admin,
     body: {
       project: "gpanel-reader",

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ADAPTERS, enabledAdapters, getAdapter, validateRange } from "../../src/adapters/index";
 import { placeholderAdapter } from "../../src/adapters/placeholder";
-import { ECOS, type PublishInit } from "../../src/adapters/types";
+import { ECOS, type Eco, type PublishInit } from "../../src/adapters/types";
 import { ValidationError } from "../../src/core/errors";
 
 describe("ADAPTERS", () => {
@@ -11,6 +11,75 @@ describe("ADAPTERS", () => {
       expect(ADAPTERS[eco]).toBe(ADAPTERS[eco]);
     }
     expect(Object.keys(ADAPTERS)).toEqual([...ECOS]);
+  });
+});
+
+describe("native read methods", () => {
+  const mavenFiles = [
+    "/maven-metadata.xml",
+    "/1.0.0/sdk-1.0.0.aar",
+    "/1.0.0/sdk-1.0.0.jar",
+    "/1.0.0/sdk-1.0.0.pom",
+    "/1.0.0/sdk-1.0.0.module",
+    "/1.0.0/sdk-1.0.0-sources.jar",
+  ];
+  const paths: Record<Eco, string[]> = {
+    composer: [
+      "/packages.json",
+      "/p2/acme/sdk.json",
+      "/p2/acme/sdk~dev.json",
+      "/dist/acme/sdk/1.0.0.zip",
+    ],
+    npm: [
+      "/-/ping",
+      "/-/whoami",
+      "/@acme%2fsdk",
+      "/@acme/sdk/1.0.0",
+      "/@acme/sdk/latest",
+      "/@acme/sdk/-/sdk-1.0.0.tgz",
+    ],
+    cargo: ["/index/config.json", "/index/ac/me/acme", "/api/v1/crates/acme", "/dl/acme/1.0.0"],
+    generic: [
+      "/",
+      "/sdk",
+      "/sdk/latest",
+      "/sdk/1.0.0",
+      "/sdk/1.0.0/sdk.zip",
+      "/sdk/1.0.0/-/download",
+      "/sdk/latest/-/download?label=os:linux",
+    ],
+    nuget: [
+      "/index.json",
+      "/search?q=sdk",
+      "/registration/sdk/index.json",
+      "/flat/sdk/index.json",
+      "/flat/sdk/1.0.0/sdk.nuspec",
+      "/flat/sdk/1.0.0/sdk.1.0.0.nupkg",
+      "/flat/sdk/1.0.0/sdk.1.0.0.nupkg.sha512",
+    ],
+    swift: [
+      "/identifiers?url=https://github.com/acme/sdk",
+      "/acme/sdk",
+      "/acme/sdk/1.0.0",
+      "/acme/sdk/1.0.0.zip",
+      "/acme/sdk/1.0.0/Package.swift",
+      "/acme/sdk/1.0.0/Package.swift?swift-version=5.9",
+    ],
+    maven: mavenFiles.flatMap((file) =>
+      ["", ".sha1", ".md5", ".sha256", ".sha512"].map((ext) => `/com/acme/sdk${file}${ext}`),
+    ),
+  };
+
+  it.each(ECOS)("%s routes HEAD exactly like GET and rejects writes", (eco) => {
+    for (const path of paths[eco]) {
+      const url = new URL(`https://r.test/${eco}${path}`);
+      const route = (method: string) => ADAPTERS[eco].route(new Request(url, { method }), url);
+      const get = route("GET");
+      expect(get, path).not.toBeNull();
+      expect(route("HEAD"), path).toEqual(get);
+      expect(route("POST"), path).toBeNull();
+      expect(route("PUT"), path).toBeNull();
+    }
   });
 });
 

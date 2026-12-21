@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SafeHtml, escapeHtml, markup } from "../../src/pages/html";
+import source from "../../public/app.js?raw";
+import { SafeHtml, escapeHtml, inlineCode, markup, reasonSentence } from "../../src/pages/html";
 import { CONTENT_SECURITY_POLICY, htmlResponse, layout } from "../../src/pages/layout";
 
 describe("escapeHtml", () => {
@@ -73,5 +74,37 @@ describe("htmlResponse", () => {
     expect(res.headers.get("referrer-policy")).toBe("same-origin");
     expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(res.headers.get("x-extra")).toBe("1");
+  });
+});
+
+describe("inlineCode and reasonSentence", () => {
+  it("renders balanced backtick pairs as code and escapes everything", () => {
+    expect(inlineCode("it uses `!=`, <b>x</b> and `<i>`").value).toBe(
+      "it uses <code>!=</code>, &lt;b&gt;x&lt;/b&gt; and <code>&lt;i&gt;</code>",
+    );
+  });
+
+  it("keeps unbalanced and empty backticks literal", () => {
+    expect(inlineCode("a ` b").value).toBe("a ` b");
+    expect(inlineCode("`a` and `b").value).toBe("<code>a</code> and `b");
+    expect(inlineCode("a `` b").value).toBe("a `` b");
+  });
+
+  it("capitalises and ends a reason with a period", () => {
+    expect(reasonSentence("it uses `!=`")).toBe("It uses `!=`.");
+    expect(reasonSentence("Already done.")).toBe("Already done.");
+    expect(reasonSentence("")).toBe("");
+  });
+});
+
+describe("client-side error display", () => {
+  it("app.js showError builds nodes and never uses innerHTML", () => {
+    const body = source.slice(
+      source.indexOf("function showError"),
+      source.indexOf("// --- Forms sent by fetch"),
+    );
+    expect(body).toContain('document.createElement("code")');
+    expect(body).toContain("createTextNode");
+    expect(body).not.toContain("innerHTML");
   });
 });

@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { INSTALLATION_ID_KEY } from "../../src/core/bucket";
 import { SCHEMA_VERSION_KEY } from "../../src/core/migrate";
+import { SCHEMA_VERSION } from "../../src/version";
 import { INSTALLATION_MARKER_KEY, PACKAGES_META_KEY } from "../../src/core/storage";
 import { call, credential, ORIGIN, type ErrorBody } from "./helpers";
 
@@ -15,6 +16,8 @@ beforeEach(async () => {
 /** An installation that used another bucket: KV knows an id the bucket does not carry. */
 async function swapBucket(): Promise<void> {
   await env.AUTH.put(INSTALLATION_ID_KEY, "the-old-bucket");
+  // An installation that has an id has been migrated before: the gate lets its requests through.
+  await env.AUTH.put(SCHEMA_VERSION_KEY, String(SCHEMA_VERSION));
 }
 
 async function failure(res: Response): Promise<ErrorBody & { reason?: string }> {
@@ -42,6 +45,17 @@ describe("a bucket that is not the installation's own", () => {
     }
   });
 
+  it("does not treat /api/v2 paths as bucket routes", async () => {
+    const admin = await credential("root", "admin");
+    await swapBucket();
+    const v2 = await call("GET", "/api/v2/packages/npm/x", { token: admin });
+    expect(v2.status).toBe(404);
+    expect((await failure(v2)).error).toBe("not_found");
+    const v1 = await call("GET", "/api/v1/packages/npm/x", { token: admin });
+    expect(v1.status).toBe(503);
+    expect((await failure(v1)).error).toBe("bucket_mismatch");
+  });
+
   it("answers the native protocols with 503 too", async () => {
     await swapBucket();
     const res = await exports.default.fetch(new Request(`${ORIGIN}/composer/packages.json`));
@@ -53,7 +67,7 @@ describe("a bucket that is not the installation's own", () => {
     const admin = await credential("root", "admin");
     await swapBucket();
     expect((await call("GET", "/api/v1/whoami", { token: admin })).status).toBe(200);
-    expect((await call("GET", "/api/v1/credentials", { token: admin })).status).toBe(200);
+    expect((await call("GET", "/api/v2/credentials", { token: admin })).status).toBe(200);
     expect((await call("GET", "/api/v1/version")).status).toBe(200);
   });
 

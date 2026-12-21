@@ -3,10 +3,11 @@
  * with the `yank` (also for unyank) or `delete` role only what its grants of that role cover.
  */
 
-import { getAdapter } from "../adapters/index";
+import { ADAPTERS, getAdapter } from "../adapters/index";
+import { isEco } from "../adapters/types";
 import type { Env } from "../env";
 import { opRole, type AdminOp, type Identity, type Kind, type RoleGrants } from "./auth";
-import { coversAllVersions, isAllowed } from "./grants";
+import { compileGrants } from "./grants";
 
 /**
  * Whether roles and grants allow one yank, unyank or delete. `admin` may do all of them anywhere.
@@ -23,18 +24,23 @@ export function mayModify(
   if (roles.includes("admin")) return true;
   const role = opRole(op.op);
   if (!roles.includes(role)) return false;
-  const list = grants[role];
-  if (op.version === undefined) return coversAllVersions(list, op.eco, op.package);
+  // Grant evaluation does not depend on the ecosystem being enabled, so a whole-package delete is
+  // decided by the grants alone (the handler answers 404 for a disabled ecosystem, as before).
+  // A version still needs an enabled ecosystem, as before.
+  if (op.version === undefined) {
+    return isEco(op.eco) && compileGrants(grants[role], ADAPTERS[op.eco]).coversAll(op.package);
+  }
   const adapter = getAdapter(env, op.eco);
-  return adapter !== null && isAllowed(list, op.eco, op.package, op.version, adapter.satisfies);
+  if (adapter === null) return false;
+  // `op.version` may be raw (a path segment): the exact `=` form compares stored identities.
+  return compileGrants(grants[role], adapter).allows(op.package, op.version);
 }
 
 /**
- * Whether the caller of a yank, unyank or delete route may perform it. Every caller, login tokens
- * included, is checked against the credential's current roles and grants on each request: a token
- * approved earlier stops working when an administrator narrows the grants afterwards. The router
- * separately limits a login token to its approved operations. A token carrying `admin` may do
- * anything.
+ * Whether the caller of a yank, unyank or delete route may perform it. Every caller is checked
+ * against its CURRENT grants, a login token (`ops`) included: it was approved against the grants
+ * of that moment, and the router only checks that the operation is one it was approved for, so a
+ * grant narrowed in between still refuses it. A token carrying `admin` may do anything.
  */
 export function identityMayModify(
   env: Pick<Env, "ECOSYSTEMS">,

@@ -18,7 +18,9 @@ export type ErrorCode =
   | "rate_limited"
   | "internal_error"
   | "provider_unavailable"
-  | "bucket_mismatch";
+  | "bucket_mismatch"
+  | "migration_in_progress"
+  | "gone";
 
 /** HTTP status of every error code. */
 export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
@@ -41,6 +43,8 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   internal_error: 500,
   provider_unavailable: 503,
   bucket_mismatch: 503,
+  migration_in_progress: 503,
+  gone: 410,
 };
 
 const DEFAULT_MESSAGES: Readonly<Record<ErrorCode, string>> = {
@@ -63,6 +67,8 @@ const DEFAULT_MESSAGES: Readonly<Record<ErrorCode, string>> = {
   internal_error: "Internal error.",
   provider_unavailable: "The credential provider is unavailable.",
   bucket_mismatch: "The R2 bucket is not the one this registry used before.",
+  migration_in_progress: "The registry is migrating its data; try again in a moment.",
+  gone: "This operation has moved to a newer API version.",
 };
 
 /**

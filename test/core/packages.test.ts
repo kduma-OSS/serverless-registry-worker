@@ -101,8 +101,8 @@ describe("listPackages", () => {
     await seed(`${v}/other`, [["3.0.0", false]]);
     await seed(`${v}/hidden`, [["1.0.0", false]]);
     const reader = identity("read", [
-      { eco: "composer", package: `${v}/sdk`, versions: "^2.0" },
-      { eco: "composer", package: `${v}/other`, versions: "^1.0" },
+      { eco: "composer", package: `${v}/sdk`, versions: "2.*" },
+      { eco: "composer", package: `${v}/other`, versions: "1.*" },
     ]);
     const { packages } = await listPackages(env, reader);
     expect(packages.map((p) => [p.name, p.versions.map((x) => x.version)])).toEqual([
@@ -147,7 +147,7 @@ describe("listPackageSummaries", () => {
       ["2.1.0", false],
     ]);
     await seed(`${v}/hidden`, [["1.0.0", false]]);
-    const reader = identity("read", [{ eco: "composer", package: `${v}/sdk`, versions: "^2.0" }]);
+    const reader = identity("read", [{ eco: "composer", package: `${v}/sdk`, versions: "2.*" }]);
     expect(await listPackageSummaries(env, reader)).toEqual([
       {
         eco: "composer",
@@ -179,7 +179,7 @@ describe("getPackage", () => {
     const v = vendor();
     await seed(`${v}/sdk`, [["1.0.0", false]]);
     const none = identity("read", [{ eco: "composer", package: "other/*", versions: "*" }]);
-    const range = identity("read", [{ eco: "composer", package: `${v}/sdk`, versions: "^2.0" }]);
+    const range = identity("read", [{ eco: "composer", package: `${v}/sdk`, versions: "2.*" }]);
     expect(await code(getPackage(env, none, "composer", `${v}/sdk`))).toBe("not_found");
     expect(await code(getPackage(env, range, "composer", `${v}/sdk`))).toBe("not_found");
     expect(await code(getPackage(env, identity("admin"), "composer", `${v}/missing`))).toBe(
@@ -231,7 +231,7 @@ describe("dependencies of read entries", () => {
 
   it("follows only the versions the transitive grant covers", async () => {
     const v = await graph();
-    const reader = identity("read", [{ eco: "composer", package: `${v}/a`, versions: "^2.0" }]);
+    const reader = identity("read", [{ eco: "composer", package: `${v}/a`, versions: "2.*" }]);
     const view = await getPackage(env, reader, "composer", `${v}/a`);
     expect(view.dependencies).toEqual([
       { name: `${v}/b`, constraints: ["^1.4"], versions: ["1.4.0"] },
@@ -242,8 +242,8 @@ describe("dependencies of read entries", () => {
   it("keeps explicitly granted packages in other entries' dependencies", async () => {
     const v = await graph();
     const reader = identity("read", [
-      { eco: "composer", package: `${v}/a`, versions: "^2.0" },
-      { eco: "composer", package: `${v}/b`, versions: "^2.0" },
+      { eco: "composer", package: `${v}/a`, versions: "2.*" },
+      { eco: "composer", package: `${v}/b`, versions: "2.*" },
     ]);
     const { packages } = await listPackages(env, reader);
     const mine = packages.filter((p) => p.name.startsWith(`${v}/`));
@@ -349,7 +349,7 @@ describe("case-insensitive names (nuget, swift)", () => {
     const swift = await getPackage(env, identity("admin"), "swift", `ACME.net${v.toUpperCase()}`);
     expect(swift.name).toBe(`acme.Net${v}`);
     // The highest version the caller may see decides.
-    const older = identity("read", [{ eco: "nuget", package: "acme.*", versions: "[1.0,2.0)" }]);
+    const older = identity("read", [{ eco: "nuget", package: "acme.*", versions: ">=1.0 <2.0" }]);
     expect((await getPackage(env, older, "nuget", `acme.${v}`)).name).toBe(`Acme.${v}`);
   });
 
@@ -496,8 +496,8 @@ describe("listPackageSummaries from the meta entries", () => {
       ["2.0.0", false],
     ]);
     const reader = identity("read", [
-      { eco: "composer", package: `${v}/sdk`, versions: "^2.0" },
-      { eco: "composer", package: `${v}/other`, versions: "^1.0" },
+      { eco: "composer", package: `${v}/sdk`, versions: "2.*" },
+      { eco: "composer", package: `${v}/other`, versions: "1.*" },
     ]);
     const spy = counting();
     const mine = (await listPackageSummaries(spy.env, reader)).filter((p) =>
@@ -556,5 +556,30 @@ describe("markPublicOnly", () => {
     ];
     const marked = markPublicOnly(identity, list);
     expect(marked.map((p) => p.publicOnly === true)).toEqual([false, true, false]);
+  });
+
+  it("compares by the expression: a prerelease is the identity's own only when its grant names it", async () => {
+    const { markPublicOnly } = await import("../../src/core/packages");
+    const identity = (versions: string) => ({
+      project: "shop",
+      roles: ["read" as const],
+      grants: {
+        read: [{ eco: "npm" as const, package: "@acme/ui", versions, transitive: false }],
+        publish: [],
+        yank: [],
+        delete: [],
+      },
+    });
+    const list: PackageSummary[] = [
+      {
+        eco: "npm" as const,
+        name: "@acme/ui",
+        versions: [{ version: "1.2.0-beta.1" }],
+        public: true,
+      },
+    ];
+    expect(markPublicOnly(identity("1.*"), list)[0]?.publicOnly).toBe(true);
+    expect(markPublicOnly(identity("1.* @pre"), list)[0]?.publicOnly).toBeUndefined();
+    expect(markPublicOnly(identity("1.2.0-beta.*"), list)[0]?.publicOnly).toBeUndefined();
   });
 });

@@ -82,7 +82,7 @@ describe("checkGrants: what each grant matches", () => {
       grant("acme/lib"),
       grant("acme/*"),
       grant("*"),
-      grant("acme/lib", "^1.1"),
+      grant("acme/lib", ">=1.1.0 <2.0.0"),
     ]);
     expect(result.grants).toEqual([
       { packages: 1, versions: 3 },
@@ -103,7 +103,7 @@ describe("checkGrants: what each grant matches", () => {
       [
         grant("ACME/Lib"),
         grant("@Acme/*", "*", { eco: "npm" }),
-        grant("Acme.Core", "[1.0,2.0)", { eco: "nuget" }),
+        grant("Acme.Core", "1.*", { eco: "nuget" }),
         grant("Acme-core", "*", { eco: "cargo" }),
       ],
       { role: "publish", graphs },
@@ -132,15 +132,15 @@ describe("checkGrants: what each grant matches", () => {
   });
 
   it("warns about a grant that matches no package or no version", async () => {
-    const result = await check([grant("acme/nope"), grant("acme/lib", "^9.0"), grant("acme/core")]);
+    const result = await check([grant("acme/nope"), grant("acme/lib", "9.*"), grant("acme/core")]);
     expect(result.warnings).toEqual([
       {
         code: "no_match",
         grant: 1,
         eco: "composer",
         package: "acme/lib",
-        constraint: "^9.0",
-        message: "The constraint ^9.0 matches no stored version of acme/lib.",
+        constraint: "9.*",
+        message: "The constraint 9.* matches no stored version of acme/lib.",
       },
       {
         code: "no_match",
@@ -157,7 +157,7 @@ describe("checkGrants: effective read access", () => {
   it("splits explicit and transitive versions and names what leads to them", async () => {
     const result = await check([
       grant("acme/app"),
-      grant("acme/lib", "1.2.0", { transitive: false }),
+      grant("acme/lib", "=1.2.0", { transitive: false }),
       grant("other/x"),
     ]);
     expect(result.packages).toEqual([
@@ -205,8 +205,8 @@ describe("checkGrants: effective read access", () => {
     const graph: DepsGraph = { ...COMPOSER, "other/z": { "1.0.0": { "acme/lib": "1.0.0" } } };
     const result = await check(
       [
-        grant("acme/app", "2.0.0"),
-        grant("acme/lib", "1.0.0", { transitive: false }),
+        grant("acme/app", "=2.0.0"),
+        grant("acme/lib", "=1.0.0", { transitive: false }),
         grant("other/z"),
       ],
       { graphs: composer(graph) },
@@ -221,7 +221,7 @@ describe("checkGrants: effective read access", () => {
       grant("acme/app", "*", { transitive: false }),
       grant("acme/lib", "*", { transitive: false, dependency: true }),
       grant("acme/core", "*", { transitive: false, dependency: true }),
-      grant("acme/core", "^1.0", { transitive: false }),
+      grant("acme/core", "1.*", { transitive: false }),
     ]);
     expect(result.packages.map((p) => [p.name, p.dependency])).toEqual([
       ["acme/app", false],
@@ -231,8 +231,8 @@ describe("checkGrants: effective read access", () => {
   });
 
   it("counts the public grants as explicit grants", async () => {
-    const result = await check([grant("acme/app", "2.0.0", { transitive: false })], {
-      publicGrants: [grant("acme/lib", "^1.1", { transitive: false }), grant("other/x")],
+    const result = await check([grant("acme/app", "=2.0.0", { transitive: false })], {
+      publicGrants: [grant("acme/lib", ">=1.1.0 <2.0.0", { transitive: false }), grant("other/x")],
     });
     expect(result.grants).toEqual([{ packages: 1, versions: 1 }]);
     expect(result.packages.map((p) => [p.name, p.explicit, p.transitive, p.via])).toEqual([
@@ -294,19 +294,19 @@ describe("checkGrants: warnings", () => {
     // An explicit grant of the dependency.
     let result = await check([
       grant("acme/app", "*", { transitive: false }),
-      grant("acme/lib", "1.2.0", { transitive: false }),
+      grant("acme/lib", "=1.2.0", { transitive: false }),
     ]);
     expect(codes(result)).toEqual(["unsatisfiable acme/util ^2.0"]);
 
     // The closure of another transitive grant.
     const graph: DepsGraph = { ...COMPOSER, "other/y": { "1.0.0": { "acme/lib": "1.1.0" } } };
-    result = await check([grant("acme/app", "2.0.0", { transitive: false }), grant("other/y")], {
+    result = await check([grant("acme/app", "=2.0.0", { transitive: false }), grant("other/y")], {
       graphs: composer(graph),
     });
     expect(codes(result)).toEqual([]);
 
     // A transitive grant has nothing to warn about.
-    result = await check([grant("acme/app", "2.0.0")]);
+    result = await check([grant("acme/app", "=2.0.0")]);
     expect(codes(result)).toEqual([]);
   });
 
@@ -315,7 +315,7 @@ describe("checkGrants: warnings", () => {
       ...COMPOSER,
       "acme/tool": { "1.0.0": { "acme/util": "^2.0" } },
     };
-    const result = await check([grant("acme/app", "1.0.0"), grant("acme/tool")], {
+    const result = await check([grant("acme/app", "=1.0.0"), grant("acme/tool")], {
       graphs: composer(graph),
     });
     expect(result.warnings).toEqual([
@@ -332,7 +332,7 @@ describe("checkGrants: warnings", () => {
 
   it("looks only at the versions the access reaches", async () => {
     // `acme/app` 2.0.0 does not depend on `acme/util`; 1.0.0 is not granted.
-    const result = await check([grant("acme/app", "2.0.0")]);
+    const result = await check([grant("acme/app", "=2.0.0")]);
     expect(codes(result)).toEqual([]);
   });
 
@@ -355,7 +355,7 @@ describe("checkGrants: warnings", () => {
 
   it("warns when every satisfying version of a dependency is yanked", async () => {
     const { calls, isYanked } = yanked(["acme/lib@1.2.0", "acme/lib@1.1.0"]);
-    const result = await check([grant("acme/app", "2.0.0")], { isYanked });
+    const result = await check([grant("acme/app", "=2.0.0")], { isYanked });
     // Highest first, all of them.
     expect(calls).toEqual(["acme/lib@1.2.0", "acme/lib@1.1.0"]);
     expect(result.warnings).toEqual([
@@ -373,7 +373,7 @@ describe("checkGrants: warnings", () => {
 
   it("stops at the highest version that is not yanked", async () => {
     const { calls, isYanked } = yanked(["acme/lib@1.1.0"]);
-    const result = await check([grant("acme/app", "2.0.0")], { isYanked });
+    const result = await check([grant("acme/app", "=2.0.0")], { isYanked });
     expect(calls).toEqual(["acme/lib@1.2.0"]);
     expect(result.warnings).toEqual([]);
   });
@@ -422,7 +422,7 @@ describe("checkGrants: warnings", () => {
 });
 
 describe("parseGrantCheckBody", () => {
-  const lib = { eco: "composer", package: "acme/lib", versions: "^1.0" };
+  const lib = { eco: "composer", package: "acme/lib", versions: "1.*" };
 
   it("defaults the role to read and include_public to false", () => {
     expect(parseGrantCheckBody({ grants: [lib] })).toEqual({

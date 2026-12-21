@@ -57,9 +57,9 @@ describe("the pure part of the picker", async () => {
     // npm folds case; cargo and maven compare as written.
     expect(picker.missing(existing, candidates, "*")).toEqual(candidates.slice(1));
     // Another versions value is another grant.
-    expect(picker.missing(existing, [candidates[0] as Candidate], "^1.0")).toEqual([candidates[0]]);
+    expect(picker.missing(existing, [candidates[0] as Candidate], "1.*")).toEqual([candidates[0]]);
     expect(
-      picker.missing([grant("npm", "@acme/sdk", "^1.0")], [candidates[0] as Candidate], " ^1.0 "),
+      picker.missing([grant("npm", "@acme/sdk", "1.*")], [candidates[0] as Candidate], " 1.* "),
     ).toEqual([]);
     expect(picker.missing([grant("cargo", "Core")], [{ eco: "cargo", name: "Core" }], "")).toEqual(
       [],
@@ -99,9 +99,9 @@ describe("the pure part of the picker", async () => {
         { code: "all_yanked", grant: 7, message: "d" },
       ],
     };
-    const grants = [grant("npm", "a"), grant("composer", "acme/*", "^1")];
+    const grants = [grant("npm", "a"), grant("composer", "acme/*", "1.*")];
     expect(picker.listWarnings(check, grants)).toEqual([
-      { code: "not_transitive", grant: 2, label: "composer:acme/*:^1", message: "b" },
+      { code: "not_transitive", grant: 2, label: "composer:acme/*:1.*", message: "b" },
       { code: "unsatisfiable", grant: null, label: null, message: "c" },
       { code: "all_yanked", grant: null, label: null, message: "d" },
     ]);
@@ -129,6 +129,7 @@ function credential(): Credential {
     yank_grants: [],
     delete_grants: [],
     include_public: false,
+    migrationIssues: [],
   };
 }
 
@@ -265,6 +266,7 @@ describe("the picker on the credential pages", () => {
       ecosystems: ["composer", "npm"],
       bases: ["https://packages.example.com/public"],
       dependenciesKnown: true,
+      migrationIssues: [],
     });
     expect(html).toContain("data-grants");
     for (const absent of [

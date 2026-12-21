@@ -38,7 +38,7 @@ async function createGhCredential(
   kind: "read" | "publish",
   secret: Record<string, unknown>,
 ): Promise<void> {
-  const res = await call("POST", "/api/v1/credentials", admin, {
+  const res = await call("POST", "/api/v2/credentials", admin, {
     project,
     kind,
     grants: [{ eco: "composer", package: "acme/*", versions: "*" }],
@@ -144,7 +144,7 @@ describe("the _ login", () => {
   });
 
   it("drops a deleted credential from the index", async () => {
-    const res = await call("DELETE", "/api/v1/credentials/gh-reader-two", admin);
+    const res = await call("DELETE", "/api/v2/credentials/gh-reader-two", admin);
     expect(res.status).toBe(200);
     expect(await env.AUTH.get("gh-repo:acme/*")).toBeNull();
     const whoami = await call("GET", "/api/v1/whoami", `_:gh.${jwt}`);
@@ -169,7 +169,7 @@ describe("the _ login", () => {
       `_:gh.${tools}`,
     );
     expect(reindex.status).toBe(200);
-    expect((await call("GET", "/api/v1/credentials", `_:gh.${tools}`)).status).toBe(200);
+    expect((await call("GET", "/api/v2/credentials", `_:gh.${tools}`)).status).toBe(200);
     expect((await yank(`gh-admin:gh.${tools}`)).status).toBe(200);
 
     // The routes that accept more than the admin role keep resolving a read credential, so an
@@ -189,7 +189,7 @@ describe("the _ login", () => {
       `_:gh.${jwt}`,
     );
     expect(res.status).toBe(401);
-    expect((await call("GET", "/api/v1/credentials", `_:gh.${jwt}`)).status).toBe(401);
+    expect((await call("GET", "/api/v2/credentials", `_:gh.${jwt}`)).status).toBe(401);
     // Naming the project reaches the credential, which then lacks the role.
     const named = await call(
       "POST",
@@ -201,7 +201,7 @@ describe("the _ login", () => {
 
   it("refuses to guess when two admin credentials match", async () => {
     const tools = await githubJwt("acme/tools");
-    const second = await call("POST", "/api/v1/credentials", admin, {
+    const second = await call("POST", "/api/v2/credentials", admin, {
       project: "gh-admin-two",
       kind: "admin",
       secret: { type: "gh", repository: "acme/tools" },
@@ -224,7 +224,7 @@ describe("the _ login", () => {
       `gh-admin-two:gh.${tools}`,
     );
     expect(named.status).toBe(200);
-    expect((await call("DELETE", "/api/v1/credentials/gh-admin-two", admin)).status).toBe(200);
+    expect((await call("DELETE", "/api/v2/credentials/gh-admin-two", admin)).status).toBe(200);
   });
 
   it("rejects _ with a key secret", async () => {

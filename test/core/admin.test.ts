@@ -580,11 +580,11 @@ describe("credentials", () => {
       {
         project,
         kind: "read",
-        grants: [{ eco: "composer", package: "acme/*", versions: "^1.0" }],
+        grants: [{ eco: "composer", package: "acme/*", versions: "1.*" }],
       },
       NOW,
     );
-    const grants = [{ eco: "composer", package: "acme/*", versions: "^1.0", transitive: true }];
+    const grants = [{ eco: "composer", package: "acme/*", versions: "1.*", transitive: true }];
     expect(res.credential).toEqual({
       project,
       include_public: false,
@@ -605,6 +605,7 @@ describe("credentials", () => {
       publish_grants: [],
       yank_grants: [],
       delete_grants: [],
+      migrationIssues: [],
     });
     expect(JSON.stringify(res)).not.toContain("sha256:");
     const parsed = parseToken(res.token ?? "");

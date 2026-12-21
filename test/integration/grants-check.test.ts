@@ -110,7 +110,9 @@ describe("POST /api/v1/grants/check: access and validation", () => {
 describe("POST /api/v1/grants/check: the analysis", () => {
   it("counts what each grant matches and what the access reaches", async () => {
     expect(
-      await result({ grants: [grant("gcheck/lib"), grant("gcheck/core", { versions: "^1.1" })] }),
+      await result({
+        grants: [grant("gcheck/lib"), grant("gcheck/core", { versions: ">=1.1.0 <2.0.0" })],
+      }),
     ).toEqual({
       grants: [
         { packages: 1, versions: 1 },
@@ -211,12 +213,12 @@ describe("POST /api/v1/grants/check: the analysis", () => {
 
   it("counts the public grants as explicit ones with include_public", async () => {
     await setPublicGrants(admin, [grant("gcheck/pub")]);
-    const repository = await call("POST", "/api/v1/public-repositories", {
+    const repository = await call("POST", "/api/v2/public-repositories", {
       token: admin,
       body: {
         id: "gcheck",
         hosts: ["gcheck.example.com"],
-        grants: [grant("gcheck/core", { versions: "1.0.0" })],
+        grants: [grant("gcheck/core", { versions: "=1.0.0" })],
       },
     });
     expect(repository.status).toBe(201);
