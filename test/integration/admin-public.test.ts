@@ -60,14 +60,17 @@ describe("/admin/public", () => {
       await call("GET", "/admin/public/default?tab=entry", { headers: { cookie: adminCookie } })
     ).text();
     expect(entry).toContain(`<code>${ORIGIN}/public/composer</code>`);
-    expect(html).toContain('<input type="hidden" name="versions" value="^1.0">');
+    expect(html).toContain(
+      '<input type="checkbox" name="versions" value="1.*" data-covers="1.0.0" checked>',
+    );
+    expect(html).toContain("covers <code>1.0.0</code>");
   });
 
   it("adds a dependency with Add to public, once", async () => {
     await writePublicGrants(env, [
       { eco: "composer", package: "acme/app", versions: "*", transitive: false },
     ]);
-    const fields = { eco: "composer", package: "acme/core", versions: "^1.0" };
+    const fields = { eco: "composer", package: "acme/core", versions: "1.*" };
     const first = await fetchForm(adminCookie, fields, ORIGIN);
     expect(first.status).toBe(303);
     expect(first.headers.get("location")).toBe("/admin/public/default?notice=added");
@@ -78,7 +81,7 @@ describe("/admin/public", () => {
       {
         eco: "composer",
         package: "acme/core",
-        versions: "^1.0",
+        versions: "1.*",
         transitive: false,
         dependency: true,
       },
@@ -98,7 +101,7 @@ describe("/admin/public", () => {
       ORIGIN,
     );
     expect(bad.status).toBe(400);
-    expect(await bad.text()).toContain("not a valid composer version constraint");
+    expect(await bad.text()).toContain("Grant <code>versions</code> is invalid");
     const cross = await fetchForm(
       adminCookie,
       { eco: "composer", package: "acme/core", versions: "*" },
@@ -108,7 +111,7 @@ describe("/admin/public", () => {
   });
 
   it("shows what a PUT saved, and ignores an unknown notice", async () => {
-    const put = await call("PUT", "/api/v1/public-access", {
+    const put = await call("PUT", "/api/v2/public-access", {
       headers: { cookie: adminCookie, "x-requested-with": "fetch" },
       body: { grants: [{ eco: "composer", package: "acme/saved" }] },
     });
@@ -121,6 +124,18 @@ describe("/admin/public", () => {
     expect(html).not.toContain('class="notice"');
   });
 
+  it("ignores a notice named like an Object.prototype key", async () => {
+    for (const notice of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      const res = await call("GET", `/admin/public/default?notice=${notice}`, {
+        headers: { cookie: adminCookie },
+      });
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).not.toContain('class="notice"');
+      expect(html).not.toContain("native code");
+    }
+  });
+
   it("still edits the grants while the bucket is not the installation's own", async () => {
     const previous = await env.AUTH.get(INSTALLATION_ID_KEY);
     await env.AUTH.put(INSTALLATION_ID_KEY, "another-bucket");
@@ -130,7 +145,7 @@ describe("/admin/public", () => {
       expect(res.status).toBe(200);
       const html = await res.text();
       expect(html).toContain("cannot be read");
-      expect(html).toContain('data-api-url="/api/v1/public-access"');
+      expect(html).toContain('data-api-url="/api/v2/public-access"');
     } finally {
       if (previous === null) await env.AUTH.delete(INSTALLATION_ID_KEY);
       else await env.AUTH.put(INSTALLATION_ID_KEY, previous);
@@ -149,7 +164,7 @@ describe("the list of public registries", () => {
     ).text();
     expect(list).toContain('<a href="/admin/public/default">Default</a>');
     expect(list).toContain("<td>1 grant</td>");
-    const off = await call("DELETE", "/api/v1/public-access", {
+    const off = await call("DELETE", "/api/v2/public-access", {
       headers: { cookie: adminCookie, "x-requested-with": "fetch" },
     });
     expect(off.status).toBe(200);
@@ -161,8 +176,8 @@ describe("the list of public registries", () => {
   });
 });
 
-describe("Make public", () => {
-  it("adds one dependency grant per constraint posted", async () => {
+describe("Add selected", () => {
+  it("adds nothing when one expression of the selection is not a proposal", async () => {
     await writePublicGrants(env, [
       { eco: "composer", package: "acme/app", versions: "*", transitive: false },
     ]);
@@ -174,13 +189,22 @@ describe("Make public", () => {
           origin: ORIGIN,
           "content-type": "application/x-www-form-urlencoded",
         },
-        body: "eco=composer&package=acme%2Fcore&versions=%5E1.0&versions=%5E1.2",
+        body: "eco=composer&package=acme%2Fcore&versions=1.*&versions=%3E%3D1.2.0%20%3C2.0.0",
         redirect: "manual",
       }),
     );
-    expect(res.status).toBe(303);
-    const grants = await readPublicGrants(env, { fresh: true });
-    expect(grants.map((g) => g.versions)).toEqual(["*", "^1.0", "^1.2"]);
-    expect(grants.slice(1).every((g) => g.dependency === true)).toBe(true);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("is not a current proposal");
+    expect((await readPublicGrants(env, { fresh: true })).map((g) => g.versions)).toEqual(["*"]);
+  });
+
+  it("refuses an empty selection instead of adding a * grant", async () => {
+    await writePublicGrants(env, [
+      { eco: "composer", package: "acme/app", versions: "*", transitive: false },
+    ]);
+    const res = await fetchForm(adminCookie, { eco: "composer", package: "acme/core" }, ORIGIN);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("Select at least one proposal to add.");
+    expect(await readPublicGrants(env, { fresh: true })).toHaveLength(1);
   });
 });

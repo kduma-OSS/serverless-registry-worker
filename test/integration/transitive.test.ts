@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { expand } from "../../src/adapters/composer/index";
-import { closureCacheUrl } from "../../src/core/closure";
+import { closureCacheUrl, closureGrantsHash } from "../../src/core/closure";
+import type { Grant } from "../../src/core/grants";
+import { identityOf } from "../records";
 import { call, credential, publishComposer } from "./helpers";
 
 interface Listed {
@@ -31,15 +33,23 @@ async function available(token: string): Promise<string[]> {
   return (await res.json<{ "available-packages": string[] }>())["available-packages"];
 }
 
-/** Whether a closure of the project is cached in `caches.default`. */
-async function cached(project: string): Promise<boolean> {
-  return (await caches.default.match(closureCacheUrl("composer", project))) !== undefined;
+/** The cache key of the closure of `project` read with these grants (docs/spec.md, caches). */
+async function closureUrl(project: string, grants: Grant[]): Promise<string> {
+  const identity = identityOf(project, "read", grants);
+  return closureCacheUrl("composer", project, await closureGrantsHash(identity, "composer"));
+}
+
+/** Whether a closure of the project for these grants is cached in `caches.default`. */
+async function cached(project: string, grants: Grant[]): Promise<boolean> {
+  return (await caches.default.match(await closureUrl(project, grants))) !== undefined;
 }
 
 /** Drops the cached closure of the project, as its expiry after 60 seconds would. */
-async function expire(project: string): Promise<void> {
-  await caches.default.delete(closureCacheUrl("composer", project));
+async function expire(project: string, grants: Grant[] = READER_GRANTS): Promise<void> {
+  await caches.default.delete(await closureUrl(project, grants));
 }
+
+const READER_GRANTS: Grant[] = [{ eco: "composer", package: "acme/a", versions: "*" }];
 
 async function dist(name: string, version: string, token: string): Promise<number> {
   return (await call("GET", `/composer/dist/${name}/${version}.zip`, { token })).status;
@@ -131,7 +141,7 @@ describe("transitive access in the package listing", () => {
 
 describe("transitive access after changes", () => {
   it("follows a grant change once the cached closure expires", async () => {
-    const created = await call("POST", "/api/v1/credentials", {
+    const created = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: {
         project: "transitive-switch",
@@ -142,21 +152,23 @@ describe("transitive access after changes", () => {
     expect(created.status).toBe(201);
     const { token } = await created.json<{ token: string }>();
     expect(await p2("acme/b", token)).toEqual(["1.4.0", "1.1.0"]);
-    expect(await cached("transitive-switch")).toBe(true);
+    expect(await cached("transitive-switch", READER_GRANTS)).toBe(true);
 
-    // A narrower transitive grant: the cached closure answers until it expires.
-    const narrowed = await call("PATCH", "/api/v1/credentials/transitive-switch", {
+    // A narrower transitive grant has another cache key: the old closure is not served.
+    const narrower: Grant[] = [{ eco: "composer", package: "acme/a", versions: "2.*" }];
+    const narrowed = await call("PATCH", "/api/v2/credentials/transitive-switch", {
       token: admin,
-      body: { grants: [{ eco: "composer", package: "acme/a", versions: "^2.0" }] },
+      body: { grants: narrower },
     });
     expect(narrowed.status).toBe(200);
-    expect(await cached("transitive-switch")).toBe(true);
-    expect(await p2("acme/b", token)).toEqual(["1.4.0", "1.1.0"]);
-    await expire("transitive-switch");
     expect(await p2("acme/b", token)).toBe(404);
+    expect(await cached("transitive-switch", narrower)).toBe(true);
+    // The closure of the old grants is still cached, but nothing reads it any more.
+    expect(await cached("transitive-switch", READER_GRANTS)).toBe(true);
+    await expire("transitive-switch");
 
     // Without a transitive grant no closure is consulted at all.
-    const patched = await call("PATCH", "/api/v1/credentials/transitive-switch", {
+    const patched = await call("PATCH", "/api/v2/credentials/transitive-switch", {
       token: admin,
       body: { grants: [{ eco: "composer", package: "acme/a", versions: "*", transitive: false }] },
     });

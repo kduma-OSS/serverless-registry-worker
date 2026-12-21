@@ -17,7 +17,7 @@ let yanker = "";
 let deleter = "";
 
 async function create(body: Record<string, unknown>): Promise<Response> {
-  return call("POST", "/api/v1/credentials", { token: admin, body });
+  return call("POST", "/api/v2/credentials", { token: admin, body });
 }
 
 const yankUrl = (name: string, version: string) =>
@@ -123,8 +123,8 @@ describe("yank with the yank role", () => {
       ["DELETE", versionUrl("acme/one", "1.0.0")],
       ["DELETE", packageUrl("acme/one")],
       ["POST", `${packageUrl("acme/one")}/reindex`, {}],
-      ["GET", "/api/v1/credentials"],
-      ["POST", "/api/v1/credentials", { project: "x", kind: "read" }],
+      ["GET", "/api/v2/credentials"],
+      ["POST", "/api/v2/credentials", { project: "x", kind: "read" }],
       ["POST", "/api/v1/publish/init", {}],
     ];
     for (const [method, path, body] of denied) {
@@ -160,7 +160,7 @@ describe("delete with the delete role", () => {
     const narrow = await create({
       project: "narrow-deleter",
       roles: ["delete"],
-      delete_grants: [{ eco: "composer", package: "acme/two", versions: "^1.0" }],
+      delete_grants: [{ eco: "composer", package: "acme/two", versions: "1.*" }],
       secret: { type: "key" },
     });
     const token = (await narrow.json<{ token: string }>()).token;
@@ -209,7 +209,7 @@ describe("listing for yank and delete credentials", () => {
 
 describe("editing the roles of a credential", () => {
   it("replaces the grants of one role without touching the others", async () => {
-    const res = await call("PATCH", "/api/v1/credentials/cleaner", {
+    const res = await call("PATCH", "/api/v2/credentials/cleaner", {
       token: admin,
       body: { yank_grants: [{ eco: "composer", package: "other/*", versions: "*" }] },
     });
@@ -228,7 +228,7 @@ describe("editing the roles of a credential", () => {
       secret: null,
     });
     expect(created.status).toBe(201);
-    const res = await call("PATCH", "/api/v1/credentials/to-trim", {
+    const res = await call("PATCH", "/api/v2/credentials/to-trim", {
       token: admin,
       body: { roles: ["read"] },
     });
@@ -447,7 +447,7 @@ describe("the panel for yank and delete accounts", () => {
 
   it("lists only the packages its grants cover on the home page", async () => {
     const cookie = await signIn(["yank"], {
-      yank_grants: [{ eco: "composer", package: "acme/panel", versions: "^1.0" }],
+      yank_grants: [{ eco: "composer", package: "acme/panel", versions: "1.*" }],
     });
     const home = await panel("/", cookie);
     expect(home.status).toBe(200);
@@ -459,7 +459,7 @@ describe("the panel for yank and delete accounts", () => {
 
   it("offers Yank on the covered versions only and no Delete or configuration", async () => {
     const cookie = await signIn(["yank"], {
-      yank_grants: [{ eco: "composer", package: "acme/panel", versions: "^1.0" }],
+      yank_grants: [{ eco: "composer", package: "acme/panel", versions: "1.*" }],
     });
     const res = await panel("/packages/composer/acme%2Fpanel", cookie);
     expect(res.status).toBe(200);
@@ -475,7 +475,7 @@ describe("the panel for yank and delete accounts", () => {
 
   it("yanks through the API with the session cookie, within the grants only", async () => {
     const cookie = await signIn(["yank"], {
-      yank_grants: [{ eco: "composer", package: "acme/panel", versions: "^1.0" }],
+      yank_grants: [{ eco: "composer", package: "acme/panel", versions: "1.*" }],
     });
     const yank = (version: string) =>
       panel(`/api/v1/packages/composer/acme%2Fpanel/${version}/yank`, cookie, {
@@ -492,7 +492,7 @@ describe("the panel for yank and delete accounts", () => {
 
   it("offers Delete package only with a grant for all versions", async () => {
     const narrow = await signIn(["delete"], {
-      delete_grants: [{ eco: "composer", package: "acme/panel", versions: "^1.0" }],
+      delete_grants: [{ eco: "composer", package: "acme/panel", versions: "1.*" }],
     });
     const some = await (await panel("/packages/composer/acme%2Fpanel", narrow)).text();
     expect(some).toContain("Delete acme/panel 1.1.0");
@@ -698,7 +698,7 @@ describe("unyank with the yank role", () => {
       const issued = await loginToken("unyank", "1.2.0");
       const other: Grant = { eco: "composer", package: "acme/else", versions: "*" };
       const patch = (grants: Grant[]) =>
-        call("PATCH", `/api/v1/credentials/${issued.project}`, {
+        call("PATCH", `/api/v2/credentials/${issued.project}`, {
           token: admin,
           body: { yank_grants: grants },
         });
@@ -724,7 +724,7 @@ describe("unyank with the yank role", () => {
       const issued = await loginToken("delete", "1.0.0", "acme/tokdel");
       const other: Grant = { eco: "composer", package: "acme/else", versions: "*" };
       const patch = (grants: Grant[]) =>
-        call("PATCH", `/api/v1/credentials/${issued.project}`, {
+        call("PATCH", `/api/v2/credentials/${issued.project}`, {
           token: admin,
           body: { delete_grants: grants },
         });

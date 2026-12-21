@@ -19,13 +19,22 @@
  * served from their R2 objects (inline archive routes).
  */
 
+import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
 import { sha256HexToBase64 } from "../../core/presign";
-import { isValidRange, parseVersion, satisfies } from "../../core/semver";
+import {
+  compareVersions as compareSemver,
+  isPrerelease,
+  isValidRange,
+  parseVersion,
+  prereleaseInfo,
+  satisfies,
+} from "../../core/semver";
 import { compareVersionStrings, fileKey, indexKey } from "../../core/storage";
 import {
   RawIndexBody,
   archiveFileOf,
+  isReadMethod,
   PUBLIC_PREFIX,
   rebaseFields,
   type Adapter,
@@ -573,7 +582,7 @@ function route(req: Request, url: URL): NativeRoute | null {
     if (req.method !== "POST") return null;
     return unsupported ?? { kind: "static", body: "", contentType: "text/plain; charset=utf-8" };
   }
-  if (req.method !== "GET") return null;
+  if (!isReadMethod(req.method)) return null;
   if (unsupported !== null) return unsupported;
   if (path === "/swift/identifiers") {
     const repository = url.searchParams.get("url")?.trim() ?? "";
@@ -812,5 +821,13 @@ export const swiftAdapter: Adapter = {
   validateRange: (constraint) => isValidRange(constraint, "npm"),
   validateVersion: validateSwiftVersion,
   compareVersions: compareVersionStrings,
+  isPrerelease,
+  prereleaseInfo,
+  compareGrantVersions: (a, b) => compareSemver(a, b),
+  translateLegacyVersions: (constraint) =>
+    translateSemverRange(constraint, "npm", {
+      eco: "swift",
+      validateVersion: validateSwiftVersion,
+    }),
   dependencies,
 };

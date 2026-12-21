@@ -18,7 +18,7 @@ import { ValidationError } from "./core/errors";
 import { foldCase } from "./core/grants";
 import { allDependencies, getPackage, type PackageView } from "./core/packages";
 import { withPublicGrants } from "./core/public";
-import { presignGet } from "./core/presign";
+import { presignRead } from "./core/presign";
 import { ownsManifest } from "./core/identity";
 import { fileKey, listManifests, readManifest } from "./core/storage";
 import type { Env } from "./env";
@@ -179,7 +179,7 @@ function attachment(file: string): string {
 }
 
 /**
- * A presigned `GET` URL (15 minutes) of one file of a version the identity may see; `null`
+ * A method-specific presigned URL (15 minutes) of one file of a version the identity may see; `null`
  * when the version or the file is not visible or does not exist. Works for every ecosystem:
  * the key comes from the storage layout, not the adapter.
  */
@@ -191,6 +191,7 @@ export async function downloadUrl(
   version: string,
   file: string,
   now: Date,
+  method: "GET" | "HEAD",
 ): Promise<string | null> {
   const adapter = getAdapter(env, eco);
   if (adapter === null || !hasRole(identity, "read", "admin") || version.includes("/")) return null;
@@ -201,7 +202,8 @@ export async function downloadUrl(
   const entry = manifest?.files.find((f) => f.name === file);
   if (manifest === null || entry === undefined) return null;
   if (!ownsManifest(adapter, stored, manifest, version)) return null;
-  const signed = await presignGet({
+  const signed = await presignRead({
+    method,
     ...presignConfig(env),
     key: fileKey(adapter.eco, manifest.name, manifest.version, entry.name),
     responseContentDisposition: attachment(entry.name),

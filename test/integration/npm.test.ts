@@ -2,7 +2,15 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sha256HexToBase64 } from "../../src/core/presign";
 import { stagingKey } from "../../src/core/storage";
-import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  sha256Hex,
+  type ErrorBody,
+  type InitResult,
+} from "./helpers";
 
 interface Packument {
   _id: string;
@@ -70,7 +78,7 @@ beforeAll(async () => {
   admin = await credential("npm-admin", "admin");
   ci = await credential("npm-ci", "publish", [{ eco: "npm", package: "@acme/*", versions: "*" }]);
   reader = await credential("npm-reader", "read", [
-    { eco: "npm", package: "@acme/sdk", versions: "^2.0" },
+    { eco: "npm", package: "@acme/sdk", versions: "2.*" },
   ]);
   const versions: [string, string, Record<string, unknown>][] = [
     ["@acme/sdk", "1.0.0", {}],
@@ -122,6 +130,30 @@ describe("npm publishing through the API", () => {
 });
 
 describe("npm native reads", () => {
+  it.each([
+    ["/npm/-/ping", 200],
+    ["/npm/-/whoami", 200],
+    ["/npm/@acme%2fsdk", 200],
+    ["/npm/%40acme%2Fsdk/2.0.0", 200],
+    ["/npm/@acme/sdk/latest", 200],
+    ["/npm/@acme/sdk/-/sdk-2.0.0.tgz", 302],
+    ["/npm/@acme%2fsdk/-/acme-sdk-2.0.0.tgz", 302],
+    ["/npm/@acme/http/-/http-1.1.0.tgz", 302],
+    ["/npm/@acme/sdk/-/sdk-1.0.0.tgz", 404],
+  ] as const)("matches GET for HEAD %s", async (path, status) => {
+    expect((await expectHeadParity(path, { token: reader })).status).toBe(status);
+  });
+
+  it("revalidates the filtered packument only for readers who can see it", async () => {
+    const path = "/npm/@acme%2fsdk";
+    const first = await call("GET", path, { token: reader });
+    const headers = { "if-none-match": first.headers.get("etag") ?? "" };
+    expect((await expectHeadParity(path, { token: reader, headers })).status).toBe(304);
+    expect((await expectHeadParity(path, { token: admin, headers })).status).toBe(200);
+    expect((await expectHeadParity(path, { token: ci, headers })).status).toBe(403);
+    expect((await expectHeadParity(path, { headers })).status).toBe(401);
+  });
+
   it("serves the whole packument with dist-tags to admin", async () => {
     const res = await call("GET", "/npm/@acme%2fsdk", { token: admin });
     expect(res.status).toBe(200);

@@ -51,3 +51,25 @@ export function markup(strings: TemplateStringsArray, ...values: HtmlValue[]): S
   }
   return new SafeHtml(out);
 }
+
+/**
+ * Text with backtick-quoted fragments as markup: each balanced `...` pair becomes a
+ * `<code>` element, everything is escaped, and a backtick without a partner stays literal.
+ */
+export function inlineCode(text: string): SafeHtml {
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(/`([^`]+)`/g)) {
+    out += escapeHtml(text.slice(last, match.index)) + `<code>${escapeHtml(match[1] ?? "")}</code>`;
+    last = match.index + match[0].length;
+  }
+  return new SafeHtml(out + escapeHtml(text.slice(last)));
+}
+
+/** A stored reason as a sentence for display: first letter capitalised, ending with a period. */
+export function reasonSentence(reason: string): string {
+  const text = reason.trim();
+  if (text === "") return text;
+  const first = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(first) ? first : `${first}.`;
+}

@@ -12,6 +12,14 @@ import { ValidationError } from "./errors";
 import { ghRepoCandidates, syncGhRepoIndex } from "./ghindex";
 import { IsolateCache } from "./isolatecache";
 import { normalizeGrant, type Grant } from "./grants";
+import type { MigrationIssue } from "./grantMigration";
+import {
+  GRANT_SYNTAX,
+  hasGrantSyntax,
+  migrateStoredLists,
+  readMigrationIssues,
+  storedIssues,
+} from "./grantStorage";
 import { base64UrlDecode, signPayload, verifyPayload } from "./signing";
 
 /** Secret types a token can carry. `st` is a signed login token (see {@link issueLoginToken}). */
@@ -268,6 +276,12 @@ export interface CredentialRecord {
    * only with the `read` role. Records written before public access read as `false`.
    */
   include_public?: boolean;
+  /**
+   * 0.5.0 grants the migration narrowed or could not translate (docs/spec.md, "Grants"): always
+   * an array after a read, stored only when non-empty. Inactive (`unsupported`) grants live only
+   * here and authorize nothing.
+   */
+  migrationIssues: MigrationIssue[];
 }
 
 /** An auth entry as the API exposes it: the hash is replaced by `id` (docs/api.md 6.1). */
@@ -298,6 +312,8 @@ export interface Credential {
   delete_grants: Grant[];
   /** Whether it reads with the public grants too; `false` without the `read` role. */
   include_public: boolean;
+  /** 0.5.0 grants migration narrowed or could not translate (docs/api.md 5.4); `/api/v2` only. */
+  migrationIssues: MigrationIssue[];
 }
 
 /**
@@ -331,7 +347,8 @@ export function effectiveRoles(
   return record.roles.filter((role) => scope.includes(role));
 }
 
-const CRED_PREFIX = "cred:";
+/** KV key prefix of credential records. */
+export const CRED_PREFIX = "cred:";
 
 const SHA256_PREFIX = "sha256:";
 
@@ -394,6 +411,7 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
         delete: del as Grant[],
       },
       ...(value.include_public === true ? { include_public: true } : {}),
+      migrationIssues: readMigrationIssues(value.migrationIssues),
     };
   }
   const kind = value.kind;
@@ -409,6 +427,7 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
       yank: [],
       delete: [],
     },
+    migrationIssues: [],
   };
 }
 
@@ -423,10 +442,27 @@ export function clearCredentialCache(): void {
   credentialCache.clear();
 }
 
-/** A stored value as a credential record of `project`, grants normalised; else `null`. */
-function toCredentialRecord(value: unknown, project: string): CredentialRecord | null {
+/**
+ * A stored value as a credential record of `project`, grants normalised; else `null`. A value
+ * without the `grantSyntax` marker is a 0.5.0 record: its grants (after the legacy-shape upgrade)
+ * are translated in memory to the shared syntax, the narrowed ones reported and the untranslatable
+ * ones moved into `migrationIssues`, where they authorize nothing. Only the roles the credential
+ * holds are translated: the leftover list of a role it does not hold is inactive and clears on
+ * the next roles write, so it yields no grants and no issues.
+ */
+export function toCredentialRecord(value: unknown, project: string): CredentialRecord | null {
   const record = upgradeRecord(value);
   if (record === null || record.project !== project) return null;
+  if (!hasGrantSyntax(value)) {
+    const held = (role: GrantRole) => record.roles.includes(role);
+    const migrated = migrateStoredLists({
+      read: held("read") ? record.grants.read : [],
+      publish: held("publish") ? record.grants.publish : [],
+      yank: held("yank") ? record.grants.yank : [],
+      delete: held("delete") ? record.grants.delete : [],
+    });
+    return { ...record, grants: migrated.grants, migrationIssues: migrated.issues };
+  }
   // Records written before grants carried `transitive` read as `transitive: true`.
   const normalize = (list: Grant[]) => list.map((g) => (isRecord(g) ? normalizeGrant(g) : g));
   const grants = {
@@ -477,7 +513,13 @@ export async function putCredential(
   env: Pick<Env, "AUTH">,
   record: CredentialRecord,
 ): Promise<void> {
-  const text = JSON.stringify(record);
+  const { migrationIssues, ...rest } = record;
+  // Every record written by 0.6.0 is in the shared grant syntax and says so.
+  const text = JSON.stringify({
+    ...rest,
+    grantSyntax: GRANT_SYNTAX,
+    ...storedIssues(migrationIssues),
+  });
   await env.AUTH.put(CRED_PREFIX + record.project, text);
   credentialCache.set(record.project, toCredentialRecord(JSON.parse(text), record.project));
 }
@@ -614,6 +656,7 @@ export async function toCredential(record: CredentialRecord): Promise<Credential
     yank_grants: grantsFor(record.roles, record.grants, "yank"),
     delete_grants: grantsFor(record.roles, record.grants, "delete"),
     include_public: includesPublicGrants(record),
+    migrationIssues: record.migrationIssues,
   };
 }
 

@@ -29,9 +29,11 @@ export interface SemVer {
   build: string[];
 }
 
-type Op = "<" | "<=" | ">" | ">=" | "=" | "!=";
+/** A comparison operator of a parsed range (`!=` only in the composer dialect). */
+export type Op = "<" | "<=" | ">" | ">=" | "=" | "!=";
 
-interface Comparator {
+/** One comparator of a parsed range: an operator and a version. */
+export interface Comparator {
   op: Op;
   version: SemVer;
 }
@@ -91,6 +93,20 @@ export function isPrerelease(v: string): boolean {
   return parsed !== null && parsed.prerelease.length > 0;
 }
 
+/**
+ * The release a valid prerelease version leads to (`1.2.0` for `1.2.0-beta.1`) and its
+ * prerelease identifiers as written (numbers as decimal strings); `null` for a stable or
+ * invalid version.
+ */
+export function prereleaseInfo(v: string): { target: string; identifiers: string[] } | null {
+  const parsed = parseVersion(v);
+  if (parsed === null || parsed.prerelease.length === 0) return null;
+  return {
+    target: `${parsed.major}.${parsed.minor}.${parsed.patch}`,
+    identifiers: parsed.prerelease.map(String),
+  };
+}
+
 function compareIds(a: PrereleaseId, b: PrereleaseId): number {
   if (typeof a === "number" && typeof b === "number") return a === b ? 0 : a < b ? -1 : 1;
   if (typeof a === "number") return -1;
@@ -120,6 +136,15 @@ function compareParsed(a: SemVer, b: SemVer): number {
   );
 }
 
+/**
+ * Precedence of two parsed versions (build metadata ignored), as {@link compareVersions} orders
+ * them; for the versions inside a parsed {@link Range} (composer prerelease identifiers are
+ * already normalised there).
+ */
+export function compareSemVer(a: SemVer, b: SemVer): number {
+  return compareParsed(a, b);
+}
+
 function toSemVer(v: string | SemVer): SemVer {
   if (typeof v !== "string") return v;
   const parsed = parseVersion(v);
@@ -141,8 +166,9 @@ function composerPrerelease(pre: PrereleaseId[]): PrereleaseId[] {
     if (typeof id === "number") return [id];
     const lower = id.toLowerCase();
     const m = /^([a-z]+)(\d+)$/.exec(lower);
-    const n = Number(m?.[2]);
-    return m && Number.isSafeInteger(n) ? [m[1] ?? "", n] : [lower];
+    if (!m) return [lower];
+    // Like every other number: one beyond the safe integers is refused, never compared inexactly.
+    return [m[1] ?? "", toNumber(m[2] ?? "")];
   });
 }
 
@@ -381,8 +407,13 @@ function testSet(set: Comparator[], v: SemVer): boolean {
 export function satisfiesRange(version: string, range: Range, dialect: Dialect): boolean {
   const parsed = parseVersion(version);
   if (!parsed) return false;
-  const v = normalise(parsed, dialect);
-  return range.some((set) => testSet(set, v));
+  try {
+    const v = normalise(parsed, dialect);
+    return range.some((set) => testSet(set, v));
+  } catch (error) {
+    if (error instanceof RangeSyntaxError) return false;
+    throw error;
+  }
 }
 
 /**

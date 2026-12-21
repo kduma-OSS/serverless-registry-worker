@@ -1,6 +1,6 @@
 /** Small pieces of markup shared by several pages. */
 
-import { markup, type SafeHtml } from "./html";
+import { inlineCode, markup, type SafeHtml } from "./html";
 
 /**
  * A block of text with a "Copy" button (wired up by `public/app.js`). The button sits in a
@@ -66,7 +66,9 @@ export function formatBytes(bytes: number): string {
 
 /** An error message announced to assistive technology. */
 export function errorMessage(message: string | undefined): SafeHtml {
-  return message === undefined ? markup`` : markup`<p class="error" role="alert">${message}</p>`;
+  return message === undefined
+    ? markup``
+    : markup`<p class="error" role="alert">${inlineCode(message)}</p>`;
 }
 
 /** ` name` when `on` is true, for boolean attributes such as `checked` or `hidden`. */

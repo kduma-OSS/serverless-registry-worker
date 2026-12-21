@@ -24,12 +24,12 @@ beforeAll(async () => {
 
 describe("credentials API", () => {
   it("runs the whole lifecycle of a consumer credential", async () => {
-    const created = await call("POST", "/api/v1/credentials", {
+    const created = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: {
         project: "shop",
         kind: "read",
-        grants: [{ eco: "composer", package: "acme/*", versions: "^1.0" }],
+        grants: [{ eco: "composer", package: "acme/*", versions: "1.*" }],
       },
     });
     expect(created.status).toBe(201);
@@ -44,16 +44,16 @@ describe("credentials API", () => {
     const whoami = await call("GET", "/api/v1/whoami", { token });
     expect(await whoami.json()).toMatchObject({ project: "shop", kind: "read" });
 
-    const listed = await call("GET", "/api/v1/credentials", { token: admin });
+    const listed = await call("GET", "/api/v2/credentials", { token: admin });
     const { credentials } = await listed.json<{ credentials: CredentialView[] }>();
     expect(credentials.map((c) => c.project)).toEqual(
       expect.arrayContaining(["cred-admin", "shop"]),
     );
 
-    const one = await call("GET", "/api/v1/credentials/shop", { token: admin });
+    const one = await call("GET", "/api/v2/credentials/shop", { token: admin });
     expect(await one.json()).toEqual(view);
 
-    const patched = await call("PATCH", "/api/v1/credentials/shop", {
+    const patched = await call("PATCH", "/api/v2/credentials/shop", {
       token: admin,
       body: { grants: [{ eco: "composer", package: "acme/sdk", versions: "*" }] },
     });
@@ -85,14 +85,14 @@ describe("credentials API", () => {
     expect((await call("GET", "/api/v1/whoami", { token })).status).toBe(401);
     expect((await call("GET", "/api/v1/whoami", { token: next })).status).toBe(200);
 
-    const deleted = await call("DELETE", "/api/v1/credentials/shop", { token: admin });
+    const deleted = await call("DELETE", "/api/v2/credentials/shop", { token: admin });
     expect(await deleted.json()).toEqual({ project: "shop", deleted: true });
     expect((await call("GET", "/api/v1/whoami", { token: next })).status).toBe(401);
-    expect((await call("GET", "/api/v1/credentials/shop", { token: admin })).status).toBe(404);
+    expect((await call("GET", "/api/v2/credentials/shop", { token: admin })).status).toBe(404);
   });
 
   it("adds gh entries without returning a token", async () => {
-    await call("POST", "/api/v1/credentials", {
+    await call("POST", "/api/v2/credentials", {
       token: admin,
       body: { project: "ci-gh", kind: "publish", secret: { type: "gh", repository: "acme/sdk" } },
     });
@@ -107,20 +107,20 @@ describe("credentials API", () => {
   });
 
   it("answers the documented errors", async () => {
-    const dup = await call("POST", "/api/v1/credentials", {
+    const dup = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: { project: "cred-admin", kind: "admin" },
     });
     expect((await dup.json<ErrorBody>()).error).toBe("credential_exists");
     expect(dup.status).toBe(409);
 
-    const provider = await call("GET", "/api/v1/credentials/okta.shop", { token: admin });
+    const provider = await call("GET", "/api/v2/credentials/okta.shop", { token: admin });
     expect(provider.status).toBe(400);
 
-    const lastAdmin = await call("DELETE", "/api/v1/credentials/cred-admin", { token: admin });
+    const lastAdmin = await call("DELETE", "/api/v2/credentials/cred-admin", { token: admin });
     expect(lastAdmin.status).toBe(403);
 
-    const patchKind = await call("PATCH", "/api/v1/credentials/cred-admin", {
+    const patchKind = await call("PATCH", "/api/v2/credentials/cred-admin", {
       token: admin,
       body: { grants: [], kind: "read" },
     });
@@ -137,7 +137,7 @@ describe("logins through the API and the panel", () => {
   const password = "Panel.Password.2026";
 
   it("creates an admin with a login and answers the password once, not a token", async () => {
-    const created = await call("POST", "/api/v1/credentials", {
+    const created = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: {
         project: "pw-ops",
@@ -184,7 +184,7 @@ describe("logins through the API and the panel", () => {
     });
     expect(short.status).toBe(400);
     for (const kind of ["read", "admin"]) {
-      const res = await call("POST", "/api/v1/credentials", {
+      const res = await call("POST", "/api/v2/credentials", {
         token: admin,
         body: { project: `pw-${kind}`, kind, secret: { type: "key", password } },
       });
@@ -199,7 +199,7 @@ describe("logins through the API and the panel", () => {
 
 describe("secrets without a first secret and with descriptions", () => {
   it("creates a credential with `secret: null` and no token", async () => {
-    const res = await call("POST", "/api/v1/credentials", {
+    const res = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: { project: "bare-reader", kind: "read", secret: null },
     });
@@ -207,7 +207,7 @@ describe("secrets without a first secret and with descriptions", () => {
     const body = await res.json<{ credential: CredentialView; token?: string }>();
     expect(body.credential.auth).toEqual([]);
     expect(body.token).toBeUndefined();
-    const admins = await call("POST", "/api/v1/credentials", {
+    const admins = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: { project: "bare-admin", kind: "admin", secret: null },
     });
@@ -215,7 +215,7 @@ describe("secrets without a first secret and with descriptions", () => {
   });
 
   it("sets, changes and clears a description with PATCH", async () => {
-    const created = await call("POST", "/api/v1/credentials", {
+    const created = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: { project: "described", kind: "read", secret: { type: "key", description: " first " } },
     });
@@ -244,7 +244,7 @@ describe("secrets without a first secret and with descriptions", () => {
   });
 
   it("replaces a gh secret in one call", async () => {
-    const created = await call("POST", "/api/v1/credentials", {
+    const created = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: { project: "gh-editing", kind: "publish", secret: null },
     });
@@ -266,7 +266,7 @@ describe("secrets without a first secret and with descriptions", () => {
     });
     expect(replaced.status).toBe(201);
     const view = await (
-      await call("GET", "/api/v1/credentials/gh-editing", { token: admin })
+      await call("GET", "/api/v2/credentials/gh-editing", { token: admin })
     ).json<CredentialView>();
     expect(view.auth).toHaveLength(2);
     expect(view.auth.find((e) => e.id === old.id)?.expires).not.toBeNull();
