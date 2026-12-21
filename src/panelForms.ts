@@ -8,6 +8,7 @@
 
 import type { Eco } from "./adapters/types";
 import type { Grant } from "./core/grants";
+import { isGroupDisplay } from "./core/groups";
 import type { CredentialFormValues, SecretFormValues } from "./pages/credentials";
 import { GRANT_ROLES, KINDS, type Kind } from "./core/auth";
 
@@ -90,6 +91,9 @@ export function credentialForm(form: URLSearchParams): {
   const includePublic = roles.includes("read") && form.has("include_public");
   const body: Record<string, unknown> = { project, roles };
   if (roles.includes("read")) body.include_public = includePublic;
+  // Sent as posted, so that the API refuses an unknown value; shown again as the default then.
+  const display = form.get("group_display");
+  if (roles.includes("read") && display !== null) body.group_display = display;
   // Shown again without the read role, the switch keeps its default (on) for when read is chosen.
   const shownIncludePublic = roles.includes("read") ? includePublic : true;
   // Only the lists of the roles chosen: the fields of the other one may still be filled in.
@@ -119,6 +123,7 @@ export function credentialForm(form: URLSearchParams): {
       totp,
       description,
       includePublic: shownIncludePublic,
+      groupDisplay: isGroupDisplay(display) ? display : "full",
     },
     password,
     repeat,

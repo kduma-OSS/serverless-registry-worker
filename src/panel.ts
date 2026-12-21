@@ -32,6 +32,7 @@ import {
   createSession,
   effectiveRoles,
   getCredential,
+  groupDisplayOf,
   hasRole,
   KINDS,
   pendingCookie,
@@ -131,7 +132,7 @@ import {
   authorizeDonePage,
   authorizeSignInPage,
 } from "./pages/authorize";
-import { consumerPage, managePage } from "./pages/consumer";
+import { consumerPage, managePage, ownPackages } from "./pages/consumer";
 import { MIN_PASSWORD_LENGTH } from "./pages/components";
 import {
   credentialPage,
@@ -350,6 +351,12 @@ async function signedInContext(r: PanelRequest, identity: Identity): Promise<Pag
   return ctx;
 }
 
+/** The packages of a `read` credential's list, the public ones marked. */
+async function consumerPackages(env: Env, identity: Identity): Promise<PackageSummary[]> {
+  const packages = await markPublic(env, await listPackageSummaries(env, identity));
+  return markPublicOnly(identity, packages);
+}
+
 async function renderHome(r: PanelRequest, identity: Identity): Promise<Response> {
   const ctx = await signedInContext(r, identity);
   if (hasRole(identity, "admin")) {
@@ -360,12 +367,10 @@ async function renderHome(r: PanelRequest, identity: Identity): Promise<Response
   }
   if (hasRole(identity, "read")) {
     const [packages, groups] = await Promise.all([
-      listPackageSummaries(r.env, identity)
-        .then((list) => markPublic(r.env, list))
-        .then((list) => markPublicOnly(identity, list)),
+      consumerPackages(r.env, identity),
       readGroups(r.env),
     ]);
-    return htmlResponse(consumerPage(ctx, packages, groups));
+    return htmlResponse(consumerPage(ctx, packages, groups, groupDisplayOf(identity.record)));
   }
   if (hasRole(identity, "yank", "delete")) {
     return htmlResponse(managePage(ctx, await listPackageSummaries(r.env, identity)));
@@ -565,6 +570,18 @@ async function groupTrail(
   }));
 }
 
+/** {@link groupTrail} on the package pages of a signed-in reader, as its own list shows them. */
+function readerGroupTrail(
+  r: PanelRequest,
+  identity: Identity,
+  state: PackageGroups,
+  view: { eco: Eco; name: string },
+): Promise<GroupCrumb[]> {
+  return groupTrail(state, groupDisplayOf(identity.record), view, "/", async () =>
+    ownPackages(await consumerPackages(r.env, identity)),
+  );
+}
+
 /** How much of the package groups the public registry of this request's host shows. */
 async function publicGroupDisplay(r: PanelRequest): Promise<GroupDisplay> {
   return r.siteGroupDisplay ?? (await readPublicAccess(r.env)).group_display;
@@ -642,7 +659,7 @@ const packageView = packageRoute(
         canRead,
         actions: packageActions(r.env, identity, visible.view),
         // Without `read` the home page has no groups to link to.
-        ...(canRead
+        ...(admin
           ? {
               groups: {
                 state: groups,
@@ -650,7 +667,9 @@ const packageView = packageRoute(
                 current: groupOf(groups, viewEco, viewName),
               },
             }
-          : {}),
+          : canRead
+            ? { trail: await readerGroupTrail(r, identity, groups, visible.view) }
+            : {}),
       }),
     );
   },
@@ -668,7 +687,9 @@ const versionView = packageRoute(
     return htmlResponse(
       versionPage(ctx, {
         ...data,
-        groups: { state: groups, current: groupOf(groups, data.eco, data.name) },
+        ...(hasRole(identity, "admin")
+          ? { groups: { state: groups, current: groupOf(groups, data.eco, data.name) } }
+          : { trail: await readerGroupTrail(r, identity, groups, data) }),
       }),
     );
   },

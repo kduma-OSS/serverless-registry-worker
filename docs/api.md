@@ -648,6 +648,7 @@ interface Credential {
   yank_grants: Grant[]; // [] without the "yank" role
   delete_grants: Grant[]; // [] without the "delete" role
   include_public: boolean; // read with the public grants too (2.4); false without the "read" role
+  group_display: GroupDisplay; // the package groups its list in the panel shows; default "full", "off" without the "read" role
   migrationIssues: MigrationIssue[]; // /api/v2 views only; always present, [] when there is none (5.4)
   /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank" or "delete" (in that order). */
   kind: Kind;
@@ -2164,6 +2165,7 @@ Request:
 | `delete_grants`          | Grant[]  | no       | default `[]`; must be empty or absent without the `delete` role                                                                                                                                                                                   |
 | `publish_grants`         | Grant[]  | no       | default `[]`; must be empty or absent without the `publish` role                                                                                                                                                                                  |
 | `include_public`         | boolean  | no       | default `false`; read with the public grants too (2.4); must be `false` or absent without the `read` role                                                                                                                                         |
+| `group_display`          | string   | no       | default `full`; how much of the package groups the credential's list in the panel shows: `off`, `full` or `simplified`; must be `off` or absent without the `read` role                                                                           |
 | `resolveMigrationIssues` | string[] | no       | issue ids to drop (5.4); a new credential has none, so valid ids are ignored, but the type is checked: anything but an array of strings is `400` "`resolveMigrationIssues` must be an array of strings"                                           |
 | `grants`                 | Grant[]  | no       | legacy form: the grants of a credential with one role; `400` for two roles, and not together with any of the `<role>_grants`; empty or absent for `admin`                                                                                         |
 | `secret`                 | object   | no       | the first auth entry, same shape as the body of 6.17 (`scope` required with several roles); default `{ "type": "key" }`; `null` creates the credential **without** a secret (not for a credential that holds `admin`, which needs one to sign in) |
@@ -2215,6 +2217,7 @@ Response `201`:
     "yank_grants": [],
     "delete_grants": [],
     "include_public": false,
+    "group_display": "full",
     "migrationIssues": []
   },
   "token": "shop-frontend:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e"
@@ -2240,6 +2243,7 @@ Request (at least one of the fields):
 {
   "read_grants": [{ "eco": "npm", "package": "@acme/*", "versions": "*" }],
   "include_public": true,
+  "group_display": "simplified",
   "roles": ["read", "publish"],
   "publish_grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*" }],
   "resolveMigrationIssues": ["read-2"]
@@ -2249,7 +2253,10 @@ Request (at least one of the fields):
 `read_grants`, `publish_grants`, `yank_grants` and `delete_grants` each replace that role's whole list (`[]` removes all
 access); a list for a role the credential does not hold (after `roles` is applied) must be
 empty. `include_public` turns reading with the public grants on or off (2.4); `true` needs the
-`read` role (after `roles` is applied), and removing `read` sets it to `false`. The legacy
+`read` role (after `roles` is applied), and removing `read` sets it to `false`. `group_display`
+(`off`, `full` or `simplified`) sets how much of the package groups the credential's list in the
+panel shows; anything but `off` needs the `read` role, and removing `read` forgets it, so the
+role comes back with `full`. The legacy
 `grants` replaces the list of a credential with one role, and is
 `400 invalid_request` for two roles or together with any of the `<role>_grants`.
 `roles` may add or remove any role, `admin` included, so an `admin` credential can be given

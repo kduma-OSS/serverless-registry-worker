@@ -131,6 +131,66 @@ describe("a signed-in user on a public page", () => {
   });
 });
 
+describe("package groups in a credential's own list", () => {
+  /** A session of a `read` credential on these packages, with this display when given. */
+  async function reader(project: string, names: string[], display?: string): Promise<string> {
+    await credential(
+      project,
+      "read",
+      names.map((name) => ({ eco: "composer", package: name, versions: "*" })),
+    );
+    if (display !== undefined) {
+      const res = await call("PATCH", `/api/v2/credentials/${project}`, {
+        token: admin,
+        body: { group_display: display },
+      });
+      expect((await res.json<{ group_display: string }>()).group_display).toBe(display);
+    }
+    return `sreg_session=${await createSession(env, project)}`;
+  }
+  const one = `${ORIGIN}/packages/composer/acme%2Fone`;
+  const both = ["acme/one", "acme/two", "acme/veiled"];
+
+  it("show the whole tree by default", async () => {
+    const cookie = await reader("groups-full", both);
+    expect(named(await page(`${ORIGIN}/`, cookie))).toEqual([
+      "Acme Corp",
+      "SDKs",
+      "Inner",
+      "Tooling",
+    ]);
+    expect(crumbs(await page(one, cookie))).toContain('<a href="/#group-acme">Acme Corp</a>');
+  });
+
+  it("name no group when off, and still leave out hidden groups", async () => {
+    const cookie = await reader("groups-off", both, "off");
+    const html = await page(`${ORIGIN}/`, cookie);
+    expect(html).toContain('data-name="acme/one"');
+    expect(html).not.toContain("acme/veiled");
+    for (const url of [`${ORIGIN}/`, one, `${one}/1.0.0`]) {
+      expect(named(await page(url, cookie)), url).toEqual([]);
+    }
+  });
+
+  it("are simplified by what each credential sees", async () => {
+    const wide = await reader("groups-wide", both, "simplified");
+    expect(named(await page(`${ORIGIN}/`, wide))).toEqual(["SDKs", "Inner", "Tooling"]);
+    for (const url of [one, `${one}/1.0.0`]) {
+      expect(crumbs(await page(url, wide))).toContain('<a href="/#group-deep">SDKs › Inner</a>');
+    }
+    const narrow = await reader("groups-narrow", ["acme/one"], "simplified");
+    for (const url of [`${ORIGIN}/`, one, `${one}/1.0.0`]) {
+      expect(named(await page(url, narrow)), url).toEqual([]);
+    }
+  });
+
+  it("always show an admin the whole tree", async () => {
+    const cookie = `sreg_session=${await createSession(env, "groups-admin")}`;
+    expect(named(await page(`${ORIGIN}/admin/packages`, cookie))).toContain("Acme Corp");
+    expect(crumbs(await page(one, cookie))).toContain("Acme Corp");
+  });
+});
+
 describe("the group_display of public access over the API", () => {
   it("is in every view, kept by a PUT without it and set by one with it", async () => {
     await setDisplay("default", "simplified");

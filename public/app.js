@@ -176,9 +176,11 @@
     grants: function (form) {
       const body = {};
       body[form.getAttribute("data-grants-field") || "grants"] = grants(form);
-      // The read grants carry the "Include public packages" switch.
+      // The read grants carry the "Include public packages" switch and the group display.
       const includePublic = form.querySelector('input[name="include_public"]');
       if (includePublic) body.include_public = includePublic.checked;
+      const display = checked(form, "group_display");
+      if (display !== "") body.group_display = display;
       return body;
     },
     roles: function (form) {

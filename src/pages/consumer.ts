@@ -348,17 +348,24 @@ ${filterBar(everything.length, ecosystems, choices)}
 ${content}`;
 }
 
-/** The consumer view. */
+/**
+ * The packages of a consumer's list that the groups split. A package granted only as a dependency
+ * is not listed (it appears under the dependencies of the packages that need it), and one seen
+ * only through the public grants is listed apart, under "Public packages".
+ */
+export function ownPackages(all: readonly PackageSummary[]): PackageSummary[] {
+  return all.filter((p) => p.dependency !== true && p.publicOnly !== true);
+}
+
+/** The consumer view, with as much of the package groups as its credential shows. */
 export function consumerPage(
   ctx: PageContext,
   all: readonly PackageSummary[],
   groups?: PackageGroups,
+  display: GroupDisplay = "full",
 ): string {
-  // A package granted only as a dependency is not listed: it appears under the dependencies
-  // of the packages that need it.
   const packages = all.filter((p) => p.dependency !== true);
-  // A package seen only through the public grants is listed apart, under "Public packages".
-  const own = packages.filter((p) => p.publicOnly !== true);
+  const own = ownPackages(all);
   const publicOnly = packages.filter((p) => p.publicOnly === true);
   const content =
     packages.length === 0
@@ -370,7 +377,7 @@ export function consumerPage(
           own,
           "Open a package for its versions and the configuration to install it.",
           undefined,
-          { ...(groups === undefined ? {} : { groups }), publicOnly },
+          { ...(groups === undefined ? {} : { groups, display }), publicOnly },
         );
   return layout(
     ctx,

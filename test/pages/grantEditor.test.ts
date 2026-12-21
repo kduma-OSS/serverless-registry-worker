@@ -68,6 +68,7 @@ const shop: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
   migrationIssues: [narrowed, inactive, publishInactive],
 };
 
@@ -246,6 +247,7 @@ describe("the summary under a stored grant", () => {
           totp: false,
           description: "",
           includePublic: true,
+          groupDisplay: "full",
         },
       }),
     ).not.toContain("grant-note");
