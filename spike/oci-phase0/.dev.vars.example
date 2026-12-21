@@ -1,0 +1,10 @@
+# Secrets of the spike Worker. Copy to .dev.vars for `wrangler dev`; on the test deployment set
+# each one with `wrangler secret put <NAME>`.
+# The R2 S3 API endpoint of the account, without the bucket name.
+S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+# R2 API token with Object Read & Write on the bucket sreg-oci-spike only.
+S3_ACCESS_KEY_ID=<r2-access-key-id>
+S3_SECRET_ACCESS_KEY=<r2-secret-access-key>
+# HTTP Basic credentials that protect every route (/v2/* and /x/*).
+SPIKE_USER=<user>
+SPIKE_PASSWORD=<long-random-password>
