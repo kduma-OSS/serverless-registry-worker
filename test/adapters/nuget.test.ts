@@ -498,7 +498,6 @@ describe("route", () => {
       expect(get(path)).toBeNull();
     }
     expect(get("/nuget/index.json", "POST")).toBeNull();
-    expect(get("/nuget/index.json", "HEAD")).toBeNull();
   });
 });
 

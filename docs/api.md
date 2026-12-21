@@ -1,7 +1,7 @@
-# HTTP API contract (`/api/v1`)
+# HTTP API contract (`/api/v1` and `/api/v2`)
 
 This document is the contract between the Worker and the `sreg` CLI (and the admin panel). It
-is the source of truth for the `/api/v1` surface: a client can be implemented from this
+is the source of truth for the `/api/v1` and `/api/v2` surface: a client can be implemented from this
 document alone. The native read protocols (`/composer`, `/npm`, `/cargo`) and the panel's
 `/login` and `/logout` are described in [spec.md](spec.md) and are out of scope here. The
 generic feed (`/generic/…`, section 8), the NuGet feed (`/nuget/…`, section 9), the Swift
@@ -14,15 +14,47 @@ protocol.
 Changes to this document must be backwards compatible (new optional request fields, new
 response fields, new endpoints, new error codes) or must introduce `/api/v2`. When a new path
 version is introduced, the previous one stays available for at least one minor release of the
-Worker.
+Worker, with one documented exception: the credential and public-access operations that moved
+to `/api/v2` in Worker 0.6.0 answer `410 gone` on `/api/v1` immediately (1.1).
 
 ## 1. Conventions
 
 ### 1.1 Base URL and versioning
 
-- Base URL: `<PUBLIC_URL>/api/v1`, e.g. `https://packages.example.com/api/v1`. `PUBLIC_URL`
-  has no trailing slash. All paths below are relative to the host (they include `/api/v1`).
+- Base URL: `<PUBLIC_URL>/api/v1` and, since Worker 0.6.0, `<PUBLIC_URL>/api/v2`, e.g.
+  `https://packages.example.com/api/v1`. `PUBLIC_URL` has no trailing slash. All paths below
+  are relative to the host (they include `/api/v1` or `/api/v2`).
 - The API version is part of the path. There is no version negotiation through media types.
+  Both prefixes share one router: authentication, panel cookies and `X-Requested-With`,
+  operations tokens, body parsing, the client version check (section 3) and the error format
+  (section 4) are the same.
+- **What is in `/api/v2`.** Worker 0.6.0 moved the operations that manage grants, because
+  their shape changed with the shared grant syntax (5.1): `GET` and `POST /api/v2/credentials`,
+  `GET`, `PATCH` and `DELETE /api/v2/credentials/<project>` (6.12 to 6.16), `GET`, `PUT` and
+  `DELETE /api/v2/public-access` (6.24, 6.25, 6.25.1) and `GET` and `POST
+/api/v2/public-repositories`, `GET`, `PATCH` and `DELETE /api/v2/public-repositories/<id>`
+  (6.26 to 6.30). They keep the request and response shapes of 0.5.0 and add `migrationIssues`
+  (5.4). Everything else stays in `/api/v1`: the secrets of a credential
+  (`/api/v1/credentials/<project>/secrets…`, 6.17, 6.18, 6.22), `whoami`, `version`, login
+  sessions, `github/repository`, `bucket`, `publish` and `packages`.
+- **Exception to the one-minor-release rule.** The moved operations do not stay available on
+  `/api/v1`: since 0.6.0 the same methods and paths under `/api/v1` keep their routes and
+  authentication (`401` and `403` as before) but answer `410 gone`, because answering them
+  would return or accept grants in two syntaxes. The body of such a request is never read, so a
+  malformed or oversized body still gives `410`, not `400` or `413` (1.4). The error carries
+  the replacement:
+
+  ```json
+  {
+    "error": "gone",
+    "message": "`GET /api/v1/credentials/shop-frontend` moved to `/api/v2/credentials/shop-frontend` in Worker 0.6.0.",
+    "details": { "replacement": "/api/v2/credentials/shop-frontend" }
+  }
+  ```
+
+  `replacement` is the concrete path with the project or id filled in (the query string is not
+  carried over). A client finds out whether a Worker has `/api/v2` from `apiVersions` in
+  `GET /api/v1/version` (6.2); an older Worker answers `404 not_found` to a `/api/v2` path.
 
 ### 1.2 Encoding
 
@@ -80,19 +112,28 @@ the packument and version document are served only for the package they name (`4
 
 ### 1.4 Evaluation order
 
-The Worker processes an `/api/v1` request in this order and answers with the first failure:
+The Worker processes an `/api/v1` or `/api/v2` request in this order and answers with the
+first failure:
 
-1. Bucket check, only for the package and publish endpoints (`/api/v1/packages…`,
-   `/api/v1/publish/…`) → `503 bucket_mismatch` (6.23).
+0. Bucket check, only for `/api/v1/packages…`, `/api/v1/publish/…` and the native protocols
+   (no other `/api/v1` path and no `/api/v2` path) → `503 bucket_mismatch` (6.23). It comes
+   before the migration gate: while the bucket has a problem no migration runs, so these routes
+   answer `bucket_mismatch`, never `migration_in_progress`.
+1. Migration gate: while a data migration has not finished, every request except the ones
+   listed in section 4 → `503 migration_in_progress`.
 2. Version check (`X-Client-Version`, section 3) → `400 invalid_request` or
    `426 client_too_old`.
 3. Routing → `404 not_found` for an unknown path or an unsupported method on a known path.
-4. Body parsing and size → `400 invalid_request`, `413 payload_too_large`.
+4. Body parsing and size → `400 invalid_request`, `413 payload_too_large`. The retired
+   `/api/v1` routes of 1.1 skip this step: their body is never read.
 5. Authentication → `401 unauthorized`, `503 provider_unavailable`.
 6. Role check → `403 forbidden`.
 7. Field validation → `400 invalid_request`, `413 payload_too_large`.
 8. Grant check and endpoint logic → `400 upload_incomplete`, `403 forbidden`, `404 not_found`,
-   `409 …`.
+   `409 …`. A retired `/api/v1` route answers `410 gone` here, after the role check.
+
+On a retired route a malformed or oversized body therefore gives `410`, not `400` or `413`.
+On `/api/v2` the body is parsed before authentication, as on every other route.
 
 ### 1.5 Installation variables
 
@@ -410,7 +451,7 @@ accept, the public grants and publishing, and so are the native protocol routes 
 login. A delete of
 a whole package does not approve deleting one of its versions, nor the other way round. A yank does not approve an unyank, and an unyank does not approve a yank.
 A login token with the `yank` or `delete` role is checked on every request against the
-credential's current grants of that role, like a key; an operation they no longer cover is
+credential's current grants of that role (an unyank against the `yank` grants), like a key; an operation they no longer cover is
 `403 forbidden` (for example "This credential's yank grants do not cover this version."), so
 narrowing the grants after an approval takes effect within the cache time of 2.4. A token
 carrying `admin` needs no grants.
@@ -440,11 +481,11 @@ the cost of PBKDF2 and the one-time code itself. Operators should add a rate lim
 
 - The CLI sends `X-Client-Version: <semver>` (its own version, e.g. `0.3.1`) on every
   request. Browsers and other clients may omit it; then no check is made.
-- Every `/api/v1` response, including errors and `404`s, carries
+- Every `/api/v1` and `/api/v2` response, including errors and `404`s, carries
   `X-Min-Client-Version: <semver>`, the oldest CLI version this Worker supports.
 - If `X-Client-Version` is present and lower than the minimum (semver precedence, so
   `0.2.0-beta.1` < `0.2.0`), the Worker answers `426 Upgrade Required` with error
-  `client_too_old`, before authentication. A value that is not a valid semver version answers
+  `client_too_old`, before authentication. The check is the same on `/api/v2`. A value that is not a valid semver version answers
   `400 invalid_request`.
 - `GET /api/v1/version` is exempt from the check so that old clients can always discover the
   requirement.
@@ -462,33 +503,87 @@ Every non-2xx response has this body:
 
 `error` is stable and meant for programs; `message` is for humans and may change. Messages
 never contain secrets (tokens, hashes, presigned URLs). Clients must treat an unknown `error`
-value according to its HTTP status. A few codes add fields after these two (`ambiguous`,
-8.7); clients ignore fields they do not know.
+value according to its HTTP status. A few codes add fields after these two. `ambiguous` (8.7)
+and `bucket_mismatch` (`reason`) keep them flat, next to `error` and `message`, as in 0.5.0.
+`gone` and `invalid_request` for an invalid grant nest theirs under one `details` object
+(1.1, and below). Clients ignore fields they do not know.
 
-| Code                   | Status | Meaning                                                                                                                      |
-| ---------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`      | 400    | Malformed JSON, missing or invalid field, malformed header, constraint that cannot be parsed, and similar.                   |
-| `upload_incomplete`    | 400    | On `commit`: at least one declared file is missing from staging (its `PUT` never completed).                                 |
-| `unauthorized`         | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                    |
-| `forbidden`            | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.             |
-| `not_found`            | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`. |
-| `version_exists`       | 409    | The version is already published (on `init` without `append`, and on `commit`).                                              |
-| `version_closed`       | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                             |
-| `file_exists`          | 409    | `append` with a file name that already exists in the version.                                                                |
-| `upload_mismatch`      | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                       |
-| `artifact_mismatch`    | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                           |
-| `version_changed`      | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                     |
-| `credential_exists`    | 409    | `POST /api/v1/credentials` for a project that already exists.                                                                |
-| `ambiguous`            | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.  |
-| `payload_too_large`    | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                         |
-| `client_too_old`       | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`.                                                                     |
-| `rate_limited`         | 429    | Reserved; not emitted in `v1`. If received, wait for `Retry-After` seconds (default 10) and retry.                           |
-| `internal_error`       | 500    | Unexpected failure in the Worker.                                                                                            |
-| `provider_unavailable` | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                          |
-| `bucket_mismatch`      | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.           |
+| Code                    | Status | Meaning                                                                                                                                                                                                                                                                                         |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`       | 400    | Malformed JSON, missing or invalid field, malformed header, grant `versions` that cannot be parsed (5.1.4), and similar.                                                                                                                                                                        |
+| `upload_incomplete`     | 400    | On `commit`: at least one declared file is missing from staging (its `PUT` never completed).                                                                                                                                                                                                    |
+| `unauthorized`          | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                                                                                                                                                                                       |
+| `forbidden`             | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.                                                                                                                                                                                |
+| `not_found`             | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`.                                                                                                                                                                    |
+| `version_exists`        | 409    | The version is already published (on `init` without `append`, and on `commit`).                                                                                                                                                                                                                 |
+| `version_closed`        | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                                                                                                                                                                                                |
+| `file_exists`           | 409    | `append` with a file name that already exists in the version.                                                                                                                                                                                                                                   |
+| `upload_mismatch`       | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                                                                                                                                                                                          |
+| `artifact_mismatch`     | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                                                                                                                                                                                              |
+| `version_changed`       | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                                                                                                                                                                                        |
+| `credential_exists`     | 409    | `POST /api/v2/credentials` for a project that already exists.                                                                                                                                                                                                                                   |
+| `ambiguous`             | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.                                                                                                                                                                     |
+| `gone`                  | 410    | The operation moved to `/api/v2` (1.1). `details.replacement` is the path to use; the message names the moved operation (the default is "This operation has moved to a newer API version."). Not related to yanked Swift releases (10).                                                         |
+| `payload_too_large`     | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                                                                                                                                                                                            |
+| `client_too_old`        | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`.                                                                                                                                                                                                                                        |
+| `rate_limited`          | 429    | Reserved; not emitted in `v1`. If received, wait for `Retry-After` seconds (default 10) and retry.                                                                                                                                                                                              |
+| `internal_error`        | 500    | Unexpected failure in the Worker.                                                                                                                                                                                                                                                               |
+| `provider_unavailable`  | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                                                                                                                                                                                             |
+| `bucket_mismatch`       | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.                                                                                                                                                                              |
+| `migration_in_progress` | 503    | A data migration is running or another isolate holds the migration lock (since 0.6.0 only migrations 1 to 3 of an installation from before 0.5.0, and migration 6, take time). Has `Retry-After: 5`; retry later. Default message: "The registry is migrating its data; try again in a moment." |
 
 To avoid leaking the existence of packages, a `read` credential asking for a package it has
 no grant for receives `404 not_found`, not `403`.
+
+**Invalid grants.** A grant in a credential or public-access request whose `versions` is not
+valid rejects the whole request with `400 invalid_request`. The message names the grant and
+the clause (5.1.4) and the body adds the fields of the failure:
+
+```json
+{
+  "error": "invalid_request",
+  "message": "`read` grant 2 (`npm:@acme/sdk`): Grant `versions` is invalid: clause 1 `^1.2`: native `^`/`~` ranges are not supported. Example: `>=1.2.0 <2.0.0`.",
+  "details": {
+    "role": "read",
+    "grant": 2,
+    "clause": 1,
+    "reason": "native `^`/`~` ranges are not supported",
+    "example": ">=1.2.0 <2.0.0"
+  }
+}
+```
+
+`role` is the role of the list the grant is in (for public access and public repositories it
+is `read`), and `grant` is the 1-based position in that list. `clause` and `example` are
+`null` when they do not apply, for instance for an expression that is too long. The message
+always starts with the role in backticks, `` `read` grant 2 (`npm:@acme/sdk`): ``; the one
+exception is the flat `grants` list of an admin credential (6.13, 6.15), which has no role: the
+message then starts with ``Grant 2 (`npm:@acme/sdk`): `` and `details` has no `role`.
+
+**Migration gate.** While the data migrations of an upgrade are not finished, or another isolate
+holds the migration lock (deployment guide, "Updating"; the upgrade to 0.6.0 needs no conversion
+run, see 5.4), the Worker answers every request with
+`503 migration_in_progress` and the header `Retry-After: 5`, the native protocols and the panel
+included (a non-JSON client gets the status); API responses also carry `X-Min-Client-Version`.
+`/api/v2` and the retired `/api/v1` paths are not exempt. The exempt requests are exactly:
+
+- `GET /api/v1/version` (the API has no `HEAD` routes, so a `HEAD` there is the usual
+  `404 not_found`);
+- `POST /api/v1/bucket/accept` (6.23) and `POST /admin/bucket/accept`, the panel's equivalent;
+- `POST /logout`;
+- `POST /login`, `GET` and `POST /login/code` (the one-time-code step of sign-in), only while
+  a bucket problem exists (no migration runs then; otherwise a sign-in could change
+  credentials while the registry is half-migrated);
+- `GET /` and `GET /admin/packages`, only while a bucket problem exists (they show the bucket
+  banner);
+- `GET` and `HEAD` of a single-segment static file (`/app.css`, `/favicon.svg`, …), also on a
+  public repository's host.
+
+While the bucket has a problem no migration runs, and the routes that use the bucket answer
+`bucket_mismatch` first (1.4). The condition is temporary: retry. A migration that really
+fails (for example the KV write quota is used up) is `500 internal_error` ("Data migration
+failed; try again later.") for every request that is not exempt, not this code; the exempt
+requests are still served, and a later request retries the migration.
 
 ## 5. Common types
 
@@ -503,7 +598,7 @@ type Role = "read" | "publish" | "yank" | "delete"; // the roles that carry gran
 interface Grant {
   eco: Eco;
   package: string; // exact name or a pattern with a trailing "*" (see 5.1)
-  versions: string; // version constraint in the ecosystem's syntax, "*" = all
+  versions: string; // version expression in the shared grant syntax (5.1.1), "*" = all
   transitive?: boolean; // default true; only meaningful in "read" grants (see 5.3)
   dependency?: boolean; // default false, stored only when true; "read" and public grants (see 5.1)
 }
@@ -553,10 +648,22 @@ interface Credential {
   yank_grants: Grant[]; // [] without the "yank" role
   delete_grants: Grant[]; // [] without the "delete" role
   include_public: boolean; // read with the public grants too (2.4); false without the "read" role
+  migrationIssues: MigrationIssue[]; // /api/v2 views only; always present, [] when there is none (5.4)
   /** Deprecated, kept for clients written before roles: "admin" when the credential holds it, else "read", "publish", "yank" or "delete" (in that order). */
   kind: Kind;
   /** Deprecated: the grants of `kind` ([] for "admin"). */
   grants: Grant[];
+}
+
+type GrantRole = "read" | "publish" | "yank" | "delete";
+
+interface MigrationIssue {
+  id: string; // stable within its credential or public container, e.g. "read-3"; treat as opaque (5.4)
+  role: GrantRole; // the role list the grant was in; "read" for the public grants
+  status: "narrowed" | "unsupported";
+  original: Grant; // the 0.5.0 grant exactly as stored (native `versions`)
+  result: Grant | null; // the active grant that replaced it ("narrowed"); null = inactive ("unsupported")
+  reason: string; // English, why the grant was narrowed or could not be converted
 }
 
 interface PackageFile {
@@ -603,12 +710,13 @@ interface PackageDependency {
 interface PublicAccess {
   grants: Grant[]; // the public grants (6.24); [] = public access is off
   dependencies: PublicDependency[]; // what the public versions depend on (6.24)
+  migrationIssues: MigrationIssue[]; // /api/v2 only (5.4)
 }
 
 interface PublicDependency {
   eco: Eco;
   name: string; // stored name (nuget, swift: lower case) of a package a public version depends on, directly or not
-  constraints: string[]; // the declared constraints that lead to it, distinct, as written (maven: see 5.3)
+  constraints: string[]; // the declared constraints that lead to it, distinct, as written: native syntax (maven: see 5.3)
   versions: string[]; // the versions those constraints admit, highest first; never empty
   missing: string[]; // the subset anonymous clients cannot reach yet, highest first; [] = all public
   requiredBy: string[]; // the public packages whose public versions lead to it, directly or not, sorted
@@ -627,17 +735,25 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
 
 - `eco`: one of the seven ecosystems. A grant may name an ecosystem that is disabled in
   `ECOSYSTEMS`; it takes effect once the ecosystem is enabled.
-- `package`: an exact package name, or a pattern whose only `*` is its last character and
-  starts a segment or ends one (`acme/*`, `@acme/*`, `acme-*`). `*` matches any sequence of
-  characters that does not contain `/`. The pattern `*` alone matches every package of the
-  ecosystem. For nuget and swift, package names and patterns are compared case-insensitively;
-  for maven, `*` may also follow the `:` (`com.acme:*`).
-- `versions`: a constraint in the ecosystem's syntax (Composer, npm/node-semver, cargo
-  `VersionReq`; generic and swift use the npm/node-semver syntax; nuget uses NuGet version
-  ranges: `[1.0,2.0)`, `1.0` (= `>=1.0`), `[1.0]`, `(,1.0]`, floating `1.*`; maven uses Maven
-  version ranges: `[1.0,2.0)`, `(,1.0]`, `[1.0]`, `1.0` (= `>=1.0`)), or `*` for all versions.
-  The ecosystem's adapter evaluates it. A constraint that does not parse is
-  `400 invalid_request`.
+- `package`: an exact package name, or a pattern whose only `*` is its last character
+  (`acme/*`, `@acme/*`, `acme-*`), without whitespace and at most 214 characters. `*` matches
+  any sequence of characters that does not contain `/`. The pattern `*` alone matches every
+  package of the ecosystem. For npm, composer, nuget and swift, package names and patterns are
+  compared case-insensitively.
+- Maven coordinates are case-sensitive. `com.acme:*` covers every artifact in exactly
+  `com.acme`. Maven also accepts one two-wildcard pattern, `<groupId>.*:*`, with a literal
+  group ID (6.4). It covers all artifacts in descendant groups at any depth. For example,
+  `com.acme.*:*` matches `com.acme.tools:sdk` and `com.acme.tools.dev:lib` but excludes
+  `com.acme:sdk` and `com.acmex.tools:sdk`. The same length and whitespace limits apply.
+- `versions`: a version expression in the **shared grant syntax** (5.1.1), identical in all
+  seven ecosystems: `*` for every version, or one or more clauses separated by `||`, for
+  example `1.*`, `1.2.* || 1.5.* @pre`, `>=2.0.0-rc.2 <3.0.0` or `=1.2.3`. The Worker parses it
+  with the version rules of the grant's ecosystem (5.2), stores its canonical text and returns it as
+  stored. An empty or missing `versions` in a request means `*`. An expression that is not
+  valid is `400 invalid_request` that names the clause, the reason and an example (5.1.4). The
+  native syntaxes of the ecosystems (`^`, `~`, commas, `[1.0,2.0)`, bare versions) are not
+  grant syntax since Worker 0.6.0; grants written in 0.5.0 are converted when they are read
+  (spec, "Grant versions"; the outcome is reported as migration issues, 5.4).
 - `transitive` (optional boolean, default `true`, but `false` in the public grants, 6.24): for
   `read`, the grant also opens the package's dependencies in this registry (5.3). It is
   accepted on input for every role,
@@ -653,16 +769,327 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
 - A credential without a grant for an ecosystem has no access to it. For `read` a grant means
   "may install", for `publish` "may publish", for `yank` "may yank" and for `delete` "may
   delete" the versions it covers (`versions`, as for the other roles). Deleting a whole package
-  (6.10) needs a `delete` grant for the package with `versions` `*`, because a narrower
-  constraint would not cover versions published later; an `admin` needs no grant.
+  (6.10) needs a `delete` grant for the package whose `versions` is exactly `*`, because a
+  narrower expression would not cover versions published later, and a union of intervals never
+  stands in for `*`; an `admin` needs no grant.
+- Grants are the only place of the shared syntax. The **dependency constraints** that
+  manifests declare (the transitive closure of 5.3, the constraints listed by "Add to public",
+  6.24) and the `version=` selector of the generic feed (8.1) keep the native syntax of their
+  ecosystem and are evaluated by the adapter (`satisfies`), not by the grant matcher.
 
-Shorthand: `eco:package[:versions[:transitive]][:dependency]`, split at the first two `:` (for
-maven, whose package names contain one `:`, at the first three); `versions` defaults to `*`.
+#### 5.1.1 Version expressions
+
+An expression is `*` or a list of clauses joined by `||`. A grant matches a version when any
+clause matches it; clauses never influence each other (each has its own prerelease policy).
+
+| Clause                       | Example                                  | Matches                                                                                       |
+| ---------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------- |
+| everything                   | `*`                                      | every version, prereleases included; only valid as the whole expression                       |
+| exact version                | `=1.2.3`, `=1.2.3-beta.1`                | exactly that version, as the registry stores it (5.1.5)                                       |
+| major line                   | `1.*`                                    | stable releases of `1.x`: `>=1.0.0 <2.0.0`                                                    |
+| minor line                   | `1.2.*`                                  | stable releases of `1.2.x`: `>=1.2.0 <1.3.0`                                                  |
+| lower or upper bound         | `>=1.2.0`, `>1.2.0`, `<2.0.0`, `<=2.0.0` | stable releases above, or below, the bound                                                    |
+| interval                     | `>=1.2.0 <2.0.0`, `>1.0.0 <=2.0.0`       | stable releases inside the interval                                                           |
+| line with prereleases        | `1.2.* @pre`, `1.* @pre`                 | the line, plus the prereleases whose target version (5.1.2) lies in it                        |
+| interval with prereleases    | `>=1.2.0 <2.0.0 @pre`                    | the interval, plus the prereleases whose target version lies in it                            |
+| all prereleases of a release | `1.2.0-*`                                | every prerelease leading to `1.2.0`; not `1.2.0` itself                                       |
+| one prerelease channel       | `1.2.0-beta.*`, `2.0.0-rc.*`             | prereleases of that release on that channel with at least one further identifier (`beta.1`)   |
+| prerelease bound             | `>=2.0.0-rc.2 <2.0.0`                    | full versions in the interval, prereleases of the bound's release included (5.1.2); no stable |
+| prerelease bound, inclusive  | `>=2.0.0-rc.2 <=2.0.0`                   | as above, and `2.0.0` itself                                                                  |
+| alternatives                 | `1.2.* \|\| 1.5.*`                       | either line                                                                                   |
+| mixed                        | `1.* \|\| 2.* @pre`                      | stable `1.x`, and all of `2.x` with its prereleases                                           |
+| mixed                        | `1.* \|\| 2.0.0-beta.*`                  | stable `1.x`, and the beta channel of `2.0.0`                                                 |
+
+Lexical rules:
+
+- `||` separates clauses; whitespace around it is optional, a single `|` is invalid. Each
+  clause is trimmed and must not be empty. The canonical text uses `||`.
+- Tokens inside a clause are separated by blanks (spaces, tabs, CR, LF); the same blanks are trimmed around a clause. A comparison operator (`>=`, `>`,
+  `<=`, `<`) is written directly against its version: `>=1.2.0`, not `>= 1.2.0`.
+- An interval has one or two comparators: at most one lower bound (`>=`, `>`) and one upper
+  bound (`<=`, `<`), in either order; the canonical text puts the lower bound first. The
+  bounds must not contradict each other: a lower bound above the upper one is invalid, and
+  equal bounds are valid only when both are inclusive.
+- `@pre` is a separate token at the end of its clause, at most once, and only after a major or
+  minor line (`1.*`, `1.2.*`) or after an interval whose bounds are both stable.
+- A wildcard is `N.*` or `N.M.*` with decimal numbers without leading zeros (`1.*`, `0.2.*`).
+  The bounds it stands for are always written with three parts (`1.0.0`, `2.0.0`, `1.2.0`,
+  `1.3.0`) and must be valid versions of the ecosystem. `x` is not a wildcard.
+- Every version in `=V` and in a comparator must be valid in the grant's ecosystem (5.2) and
+  contain no `*`.
+- A prerelease pattern is `R-*` or `R-C.*`: `R` is the release (`N(.N)*`, which must be a valid
+  stable version of the ecosystem: three parts for composer, npm, cargo, generic and swift,
+  one to four for nuget, any number for maven) and `C` a channel name (`[A-Za-z][0-9A-Za-z-]*`)
+  that is a prerelease channel of the ecosystem (5.1.5).
+- An expression is at most 1024 characters and 64 clauses, as written and also once written
+  canonically (the canonical text is what is stored, and `||` is written with spaces around it).
+  A single invalid clause makes the whole expression invalid.
+- Everything not listed here is invalid, in particular a bare version (`1.2`, `1.2.3`), the
+  `x` aliases, `^`, `~`, `~>`, `!=`, `==`, `<>`, commas, parentheses and brackets, `&&`,
+  `@stable`, `@only-pre` and every other `@word`.
+
+Grammar:
+
+```ebnf
+expression        = "*" | clause, { "||", clause } ;
+clause            = exact
+                  | prereleasePattern
+                  | wildcard, [ "@pre" ]
+                  | stableInterval, [ "@pre" ]
+                  | prereleaseInterval ;
+exact             = "=", version ;
+wildcard          = number, ".*" | number, ".", number, ".*" ;
+prereleasePattern = release, "-*" | release, "-", channel, ".*" ;
+interval          = lower, [ upper ] | upper, [ lower ] ;
+lower             = ( ">=" | ">" ), version ;
+upper             = ( "<=" | "<" ), version ;
+```
+
+`stableInterval` is an interval whose bounds are all stable versions; `prereleaseInterval` has
+at least one prerelease bound. Comparators in an interval are separated by spaces (logical
+AND), clauses by `||` (logical OR).
+
+**Canonical text.** The Worker stores and returns `versions` in canonical form: `*` stays `*`;
+clauses keep their order and are joined with `||`; an exact version is `=` plus the version
+exactly as written (nothing is normalised); wildcards stay in their short form (`1.*`,
+`1.2.*`), followed by ` @pre` when set; intervals are written lower bound first with single
+spaces; prerelease patterns are kept as written. Formatting is idempotent, so a canonical
+expression sent back is stored unchanged.
+
+**Wildcards are shorthand for intervals**:
+
+| Wildcard                 | Same as                        |
+| ------------------------ | ------------------------------ |
+| `1.*`                    | `>=1.0.0 <2.0.0`               |
+| `1.2.*`                  | `>=1.2.0 <1.3.0`               |
+| `0.*`                    | `>=0.0.0 <1.0.0`               |
+| `0.2.*`                  | `>=0.2.0 <0.3.0`               |
+| `1.* @pre`, `1.2.* @pre` | the same intervals with `@pre` |
+
+#### 5.1.2 Prerelease rules
+
+Whether a version is a prerelease, which release it is a prerelease **of** (its _target_
+version: `1.2.0` for `1.2.0-beta.1`) and which identifiers it carries are decided by the
+ecosystem (5.1.5).
+
+- **Stable by default.** A wildcard, an interval with stable bounds and a bound alone match
+  stable versions only. `*` matches everything, and `=V` matches exactly `V`, prerelease or not.
+- **`@pre` works by target version.** `>=1.2.0 <2.0.0 @pre` also matches a prerelease whose
+  target lies in the interval, so `1.2.0-alpha.1` and `1.5.0-beta.2` match and `2.0.0-rc.1`
+  (target `2.0.0`) does not. `@pre` applies to its own clause only.
+- **`R-*` and `R-C.*`** match prereleases of the release `R` (and, with a channel, whose first
+  identifier is the channel and which have at least one more identifier). They never match the
+  stable `R`; add `=R` (`1.2.0-* || =1.2.0`) when the release itself should be included. A
+  channel is compared as an identifier, not as a text prefix: `1.2.0-beta.*` does not match
+  `1.2.0-betamax.1` or the bare `1.2.0-beta` (grant `=1.2.0-beta` for that).
+- **A prerelease bound compares full versions.** In `>=2.0.0-rc.2 <3.0.0` a version matches
+  when it lies between the bounds in the ecosystem's ordering and, for a prerelease, its
+  target is the release of one of the clause's prerelease bounds (`2.0.0`). `2.1.0-beta.1`
+  does not match: the bound names `2.0.0` only. A prerelease bound is a condition of ordering;
+  for just the RC channel use `2.0.0-rc.*`.
+- **`@pre` and a prerelease bound do not combine** in one clause, and `@pre` does not follow an
+  exact version or a prerelease pattern.
+- **A prerelease bound needs a recognisable target.** A bound that is a prerelease but whose
+  target the ecosystem cannot determine (some Maven qualifiers, 5.1.5) is rejected.
+- **Unknown target.** A prerelease whose target cannot be determined matches only `*` and exact
+  clauses, in every ecosystem.
+- **Versions the ecosystem does not accept.** `*` matches every version text, as in Worker
+  0.5.0, including one that the ecosystem's version rules (5.2) refuse today (a version stored
+  by an older release, say). Every other clause matches only valid versions of the ecosystem.
+
+#### 5.1.3 Examples
+
+`>=1.2.0 <2.0.0 @pre`:
+
+| Version         | Target  | Matches |
+| --------------- | ------- | :-----: |
+| `1.1.9`         | `1.1.9` |   no    |
+| `1.2.0-alpha.1` | `1.2.0` |   yes   |
+| `1.2.0`         | `1.2.0` |   yes   |
+| `1.5.0-beta.2`  | `1.5.0` |   yes   |
+| `1.9.9`         | `1.9.9` |   yes   |
+| `2.0.0-rc.1`    | `2.0.0` |   no    |
+| `2.0.0`         | `2.0.0` |   no    |
+
+Prerelease patterns (semver ecosystems):
+
+| Version           | `1.2.0-*` | `1.2.0-beta.*` | `1.2.0-rc.*` |
+| ----------------- | :-------: | :------------: | :----------: |
+| `1.2.0-alpha.1`   |    yes    |       no       |      no      |
+| `1.2.0-beta`      |    yes    |       no       |      no      |
+| `1.2.0-beta.1`    |    yes    |      yes       |      no      |
+| `1.2.0-beta.2.1`  |    yes    |      yes       |      no      |
+| `1.2.0-betamax.1` |    yes    |       no       |      no      |
+| `1.2.0-rc`        |    yes    |       no       |      no      |
+| `1.2.0-rc.1`      |    yes    |       no       |     yes      |
+| `1.2.0`           |    no     |       no       |      no      |
+| `1.2.1-beta.1`    |    no     |       no       |      no      |
+
+A prerelease bound, `>=2.0.0-rc.2 <3.0.0`:
+
+| Version         | Matches |
+| --------------- | :-----: |
+| `2.0.0-alpha.1` |   no    |
+| `2.0.0-beta.5`  |   no    |
+| `2.0.0-rc.1`    |   no    |
+| `2.0.0-rc.2`    |   yes   |
+| `2.0.0-rc.3`    |   yes   |
+| `2.0.0`         |   yes   |
+| `2.1.0-beta.1`  |   no    |
+| `2.1.0`         |   yes   |
+| `2.9.9`         |   yes   |
+| `3.0.0-rc.1`    |   no    |
+| `3.0.0`         |   no    |
+
+More prerelease bounds:
+
+| Expression                   | Matches                                                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `>=2.0.0-beta.3 <2.0.0-rc.1` | the betas of `2.0.0` from `beta.3` up to, not including, `rc.1`; nothing stable                                     |
+| `>=2.0.0-rc.2 <2.0.0`        | the prereleases of `2.0.0` from `rc.2` on, up to the release, which is excluded                                     |
+| `>=2.0.0-rc.2 <=2.0.0`       | the same, and `2.0.0`                                                                                               |
+| `>=2.0.0-beta.1 <3.0.0-rc.1` | stable `2.0.0` to `2.x.y`; the prereleases of `2.0.0` from `beta.1` and of `3.0.0` below `rc.1`; not `2.5.0-beta.1` |
+
+Alternatives, `1.2.* || 1.5.* @pre || 2.0.0-rc.* || =3.0.0-beta.2`:
+
+| Version         | Matches |
+| --------------- | :-----: |
+| `1.2.5`         |   yes   |
+| `1.2.6-beta.1`  |   no    |
+| `1.3.0`         |   no    |
+| `1.5.0-alpha.1` |   yes   |
+| `1.5.8`         |   yes   |
+| `1.6.0-beta.1`  |   no    |
+| `2.0.0-beta.1`  |   no    |
+| `2.0.0-rc.1`    |   yes   |
+| `2.0.0-rc.2`    |   yes   |
+| `2.0.0`         |   no    |
+| `3.0.0-beta.1`  |   no    |
+| `3.0.0-beta.2`  |   yes   |
+
+#### 5.1.4 Invalid expressions
+
+An invalid clause makes the whole expression invalid. The request is rejected with
+`400 invalid_request` (and, in a list of grants, the whole list is rejected, 6.13). The
+message has the form
+
+```text
+Grant `versions` is invalid: clause <n> `<clause text>`: <reason>. Example: `<example>`.
+```
+
+(`<n>` is the 1-based clause number; the clause and example parts are left out when they do
+not apply, for instance for an expression that is too long.) In a credential or public-access
+request the message is prefixed with the role and the grant, for example
+`` `read` grant 2 (`npm:@acme/sdk`): Grant `versions` is invalid: clause 1 `^1.2`: … ``, and
+the error body carries `details` (`role`, `grant`, `clause`, `reason`, `example`; section 4).
+
+| Input                                              | Reason                                                                 | Example                            |
+| -------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------- |
+| `1.2`                                              | a partial version needs `.*` or an operator                            | `1.2.*`                            |
+| `1.2.3`                                            | an exact version needs `=`                                             | `=1.2.3`                           |
+| `1.x`, `1.2.x`, `x`                                | `x` is not a wildcard; use `*`                                         | `1.*`, `1.2.*`, `*`                |
+| `1.2.3.*`                                          | wildcards cover a major or a minor line only                           | `1.2.*`                            |
+| `^1.2`, `~1.2`, `~>1.2`                            | native `^`/`~` ranges are not supported                                | `>=1.2.0 <2.0.0`, `>=1.2.0 <1.3.0` |
+| `>=1.0.0, <2.0.0`                                  | separate comparators with a space, not a comma                         | `>=1.0.0 <2.0.0`                   |
+| `[1.0,2.0)`                                        | native interval notation is not supported                              | `>=1.0 <2.0`                       |
+| `>=2.0.0 <1.0.0`                                   | the lower bound is above the upper bound                               | `>=1.0.0 <2.0.0`                   |
+| `>=1.0.0 >=2.0.0`                                  | more than one lower bound                                              | `>=1.0.0 <2.0.0`                   |
+| `<1 <2`                                            | more than one upper bound                                              | `>=1.0.0 <2.0.0`                   |
+| `1.2.* \|\|`                                       | empty clause                                                           | `1.2.* \|\| 1.5.*`                 |
+| `* \|\| 1.2.*`                                     | `*` must stand alone                                                   | `*`                                |
+| `=1.2.0 @pre`                                      | `@pre` cannot follow an exact version                                  | `=1.2.0`                           |
+| `1.2.* @pre @pre`                                  | `@pre` given twice                                                     | `1.2.* @pre`                       |
+| `1.2.0-beta*`                                      | a channel wildcard needs a dot before `*`                              | `1.2.0-beta.*`                     |
+| `1.2.*-beta.*`                                     | wildcards cannot be combined                                           | `1.2.0-beta.*`                     |
+| `1.2.0-* @pre`                                     | `@pre` cannot follow a prerelease pattern                              | `1.2.0-*`                          |
+| `>=1.2.0-beta.1 <2.0.0 @pre`                       | `@pre` cannot be combined with a prerelease bound                      | `>=1.2.0-beta.1 <2.0.0`            |
+| `>= 1.2.0`                                         | write the operator next to the version                                 | `>=1.2.0`                          |
+| `@pre`, `@pre 1.2.*`                               | `@pre` must follow a wildcard or a range                               | `1.2.* @pre`                       |
+| `@stable`, `@foo`                                  | unknown modifier `@stable`                                             | `1.2.* @pre`                       |
+| `!=1.0.0`, `==1.0.0`, `<>1.0.0`                    | unsupported operator                                                   | `=1.0.0`                           |
+| `1 \| 2`                                           | use `\|\|` between alternatives                                        | `1.* \|\| 2.*`                     |
+| a version that is not valid in the ecosystem       | `<version>` is not a valid `<eco>` version                             | an example for the ecosystem       |
+| a prerelease bound without a recognisable target   | the prerelease `<version>` has no recognizable target version          | `=<version>`                       |
+| a channel that is not one of the ecosystem         | `<channel>` is not a prerelease channel of `<eco>`                     | an example for the ecosystem       |
+| more than 1024 characters or 64 clauses            | expression too long, or too many clauses                               | none                               |
+| more than 1024 characters once written canonically | the expression is longer than 1024 characters once written canonically | `1.2.* \|\| 1.5.*`                 |
+
+The reasons are meant for people and may be reworded; the clause number and the `details`
+fields are stable.
+
+#### 5.1.5 Ecosystem differences
+
+The syntax is the same everywhere; what differs is how an ecosystem names versions. `=V` is
+**stored identity**: it matches the version exactly as the registry stores it, so two
+spellings the ecosystem treats as one version match only when the registry itself normalises
+them (NuGet). Intervals, wildcards and prerelease bounds compare by the ecosystem's own
+ordering.
+
+| Ecosystem                          | Prerelease and target                                                                                         | Exact `=V`                                                   | Notes                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `npm`, `cargo`, `generic`, `swift` | semver: the target is `MAJOR.MINOR.PATCH`; identifiers are the prerelease identifiers as written              | the string as written                                        | channels are case-sensitive: `1.2.0-Beta.*` does not match `1.2.0-beta.1`                                                          |
+| `composer`                         | `alpha`, `beta` or `rc` with an optional number; `beta1` and `beta.1` are the same channel and number         | the string as written: `1.0.0-rc2` and `1.0.0-rc.2` differ   | labels are lower-case only: `=1.0.0-RC1` and the channel `RC` are invalid; `1.2.0-beta.*` matches `beta1` and `beta.1`, not `beta` |
+| `nuget`                            | the target is the normalised numeric part (one to four parts); identifiers are lower-cased                    | normalised (5.2): `=1.2.3` and `=1.2.3.0` are the same       | `1.2.3.4-beta.1` has target `1.2.3.4`: `1.2.3-*` does not match it, `1.2.3.4-*` does; `1.2.0-Beta.*` matches `1.2.0-beta.1`        |
+| `maven`                            | recognised forms only (below); the channel `cr` counts as `rc`, `a`, `b`, `m` as `alpha`, `beta`, `milestone` | the string as written: `=2.3.1` does not match `2.3.1.Final` | ordering is Maven's `ComparableVersion` without a textual tie-break                                                                |
+
+Cases worth knowing:
+
+- **NuGet.** `=1.2.3` matches the stored `1.2.3` (which is also what a published `1.2.3.0`
+  becomes) but not `1.2.3.4`. A prerelease pattern may name a release of one to four parts. A
+  wildcard bound must be a valid NuGet version (`2147483647.*` is invalid).
+- **Maven equal versions.** Maven compares `2.3.1`, `2.3.1.0` and `2.3.1.Final` as equal, so
+  `>=2.3.1` matches both `2.3.1` and `2.3.1.Final`, `>2.3.1` matches neither and `=2.3.1`
+  matches only the stored string `2.3.1`. `1.2.*` matches `1.2`, `1.2.Final` and `1.2-SP1`.
+- **Maven prereleases.** A Maven version is a prerelease with a known target when it has the
+  form `<release>[.-]<qualifier>[[.-]<number>]` with the qualifier `alpha`, `beta`,
+  `milestone`, `rc` or `cr` in any case, or `a`, `b`, `m` directly followed by digits (or by
+  `-` and digits). So `2.0.0-rc.*` matches `2.0.0-RC1`, `2.0.0-CR2` and `2.0-rc-3`, and
+  `1.0-beta.*` matches `1.0-beta-2`. Qualifiers that Maven orders after the release (`SP1`,
+  `jre`, `Final`) do not make a prerelease. A version that carries a prerelease qualifier in
+  any other shape (`1.0-SP1-beta`, a version with `+`) has no recognisable target: it matches
+  only `*` and exact clauses, never `@pre`, a prerelease pattern or a prerelease bound, and a
+  prerelease bound of that shape is rejected. `-SNAPSHOT` versions cannot be published.
+- **Maven `rc.2` against `rc1`.** Maven's ordering treats a qualifier with a separate number
+  (`2.0.0-rc.2`) and a qualifier with the number attached (`2.0.0-rc2`, `2.0.0-rc-2`) as
+  different forms, and orders the first below the second. A bound is compared as Maven orders
+  it, so write a bound in the spelling your versions use (`>=2.0.0-rc2 <3.0.0`), or select a
+  channel with `2.0.0-rc.*`, which matches every spelling.
+- **Composer.** `1.0.0-rc2` and `1.0.0-rc.2` are two different stored versions that compare as
+  equal; `=1.0.0-rc2` matches only the first. Use `1.0.0-rc.*` for both, or the interval
+  `>=1.0.0-rc.2 <=1.0.0-rc.2`.
+- **Swift and generic** use the semver rules of npm.
+
+#### 5.1.6 Shorthand
+
+Use `eco:package[:versions[:transitive]][:dependency]`. The first `:` separates the ecosystem
+from the package. The next separates the package from the optional versions (default `*`).
+For Maven, keep the `:` inside `group:artifact`, including `group:*`. A standalone `*` or
+a prefix ending in `*` can also be the entire Maven package pattern.
+
+Always include the version field for `group.*:*` in text. This keeps the two spellings
+distinct even when the grant has flags.
+
+| Text                     | Package        | Versions |
+| ------------------------ | -------------- | -------- |
+| `maven:*:*`              | `*`            | `*`      |
+| `maven:com.acme:*:*`     | `com.acme:*`   | `*`      |
+| `maven:com.acme.*:*`     | `com.acme.*`   | `*`      |
+| `maven:com.acme.*:*:*`   | `com.acme.*:*` | `*`      |
+| `maven:com.acme.*:*:1.*` | `com.acme.*:*` | `1.*`    |
+
 A rest ending with `:dependency` is a dependency grant (that suffix is removed first). When the
 rest then ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
-defaults to `true`. Examples: `composer:acme/*:*`,
-`npm:@acme/sdk:^2.0:false`, `cargo:acme-core:>=1.4, <2`, `generic:acme/*:^1.0`,
-`nuget:Acme.*:[1.0,2.0)`, `maven:com.acme:sdk:[1.0,2.0)`.
+defaults to `true`. Version expressions contain spaces, `||` and `*` but never `:`, so they
+survive the split. Examples:
+
+```text
+composer:acme/*:*
+npm:@acme/sdk:1.* || 2.0.0-beta.*:false
+composer:acme/sdk:1.2.* || 1.5.* @pre
+maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0
+nuget:Acme.SDK:1.2.0-* || =1.2.0
+cargo:acme-core:1.*:false:dependency
+```
 
 ### 5.2 Versions
 
@@ -724,6 +1151,9 @@ packages depend on, as long as they are in this registry:
   | `maven`    | `dependencies` with `scope` `compile` or `runtime`, `optional: false` and a `version`; the name is `groupId:artifactId`; a range is used as written, a plain version `v` is exact and becomes the range `[v]` (also in listings, 6.6)         |
   | `generic`  | none                                                                                                                                                                                                                                          |
 
+- The constraints are in the **native syntax** of the ecosystem (`^1.1`, `~> 1.1`, `[1.0,2.0)`
+  and so on), as the manifests declare them. They are never grant expressions (5.1), and the
+  same holds for the constraints that the public-access analysis lists (6.24).
 - Transitive access is not a grant on the dependency: it does not widen the explicit grants,
   and a consumer that wants the dependency directly, with its own wider constraint, needs an
   explicit grant. Publishing always requires an explicit `publish` grant.
@@ -741,8 +1171,83 @@ packages depend on, as long as they are in this registry:
   public grants too, 2.4; for the anonymous identity of section 13, the public grants alone)
   and cached per credential, and once for the anonymous identity (under a key outside the
   project namespace, so no credential can share it), in the
-  Cache API for 60 seconds, with no invalidation and nothing stored in KV, so grant changes and
-  new publications take up to 60 seconds to show in transitive access.
+  Cache API for 60 seconds, with no invalidation and nothing stored in KV. The cache key is
+  `https://cache.internal/closure/v<schema>/<eco>/<project>/<hash>`, where `<hash>` is the first
+  32 hex characters of the SHA-256 of the canonical JSON of the transitive `read` grants of that
+  ecosystem the closure is computed from (the `package` and `versions` of each, sorted, without
+  repeats): a changed grant starts a new entry and never reads another grant's closure, while new
+  publications, yanks and deletions take up to 60 seconds to show in transitive access.
+
+### 5.4 Migration issues
+
+Grants stored by Worker 0.5.0 use each ecosystem's native version syntax. The Worker converts
+them to the shared syntax (5.1.1) **when it reads them** (spec, "Grant versions"); no migration
+rewrites the records, and a record is stored in the new format by its next write. The
+conversion never widens access: every version a converted grant allows was allowed before,
+including versions published later. The guarantee covers the `versions` of stored grants. Transitive
+access (5.3) follows the dependency constraints in the manifests, evaluated with the native
+semantics of the current version, which differ from 0.5.0 only for prerelease numbers above
+2^53 - 1: NuGet compares them exactly (0.5.0 rounded them), so a dependency range can reach a
+different set of versions, more or fewer; in Composer such a label no longer parses, so the
+constraint reaches nothing. To keep the old set exactly, disable transitive access on the
+affected grants (`transitive: false`) and explicitly grant the dependency versions that should
+remain accessible; either step alone is not enough. A conversion has one of three outcomes:
+
+- **equivalent**: the new grant allows exactly what the old one did. Nothing is recorded.
+- **narrowed**: the new grant is **active** but allows less than the old one (for example a
+  NuGet interval no longer admits prereleases inside it). The grant is replaced and a
+  `MigrationIssue` with `status: "narrowed"` records the `original` grant, the active `result`
+  and the `reason`.
+- **unsupported**: the old rule has no safe equivalent (for example `!=`, a constraint that
+  did not parse in 0.5.0 and matched nothing, a NuGet bound with a numeric prerelease
+  identifier above 2^53 - 1, which 0.5.0 compared inexactly, or a Composer prerelease label
+  followed by a number above 2^53 - 1, which 0.5.0 compared as text; the last two apply to
+  stored 0.5.0 grants only, not to the "Add to public" proposals built from manifest
+  constraints). The grant is **inactive**: it is in no grant list,
+  so it takes no part in authorisation, listings, de-duplication, transitive access or
+  `whoami`, and only a `MigrationIssue` with `status: "unsupported"` (`result: null`) remains,
+  so an administrator sees it and decides.
+
+`migrationIssues` is returned by every `/api/v2` view of a credential, of the public access
+and of a public repository, always present and `[]` when there is nothing to review. Grant
+lists in those views hold the active grants only. An issue's `id` is stable within its
+container (`<role>-<index>`, the zero-based index of the grant in the stored 0.5.0 list of that
+role, for example `read-3` for the fourth `read` grant; the public grants use the role `read`);
+treat it as opaque. `migrationIssues` is
+not part of `whoami` or of any `/api/v1` response. The issues are computed on every read, so
+a record that nobody has written since the upgrade shows the same issues as one that has; a
+write stores them with the record until an administrator resolves them.
+
+Administrators resolve issues through the write operations of `/api/v2` (6.13, 6.15, 6.25,
+6.27, 6.29), with the field `resolveMigrationIssues`: an array of issue ids to drop.
+
+- **Acknowledge a narrowed grant**: send its id; the active grant stays as it is.
+- **Fix an inactive grant**: send the corrected grant in the role's list together with the
+  issue id, in one request (the grant becomes active and the issue disappears in one write).
+  Sending only the id discards the inactive rule.
+- Ids that do not exist are ignored; a value that is not an array of strings is
+  `400 invalid_request` ("`resolveMigrationIssues` must be an array of strings"), also where
+  there are no issues to resolve (`POST` of a credential, a new public repository).
+- A write that does not mention an issue keeps it, whatever else it changes. A `narrowed` issue
+  whose `result` grant is not in its role's active list after the write is dropped
+  automatically (the administrator changed or removed that grant); an `unsupported` issue
+  is dropped only by `resolveMigrationIssues`. Grants are compared by ecosystem, package
+  (case-folded per ecosystem), canonical `versions` text, `transitive` and `dependency`. The
+  canonical text is compared literally, so grants that mean the same but are written
+  differently are different: for NuGet `>=1.0.0 <2.0.0` and `>=1.0 <2.0` are two grants, and
+  an issue whose `result` is the first is dropped when the list holds only the second. This
+  applies only to the roles the credential holds after the write. A write that removes a role
+  (`PATCH` of the credential's `roles`, including one that makes the credential admin-only)
+  clears that role's grants (6.15), and all its migration issues, `narrowed` and
+  `unsupported`, are dropped with them. Adding the role back starts from an empty list and no
+  issues. A view never lists an issue for a role the credential does not hold: a 0.5.0 record
+  that still has a list for such a role (inactive, it grants nothing) is read without
+  translating it, so it yields no issues.
+- A grant list with an invalid grant is rejected as a whole (section 4); nothing is
+  stored, and issues are unchanged.
+
+The public endpoints (6.25, 6.27, 6.29) accept an echoed `migrationIssues` field and ignore it, so
+a `GET` response can be sent back after editing its grants, like `dependencies`.
 
 ## 6. Endpoints
 
@@ -760,11 +1265,11 @@ packages depend on, as long as they are in this registry:
 | DELETE | `/api/v1/packages/<eco>/<name>`                            | `delete`, `admin`                 | 6.10    |
 | POST   | `/api/v1/packages/<eco>/<name>/reindex`                    | `admin`                           | 6.11    |
 | POST   | `/api/v1/packages/<eco>/<name>/<version>/backfill-digests` | `admin`                           | 6.11.1  |
-| GET    | `/api/v1/credentials`                                      | `admin`                           | 6.12    |
-| POST   | `/api/v1/credentials`                                      | `admin`                           | 6.13    |
-| GET    | `/api/v1/credentials/<project>`                            | `admin`                           | 6.14    |
-| PATCH  | `/api/v1/credentials/<project>`                            | `admin`                           | 6.15    |
-| DELETE | `/api/v1/credentials/<project>`                            | `admin`                           | 6.16    |
+| GET    | `/api/v2/credentials`                                      | `admin`                           | 6.12    |
+| POST   | `/api/v2/credentials`                                      | `admin`                           | 6.13    |
+| GET    | `/api/v2/credentials/<project>`                            | `admin`                           | 6.14    |
+| PATCH  | `/api/v2/credentials/<project>`                            | `admin`                           | 6.15    |
+| DELETE | `/api/v2/credentials/<project>`                            | `admin`                           | 6.16    |
 | POST   | `/api/v1/auth/sessions`                                    | none                              | 6.20    |
 | POST   | `/api/v1/auth/sessions/poll`                               | none                              | 6.21    |
 | POST   | `/api/v1/credentials/<project>/secrets`                    | `admin`                           | 6.17    |
@@ -772,14 +1277,17 @@ packages depend on, as long as they are in this registry:
 | DELETE | `/api/v1/credentials/<project>/secrets/<hash-prefix>`      | `admin`                           | 6.18    |
 | GET    | `/api/v1/github/repository?name=<owner/repo>`              | `admin`                           | 6.19    |
 | POST   | `/api/v1/bucket/accept`                                    | `admin`                           | 6.23    |
-| GET    | `/api/v1/public-access`                                    | `admin`                           | 6.24    |
-| PUT    | `/api/v1/public-access`                                    | `admin`                           | 6.25    |
-| DELETE | `/api/v1/public-access`                                    | `admin`                           | 6.25.1  |
-| GET    | `/api/v1/public-repositories`                              | `admin`                           | 6.26    |
-| POST   | `/api/v1/public-repositories`                              | `admin`                           | 6.27    |
-| GET    | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.28    |
-| PATCH  | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.29    |
-| DELETE | `/api/v1/public-repositories/<id>`                         | `admin`                           | 6.30    |
+| GET    | `/api/v2/public-access`                                    | `admin`                           | 6.24    |
+| PUT    | `/api/v2/public-access`                                    | `admin`                           | 6.25    |
+| DELETE | `/api/v2/public-access`                                    | `admin`                           | 6.25.1  |
+| GET    | `/api/v2/public-repositories`                              | `admin`                           | 6.26    |
+| POST   | `/api/v2/public-repositories`                              | `admin`                           | 6.27    |
+| GET    | `/api/v2/public-repositories/<id>`                         | `admin`                           | 6.28    |
+| PATCH  | `/api/v2/public-repositories/<id>`                         | `admin`                           | 6.29    |
+| DELETE | `/api/v2/public-repositories/<id>`                         | `admin`                           | 6.30    |
+
+Rows 6.12 to 6.16 and 6.24 to 6.30 are `/api/v2` paths: the same method and path under
+`/api/v1` answers `410 gone` (1.1). Every other row is `/api/v1`.
 
 ### 6.1 Auth entry identifiers
 
@@ -791,19 +1299,27 @@ no match → `404 not_found`, more than one → `400 invalid_request`.
 
 ### 6.2 `GET /api/v1/version`
 
-No authentication, no version check.
+No authentication, no version check, and it answers during a data migration too (4). A client
+that gets `404` from a `/api/v2` path reads `apiVersions` to tell a Worker older than 0.6.0
+(the field is absent or has no `v2`) from a missing credential or package.
 
 Response `200`:
 
 ```json
-{ "version": "0.4.0", "minClientVersion": "0.1.0", "schemaVersion": 5 }
+{
+  "version": "0.6.0",
+  "minClientVersion": "0.1.0",
+  "schemaVersion": 6,
+  "apiVersions": ["v1", "v2"]
+}
 ```
 
-| Field              | Type    | Description                                                                          |
-| ------------------ | ------- | ------------------------------------------------------------------------------------ |
-| `version`          | string  | semver of the running Worker                                                         |
-| `minClientVersion` | string  | oldest supported CLI version (same as `X-Min-Client-Version`)                        |
-| `schemaVersion`    | integer | data schema version the running Worker uses (`schema_version` in KV after migration) |
+| Field              | Type     | Description                                                                              |
+| ------------------ | -------- | ---------------------------------------------------------------------------------------- |
+| `version`          | string   | semver of the running Worker                                                             |
+| `minClientVersion` | string   | oldest supported CLI version (same as `X-Min-Client-Version`)                            |
+| `schemaVersion`    | integer  | data schema version the running Worker uses (`schema_version` in KV after migration)     |
+| `apiVersions`      | string[] | the API versions this Worker serves: `["v1", "v2"]` since 0.6.0; absent on older Workers |
 
 ### 6.3 `GET /api/v1/whoami`
 
@@ -813,10 +1329,10 @@ Any role. Response `200`:
 {
   "project": "shop-frontend",
   "kind": "read",
-  "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true }],
+  "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "2.*", "transitive": true }],
   "roles": ["read"],
   "access": {
-    "read": [{ "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": true }]
+    "read": [{ "eco": "npm", "package": "@acme/sdk", "versions": "2.*", "transitive": true }]
   },
   "include_public": false
 }
@@ -842,7 +1358,7 @@ it, and `access` has that one key, e.g. `{ "yank": [ … ] }`. A client tells th
 `roles` (or `kind`): `admin` against `yank` / `delete`.
 
 `project` is `[<source>.]<project>` (e.g. `okta.shop-frontend` for a provider-backed
-credential); for an `_:gh.<jwt>` token it is the resolved project name, never `_` (2.5). Grants are returned as stored, with `transitive`; they are `[]` for `admin`.
+credential); for an `_:gh.<jwt>` token it is the resolved project name, never `_` (2.5). Grants are returned as stored, in the shared syntax (5.1.1), with `transitive`; they are `[]` for `admin`. Only **active** grants are listed: an inactive grant left by the translation of 0.5.0 grants (5.4) takes no part in any access decision and is not shown here, and `whoami` has no `migrationIssues`.
 
 ### 6.4 `POST /api/v1/publish/init`
 
@@ -1529,10 +2045,19 @@ Composer metadata emits the archive's `files[].digests.sha1` as `dist.shasum` (4
 hex characters), retaining SHA-256 in `dist.reference`. Older manifests omit `shasum` until
 backfilled. Client-supplied sums are ignored. No CLI upgrade or schema migration is required.
 
-### 6.12 `GET /api/v1/credentials`
+### 6.12 `GET /api/v2/credentials`
 
 Role `admin`. Lists credentials stored in KV (provider-backed projects are not listed),
 sorted by `project`.
+
+Sections 6.12 to 6.16 are served under `/api/v2`. The same methods and paths under `/api/v1`
+answer `410 gone` with `details.replacement` (1.1), after the version check, routing and the usual
+`401` and `403` checks; their body is never read.
+The shapes are those of 0.5.0 with these differences: `versions` of every grant is in the
+shared syntax (5.1), every `Credential` carries `migrationIssues` (5.4, always present,
+possibly `[]`; its grant lists hold active grants only), and writes accept
+`resolveMigrationIssues`. The secrets of a credential (6.17, 6.18, 6.22) stay under `/api/v1`
+and leave its grants and `migrationIssues` as they are.
 
 Response `200`:
 
@@ -1575,17 +2100,37 @@ Response `200`:
       ],
       "grants": [
         { "eco": "composer", "package": "acme/*", "versions": "*", "transitive": true },
-        { "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": false },
-        { "eco": "cargo", "package": "acme-core", "versions": ">=1.4, <2", "transitive": true }
+        { "eco": "npm", "package": "@acme/sdk", "versions": "2.*", "transitive": false },
+        { "eco": "nuget", "package": "Acme.Core", "versions": ">=1.4 <2.0", "transitive": true }
       ],
       "read_grants": [
         { "eco": "composer", "package": "acme/*", "versions": "*", "transitive": true },
-        { "eco": "npm", "package": "@acme/sdk", "versions": "^2.0", "transitive": false },
-        { "eco": "cargo", "package": "acme-core", "versions": ">=1.4, <2", "transitive": true }
+        { "eco": "npm", "package": "@acme/sdk", "versions": "2.*", "transitive": false },
+        { "eco": "nuget", "package": "Acme.Core", "versions": ">=1.4 <2.0", "transitive": true }
       ],
       "publish_grants": [],
       "yank_grants": [],
-      "delete_grants": []
+      "delete_grants": [],
+      "migrationIssues": [
+        {
+          "id": "read-2",
+          "role": "read",
+          "status": "narrowed",
+          "original": {
+            "eco": "nuget",
+            "package": "Acme.Core",
+            "versions": "[1.4,2.0)",
+            "transitive": true
+          },
+          "result": {
+            "eco": "nuget",
+            "package": "Acme.Core",
+            "versions": ">=1.4 <2.0",
+            "transitive": true
+          },
+          "reason": "prereleases inside the range are no longer included"
+        }
+      ]
     }
   ]
 }
@@ -1593,25 +2138,29 @@ Response `200`:
 
 `kind` and `grants` are the legacy view (2.4, section 5): `roles`, `read_grants`,
 `publish_grants`, `yank_grants`, `delete_grants` and each entry's `scope` are authoritative.
+The example credential was converted from 0.5.0: its NuGet grant was `[1.4,2.0)` and is
+now active as `>=1.4 <2.0` with a `narrowed` issue (an inactive grant would appear
+only in `migrationIssues`, with `result: null`).
 
-### 6.13 `POST /api/v1/credentials`
+### 6.13 `POST /api/v2/credentials`
 
 Role `admin`. Creates a credential and, by default, its first `key` secret.
 
 Request:
 
-| Field            | Type     | Required | Description                                                                                                                                                                                                                                       |
-| ---------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `project`        | string   | yes      | slug `[a-z0-9][a-z0-9-]{1,62}`                                                                                                                                                                                                                    |
-| `roles`          | string[] | yes\*    | a non-empty list of `read`, `publish`, `yank`, `delete` and `admin`                                                                                                                                                                               |
-| `kind`           | string   | yes\*    | legacy form of `roles` with one role: `read`, `publish`, `yank`, `delete` or `admin`; not together with `roles`                                                                                                                                   |
-| `read_grants`    | Grant[]  | no       | default `[]`; must be empty or absent without the `read` role                                                                                                                                                                                     |
-| `yank_grants`    | Grant[]  | no       | default `[]`; must be empty or absent without the `yank` role                                                                                                                                                                                     |
-| `delete_grants`  | Grant[]  | no       | default `[]`; must be empty or absent without the `delete` role                                                                                                                                                                                   |
-| `publish_grants` | Grant[]  | no       | default `[]`; must be empty or absent without the `publish` role                                                                                                                                                                                  |
-| `include_public` | boolean  | no       | default `false`; read with the public grants too (2.4); must be `false` or absent without the `read` role                                                                                                                                         |
-| `grants`         | Grant[]  | no       | legacy form: the grants of a credential with one role; `400` for two roles, and not together with any of the `<role>_grants`; empty or absent for `admin`                                                                                         |
-| `secret`         | object   | no       | the first auth entry, same shape as the body of 6.17 (`scope` required with several roles); default `{ "type": "key" }`; `null` creates the credential **without** a secret (not for a credential that holds `admin`, which needs one to sign in) |
+| Field                    | Type     | Required | Description                                                                                                                                                                                                                                       |
+| ------------------------ | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `project`                | string   | yes      | slug `[a-z0-9][a-z0-9-]{1,62}`                                                                                                                                                                                                                    |
+| `roles`                  | string[] | yes\*    | a non-empty list of `read`, `publish`, `yank`, `delete` and `admin`                                                                                                                                                                               |
+| `kind`                   | string   | yes\*    | legacy form of `roles` with one role: `read`, `publish`, `yank`, `delete` or `admin`; not together with `roles`                                                                                                                                   |
+| `read_grants`            | Grant[]  | no       | default `[]`; must be empty or absent without the `read` role                                                                                                                                                                                     |
+| `yank_grants`            | Grant[]  | no       | default `[]`; must be empty or absent without the `yank` role                                                                                                                                                                                     |
+| `delete_grants`          | Grant[]  | no       | default `[]`; must be empty or absent without the `delete` role                                                                                                                                                                                   |
+| `publish_grants`         | Grant[]  | no       | default `[]`; must be empty or absent without the `publish` role                                                                                                                                                                                  |
+| `include_public`         | boolean  | no       | default `false`; read with the public grants too (2.4); must be `false` or absent without the `read` role                                                                                                                                         |
+| `resolveMigrationIssues` | string[] | no       | issue ids to drop (5.4); a new credential has none, so valid ids are ignored, but the type is checked: anything but an array of strings is `400` "`resolveMigrationIssues` must be an array of strings"                                           |
+| `grants`                 | Grant[]  | no       | legacy form: the grants of a credential with one role; `400` for two roles, and not together with any of the `<role>_grants`; empty or absent for `admin`                                                                                         |
+| `secret`                 | object   | no       | the first auth entry, same shape as the body of 6.17 (`scope` required with several roles); default `{ "type": "key" }`; `null` creates the credential **without** a secret (not for a credential that holds `admin`, which needs one to sign in) |
 
 \* One of `roles` and `kind`.
 
@@ -1626,6 +2175,10 @@ Example:
   "secret": { "type": "key", "scope": ["read"] }
 }
 ```
+
+Every grant's `versions` is validated in the shared syntax (5.1) for the grant's ecosystem
+(a disabled ecosystem included) and stored in canonical form; an empty or missing `versions`
+means `*`. One invalid grant rejects the whole request with `400 invalid_request` (section 4).
 
 A credential with both roles needs a `scope` in `secret` (the default `{ "type": "key" }` is
 `400 invalid_request`), so that no token gets write permission by omission. The legacy
@@ -1655,7 +2208,8 @@ Response `201`:
     "publish_grants": [],
     "yank_grants": [],
     "delete_grants": [],
-    "include_public": false
+    "include_public": false,
+    "migrationIssues": []
   },
   "token": "shop-frontend:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e"
 }
@@ -1665,13 +2219,14 @@ Response `201`:
 `key`, and is never returned again; for a `login` first secret the response has `login` instead (6.17); with `"secret": null` it has neither. Errors: `400 invalid_request`,
 `409 credential_exists`.
 
-### 6.14 `GET /api/v1/credentials/<project>`
+### 6.14 `GET /api/v2/credentials/<project>`
 
-Role `admin`. Response `200`: one `Credential`. Errors: `404 not_found`.
+Role `admin`. Response `200`: one `Credential`, with `migrationIssues`. Errors: `404 not_found`.
 
-### 6.15 `PATCH /api/v1/credentials/<project>`
+### 6.15 `PATCH /api/v2/credentials/<project>`
 
-Role `admin`. Replaces the grants of the roles named and/or changes the roles.
+Role `admin`. Replaces the grants of the roles named and/or changes the roles, and resolves
+migration issues.
 
 Request (at least one of the fields):
 
@@ -1680,7 +2235,8 @@ Request (at least one of the fields):
   "read_grants": [{ "eco": "npm", "package": "@acme/*", "versions": "*" }],
   "include_public": true,
   "roles": ["read", "publish"],
-  "publish_grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*" }]
+  "publish_grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*" }],
+  "resolveMigrationIssues": ["read-2"]
 }
 ```
 
@@ -1700,9 +2256,20 @@ an active secret would be left with no role, so expire that secret first (6.18).
 managed with 6.17 and 6.18. Non-empty grants on a credential whose only role is `admin`, and
 a list for a role the credential does not hold, are `400 invalid_request`.
 
+Grants are validated like those of 6.13, and one invalid grant rejects the whole request;
+`versions` is stored in canonical form. `resolveMigrationIssues` is an array of issue ids to
+drop (5.4): it acknowledges a `narrowed` grant, discards an `unsupported` one, or, together
+with a corrected grant in the role's list, replaces an inactive grant in one write. Unknown ids
+are ignored, but the field must be an array of strings (`400` otherwise, even when no issue
+exists). Issues the request does not mention stay, and a `narrowed` issue whose `result`
+grant is no longer in its role's active list after the request is dropped automatically (5.4:
+how grants are compared). For a role the request
+removes, the grants are cleared and all its issues, `narrowed` and `unsupported`, are dropped with
+them; the issues of the roles the credential keeps follow the rules above. A request that only has `resolveMigrationIssues` is valid.
+
 Response `200`: the updated `Credential`. Errors: `400 invalid_request`, `404 not_found`.
 
-### 6.16 `DELETE /api/v1/credentials/<project>`
+### 6.16 `DELETE /api/v2/credentials/<project>`
 
 Role `admin`. No body. Deletes the credential; its tokens stop working (KV propagation and the
 in-isolate credential cache can each take up to about 60 seconds, 2.4).
@@ -1984,7 +2551,9 @@ when a deploy repoints the `R2_BUCKET` binding at another or a new bucket, every
 the native protocols and to `/api/v1/packages…` and `/api/v1/publish/…` answers
 `503 bucket_mismatch`, no migration runs and the hourly cleanup is skipped, so nothing is
 written to the wrong bucket. The panel, the credential endpoints and the login endpoints keep
-working; the panel shows a banner with a button that makes the same call.
+working; the panel shows a banner with a button that makes the same call. The repair is also
+exempt from the migration gate (4), so an administrator can fix the bucket while a data
+migration is pending; the migration then continues.
 
 ```json
 { "error": "bucket_mismatch", "message": "The R2 bucket is not the one …", "reason": "empty" }
@@ -1997,9 +2566,14 @@ stores a new id in the bucket and in KV and, when the bucket has no `_meta/packa
 builds it from the manifests (an empty bucket gets an empty list). It sends no body and
 answers `200 { "accepted": true }`. Errors: `401 unauthorized`, `403 forbidden`.
 
-### 6.24 `GET /api/v1/public-access`
+### 6.24 `GET /api/v2/public-access`
 
-Role `admin`. Response `200`: a `PublicAccess` object (5), the public grants and what the public
+Role `admin`. Sections 6.24 to 6.30 are served under `/api/v2`; the same methods and paths
+under `/api/v1` answer `410 gone` with `details.replacement` (1.1), after the version check,
+routing and the usual `401` and `403` checks; their body is never read. Their shapes are those of 0.5.0 with `versions` in the shared syntax (5.1) and
+`migrationIssues` (5.4) in every view.
+
+Response `200`: a `PublicAccess` object (5), the public grants and what the public
 versions depend on:
 
 ```json
@@ -2013,9 +2587,14 @@ versions depend on:
       "versions": ["1.4.0", "1.1.0"],
       "missing": ["1.4.0", "1.1.0"]
     }
-  ]
+  ],
+  "migrationIssues": []
 }
 ```
+
+`constraints` are the dependency constraints of the manifests, in the native syntax of their
+ecosystem (5.3), not grant expressions. The panel's "Add to public" turns them into proposed
+grants in the shared syntax (spec, "Public access").
 
 The public grants open packages to anyone under `/public/…` (section 13), and to the `read`
 credentials with `include_public` (2.4). An empty list means public access is off: every
@@ -2030,33 +2609,43 @@ grant with `transitive: true`); an anonymous install of a public package may fai
 resolver picks a version in `missing`. While the bucket check fails (6.23), `dependencies` is
 `[]`. The response of a `PUT` (6.25) reflects the new grants at once, while a `GET` reads KV and
 may show an older list for as long as KV takes to propagate a write made elsewhere (about 60
-seconds); anonymous requests and `include_public` credentials see a change up to 60 seconds on a warm isolate plus KV propagation (about 60 seconds), and another 60 seconds for versions opened through a grant with `transitive: true`.
+seconds); anonymous requests and `include_public` credentials see a change up to 60 seconds on a warm isolate plus KV propagation (about 60 seconds). A changed grant opens or closes the versions it reaches through `transitive: true` at the same moment (the closure cache key follows the grants, 5.3); only new publications reach them up to 60 seconds later.
 
-### 6.25 `PUT /api/v1/public-access`
+### 6.25 `PUT /api/v2/public-access`
 
 Role `admin`. Replaces the public grants.
 
 ```json
-{ "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*" }] }
+{
+  "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "2.*" }],
+  "resolveMigrationIssues": ["read-0"]
+}
 ```
 
 `grants` (required) is validated like credential grants (5.1), except that `transitive`
-defaults to `false`; the Worker stores it explicitly. `dependencies` is accepted and ignored, so a
-`GET` response can be sent back after editing its grants; any other field is
-`400 invalid_request`. The whole list is replaced: of two concurrent writes, the last one wins.
+defaults to `false`; the Worker stores it explicitly. One invalid grant rejects the whole
+request (section 4; the `role` of the error is `read`). `dependencies` and `migrationIssues`
+are accepted and ignored, so a `GET` response can be sent back after editing its grants;
+`resolveMigrationIssues` drops issues by id (5.4), and a `narrowed` issue whose `result` grant
+is not in `grants` after the write is dropped automatically; the type of
+`resolveMigrationIssues` is always checked (anything but an array of strings is `400`,
+"`resolveMigrationIssues` must be an array of strings"), also when there are no issues; any
+other field is `400 invalid_request`. The whole list is replaced: of two concurrent writes, the last one wins.
 It works while the bucket check fails, so an admin can always turn public access off; when the
 dependency graphs cannot be read after the write, the response has `dependencies: []` rather than
 an error.
 Response `200`: the new `PublicAccess` (6.24). Errors: `400 invalid_request`.
 
-### 6.25.1 `DELETE /api/v1/public-access`
+### 6.25.1 `DELETE /api/v2/public-access`
 
 Role `admin`. No body. Removes every public grant, which turns the default public registry off:
 every `/public/…` path of this host answers `404`. The public repositories (6.26) are not
 affected. It is idempotent: when the default registry is off already it answers the same.
-Response `200`: `{ "grants": [], "dependencies": [] }`.
+Response `200`: the resulting `PublicAccess` (`grants: []`, `dependencies: []`, and
+`migrationIssues`: the `narrowed` issues drop with their grants, the `unsupported` ones stay,
+5.4).
 
-### 6.26 `GET /api/v1/public-repositories`
+### 6.26 `GET /api/v2/public-repositories`
 
 Role `admin`. The public repositories on domains of their own (13.3), sorted by `id`:
 
@@ -2067,7 +2656,8 @@ Role `admin`. The public repositories on domains of their own (13.3), sorted by 
       "id": "acme-sdk",
       "name": "Acme SDK",
       "hosts": ["sdk.example.com"],
-      "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": false }]
+      "grants": [{ "eco": "npm", "package": "@acme/sdk", "versions": "*", "transitive": false }],
+      "migrationIssues": []
     }
   ]
 }
@@ -2079,13 +2669,17 @@ interface PublicRepository {
   name: string; // 1 to 60 characters; default the id
   hosts: string[]; // 1 to 10 lower-case host names (a port only for local development)
   grants: Grant[]; // like the public grants (6.25): `transitive` defaults to false
+  migrationIssues: MigrationIssue[]; // of this repository (5.4); the role is "read"
 }
 ```
 
-### 6.27 `POST /api/v1/public-repositories`
+### 6.27 `POST /api/v2/public-repositories`
 
 Role `admin`. Creates a public repository: `id` and `hosts` are required, `name` and `grants`
-optional (default the id and `[]`); `dependencies` is accepted and ignored. A host is a bare
+optional (default the id and `[]`; the grants are validated as in 6.25, an invalid one rejects
+the request); `dependencies` and `migrationIssues` are accepted and ignored, and so are the
+ids in `resolveMigrationIssues` (a new repository has no issues), but its type is checked:
+anything but an array of strings is `400`. A host is a bare
 host name with an optional port, stored the way it appears in request URLs: trimmed, lower
 case, an international name in punycode, without a trailing dot and without the default port
 (`:443`); a scheme, path or credentials is `400`. It must not be the host of `PUBLIC_URL` (or of
@@ -2094,19 +2688,21 @@ the request, without it) nor a host of another repository. An installation has a
 as in 6.24, for the repository's grants). Errors: `400 invalid_request` (also for an `id` that
 exists).
 
-### 6.28 `GET /api/v1/public-repositories/<id>`
+### 6.28 `GET /api/v2/public-repositories/<id>`
 
 Role `admin`. Response `200`: `{ "repository", "dependencies" }` as in 6.27. Errors:
 `404 not_found`.
 
-### 6.29 `PATCH /api/v1/public-repositories/<id>`
+### 6.29 `PATCH /api/v2/public-repositories/<id>`
 
 Role `admin`. Replaces the fields given of `name`, `hosts` and `grants` (validated as in
-6.27); `id` cannot change, `dependencies` is ignored, any other field is
-`400 invalid_request`. Response `200` as in 6.28. Errors: `400 invalid_request`,
+6.27, an invalid grant rejects the whole request); `id` cannot change, `dependencies` and an
+echoed `migrationIssues` are ignored, `resolveMigrationIssues` drops issues of this repository
+by id (5.4; a `narrowed` issue whose `result` grant is not in the repository's `grants` after the
+write is dropped automatically; the field must be an array of strings), any other field is `400 invalid_request`. Response `200` as in 6.28. Errors: `400 invalid_request`,
 `404 not_found`.
 
-### 6.30 `DELETE /api/v1/public-repositories/<id>`
+### 6.30 `DELETE /api/v2/public-repositories/<id>`
 
 Role `admin`. Deletes the repository; its hosts stop serving packages within the latency of
 6.24. Response `200`: `{ "id": "<id>", "deleted": true }`. Errors: `404 not_found`.
@@ -2260,6 +2856,26 @@ now reads the public feed and fails with the `404` of a private package instead.
 | 2    | already published, without `--skip-existing`: `409 version_exists` or `409 file_exists` from `init` or `commit` (the pipeline can treat it as a no-op; a re-run matrix job gets `file_exists`) |
 | 3    | `426 client_too_old` (the CLI prints the minimum version and a link to the release)                                                                                                            |
 
+## HEAD on native read protocols
+
+Every native `GET` endpoint in sections 8–13 and the Composer protocol in [spec.md](spec.md)
+also accepts `HEAD`. The same rule applies to a public repository's own hosts and the panel
+download route `/packages/<eco>/<name>/<version>/files/<file>`. This does not add `HEAD`
+to `/api/v1`, `/api/v2` or `POST /swift/login`.
+
+- The Worker applies the same authentication, grants, version selection and filtering as
+  `GET`. It returns the same status and applicable headers without a body, including on
+  errors, authentication challenges and conditional `304` responses. Native responses keep
+  `Cache-Control: private, no-store`.
+- Where a `GET` below redirects to R2, a `HEAD` also answers `302`. The URL is signed for
+  `HEAD` for 15 minutes. Follow it with `HEAD` without forwarding registry credentials.
+  R2 returns the object's metadata, including its size, without transferring its contents.
+  A URL signed for one method cannot be reused for the other. To download after a successful
+  probe, send a fresh `GET` to the registry.
+- Generated indexes, listings, XML and checksums stay on the Worker. Any `Content-Length`
+  on a successful `HEAD` describes the corresponding `GET` representation. The length may
+  be omitted for dynamically generated responses.
+
 ## 8. Generic feed (`/generic/…`)
 
 The read protocol of the generic ecosystem: a JSON feed for HTTP clients such as auto-updaters,
@@ -2275,7 +2891,7 @@ do not apply. It exists only while `generic` is enabled in `ECOSYSTEMS`; otherwi
   `WWW-Authenticate: Bearer realm="serverless-registry"`. A `read` credential without a grant
   for the package gets `404 not_found`, as in section 4. The public packages are served without
   a credential under `/public/generic/` (section 13).
-- **Methods**: only `GET`; any other method answers `404 not_found`. `/generic` is the same as
+- **Methods**: `GET` and `HEAD`. Other methods answer `404 not_found`. `/generic` is the same as
   `/generic/`.
 - **Endpoints**:
 
@@ -2316,10 +2932,11 @@ do not apply. It exists only while `generic` is enabled in `ECOSYSTEMS`; otherwi
   - `channel=prerelease` (8.4 and `latest` in 8.7 only): also consider prerelease versions.
   - `version=<range>` (8.3, 8.4 and `latest` in 8.7): a version constraint in npm
     (node-semver) syntax, e.g. `^1.2`, `~1.4.0`, `>=1.2 <2`, `1.x || >=3`, sent
-    percent-encoded. Only versions satisfying it qualify. A prerelease satisfies it only when
+    percent-encoded. This is the generic feed's own selector: it is not the grant syntax
+    (5.1), which a `version=` value must not use, and it has not changed. Only versions
+    satisfying it qualify. A prerelease satisfies it only when
     a comparator of the range names the same `major.minor.patch` with a prerelease
-    (`>=2.0.0-beta.0` admits `2.0.0-beta.1`, `^2` does not), the npm rule that grant
-    constraints follow too. With `channel=prerelease`, a prerelease also qualifies when its release version satisfies the range (`^2` admits
+    (`>=2.0.0-beta.0` admits `2.0.0-beta.1`, `^2` does not), the node-semver rule. With `channel=prerelease`, a prerelease also qualifies when its release version satisfies the range (`^2` admits
     `2.0.0-beta.1` because `2.0.0` satisfies it, `^1` does not). A range that does not parse,
     an empty value or the parameter given twice is `400 invalid_request`. Elsewhere it is
     validated the same way but has no effect.
@@ -2482,7 +3099,7 @@ otherwise every `/nuget/…` path answers `404 not_found`.
   `WWW-Authenticate: Basic realm="serverless-registry"` and
   `WWW-Authenticate: Bearer realm="serverless-registry"`, so that `dotnet` prompts for
   credentials. A `read` credential without a grant for the package gets `404 not_found`.
-- **Methods**: only `GET`; any other method answers `404 not_found`.
+- **Methods**: `GET` and `HEAD`. Other methods answer `404 not_found`.
 - **Paths**: `<id>` and `<ver>` are lower case, with `<ver>` in the normalised form (5.2); the
   Worker matches `<id>` case-insensitively and normalises `<ver>` before matching.
 - **Responses**: JSON in UTF-8, except the `.nuspec` (XML), `.nupkg.sha512` (plain text) and the `302` redirect;
@@ -2736,6 +3353,9 @@ The content of a `manifest` file, verbatim, as `Content-Type: text/x-swift`. Wit
 when it exists, otherwise the variant with the highest version not above `X` (SwiftPM's own
 selection rule), otherwise `Package.swift`. Every response lists the other variants as
 `Link: <…/Package.swift?swift-version=5.9>; rel="alternate"; filename="Package@swift-5.9.swift"; swift-tools-version="5.9"`.
+The Worker serves the manifest directly so the client sees the alternate links on the final
+response. `HEAD` checks the selected object with R2's metadata operation and returns the same
+`Content-Type`, `Content-Version`, `Link` (when present), `ETag` and `Last-Modified` as `GET`.
 Errors: `404`.
 
 ### 10.5 `GET /swift/<scope>/<name>/<version>.zip`
@@ -2899,8 +3519,8 @@ least one public grant, 6.24): otherwise every `/public/…` path answers `404 n
 ### 13.1 Conventions
 
 - **Paths**: `/public/<eco><rest>` is the request `/<eco><rest>` of sections 8–12 and the spec,
-  for every enabled ecosystem, with the same methods (those of each protocol: `HEAD` only where
-  the private route has it), query parameters, responses and `ETag`/`If-None-Match` handling
+  for every enabled ecosystem, with the same methods (including `HEAD` on every `GET` route),
+  query parameters, responses and `ETag`/`If-None-Match` handling
   (the `ETag` values differ from the private route's, because the URLs in the body do), made by an anonymous identity whose `read` grants are the public grants (6.24); transitive
   access (5.3) follows only the public grants with `transitive: true`. A disabled ecosystem,
   an unknown one, `/public` and `/public/` answer `404 not_found`. The bucket check of the
@@ -2918,11 +3538,11 @@ least one public grant, 6.24): otherwise every `/public/…` path answers `404 n
   with: the `url` fields of the generic feed, the npm `dist.tarball`, the Composer `dist.url`
   and `metadata-url`, the cargo `dl` and `api`, the NuGet service index resources, registration
   `@id`s and `packageContent`, the search results' `@id` and `registration`, and the Swift
-  release `url`s and `Link` headers. Downloads are `302` redirects to presigned `GET` URLs, as
-  on the private routes.
+  release `url`s and `Link` headers. Download redirects use URLs signed for the
+  requested method (`GET` or `HEAD`), as on the private routes.
 - **Responses**: `Cache-Control: private, no-store` like every native response.
 - **Listings and selectors** only ever see the public packages, and name only packages with at
-  least one public version (a public `acme/*` with `^1` does not name a package that has only
+  least one public version (a public `acme/*` with `1.*` does not name a package that has only
   2.x): the Composer `available-packages`, NuGet search, Swift `identifiers` and the generic list; the generic
   `?include=yanked`, `?version=`, `latest` and `/-/download` behave as in section 8. Errors that
   are not about credentials keep their status (a Swift `415`, a generic `409 ambiguous`).

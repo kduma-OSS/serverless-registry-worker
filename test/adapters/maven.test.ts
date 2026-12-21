@@ -116,6 +116,32 @@ async function hex(algorithm: string, text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+describe("Maven subgroup grants", () => {
+  it("matches complete coordinates in strict subgroups at any depth", () => {
+    const match = adapter.compileGrantPattern?.("com.acme.*:*");
+    expect(match?.("com.acme.mobile:sdk")).toBe(true);
+    expect(match?.("com.acme.mobile.android:sdk-2")).toBe(true);
+    for (const name of [
+      "com.acme:sdk",
+      "com.acmex.mobile:sdk",
+      "com.Acme.mobile:sdk",
+      "com.acme.:sdk",
+      "com.acme..mobile:sdk",
+      "com.acme.mobile",
+      "com.acme.mobile:",
+      "com.acme.mobile:sdk:extra",
+    ]) {
+      expect(match?.(name), name).toBe(false);
+    }
+  });
+
+  it("only extends the grammar for a valid group followed by .*:*", () => {
+    for (const pattern of [".*:*", "a..b.*:*", "a/b.*:*", "a*:*", "a.*:sdk", "a.*:*:*"]) {
+      expect(adapter.compileGrantPattern?.(pattern), pattern).toBeNull();
+    }
+  });
+});
+
 describe("parseManifest", () => {
   it("accepts a real effective POM with every file role", () => {
     const m = adapter.parseManifest(init());
@@ -501,6 +527,7 @@ describe("route", () => {
       "/nuget/index.json",
     ]) {
       expect(get(path), path).toBeNull();
+      expect(get(path, "HEAD"), path).toBeNull();
     }
     expect(get("/maven/com/acme/sdk/maven-metadata.xml", "PUT")).toBeNull();
   });

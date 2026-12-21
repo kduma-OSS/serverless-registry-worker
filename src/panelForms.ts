@@ -1,7 +1,7 @@
 /**
  * The two admin forms that the panel receives as form posts instead of `fetch` calls, because
  * their answer is the one-time token page: "new credential" and "add a secret". Each is read
- * into the JSON body of the matching `/api/v1` call (docs/api.md 6.15 and 6.17), which the
+ * into the JSON body of the matching `/api/v1` or `/api/v2` call (docs/api.md 6.15 and 6.17), which the
  * same kernel functions validate, and into the values that show the form again after an
  * error (never the passwords).
  */

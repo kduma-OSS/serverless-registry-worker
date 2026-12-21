@@ -7,6 +7,7 @@ import {
   ORIGIN,
   call,
   credential,
+  expectHeadParity,
   publishComposer,
   sha256Hex,
   type ErrorBody,
@@ -35,7 +36,7 @@ beforeAll(async () => {
     { eco: "composer", package: "acme/*", versions: "*" },
   ]);
   reader = await credential("shop-frontend", "read", [
-    { eco: "composer", package: "acme/sdk", versions: "^1.0" },
+    { eco: "composer", package: "acme/sdk", versions: "1.*" },
   ]);
   for (const [name, version] of [
     ["acme/sdk", "1.0.0"],
@@ -203,6 +204,16 @@ describe("composer publishing through the API", () => {
 });
 
 describe("composer native reads", () => {
+  it.each([
+    ["/composer/packages.json", 200],
+    ["/composer/p2/acme/sdk.json", 200],
+    ["/composer/p2/acme/sdk~dev.json", 200],
+    ["/composer/dist/acme/sdk/1.0.0.zip", 302],
+    ["/composer/dist/acme/sdk/2.0.0.zip", 404],
+  ] as const)("matches GET for HEAD %s", async (path, status) => {
+    expect((await expectHeadParity(path, { token: reader })).status).toBe(status);
+  });
+
   it("lists only the granted packages in packages.json", async () => {
     const res = await call("GET", "/composer/packages.json", { token: reader });
     expect(res.status).toBe(200);

@@ -3,7 +3,7 @@
  * adapter routes the path; the kernel authenticates, applies the grants and answers: index
  * files filtered per credential, listings computed from `_meta/packages.json`, configuration
  * documents, credential checks (`ping`, `whoami`), and file downloads as `302` redirects to
- * presigned `GET` URLs (or, for small text files an adapter marks `inline`, the content
+ * method-specific presigned URLs (or, for small text files an adapter marks `inline`, the content
  * itself). Versions opened transitively by a
  * grant (docs/api.md 5.3) are served exactly like explicitly granted ones. Every response is
  * `Cache-Control: private, no-store`; JSON responses carry a strong `ETag` and answer a
@@ -28,7 +28,7 @@ import type {
   ManifestFile,
   StaticRoute,
 } from "./adapters/types";
-import { archiveFileOf, PUBLIC_PREFIX, RawIndexBody } from "./adapters/types";
+import { archiveFileOf, isReadMethod, PUBLIC_PREFIX, RawIndexBody } from "./adapters/types";
 import { authenticate, hasRole, type Identity } from "./core/auth";
 import { accessFor, allowsVersion, type Access, type AccessIdentity } from "./core/closure";
 import { presignConfig, publicUrl } from "./core/config";
@@ -36,7 +36,7 @@ import { ownsManifest } from "./core/identity";
 import { ValidationError } from "./core/errors";
 import type { Grant } from "./core/grants";
 import { errorResponse } from "./core/http";
-import { presignGet } from "./core/presign";
+import { presignRead } from "./core/presign";
 import {
   publicIdentity,
   readPublicGrants,
@@ -297,6 +297,7 @@ async function resolveArchive(
 
 async function serveFile(
   env: Env,
+  method: "GET" | "HEAD",
   identity: AccessIdentity,
   adapter: Adapter,
   route: ArchiveRoute,
@@ -315,14 +316,20 @@ async function serveFile(
   const key = adapter.fileKey(manifest, selected.file);
   const headers = { ...selected.headers, ...NATIVE_HEADERS };
   if (route.inline) {
-    const object = await env.R2_BUCKET.get(key);
+    const file = method === "GET" ? await env.R2_BUCKET.get(key) : null;
+    const object = method === "HEAD" ? await env.R2_BUCKET.head(key) : file;
     if (object === null) throw notFound();
-    return new Response(object.body, {
-      status: 200,
-      headers: { ...headers, "content-type": route.contentType ?? "application/octet-stream" },
+    return new Response(file?.body ?? null, {
+      headers: {
+        ...headers,
+        "content-type": route.contentType ?? "application/octet-stream",
+        etag: object.httpEtag,
+        "last-modified": object.uploaded.toUTCString(),
+        "content-length": String(object.size),
+      },
     });
   }
-  const signed = await presignGet({ ...presignConfig(env), key, now });
+  const signed = await presignRead({ ...presignConfig(env), method, key, now });
   return new Response(null, { status: 302, headers: { ...headers, location: signed.url } });
 }
 
@@ -400,8 +407,10 @@ async function dispatch(
         mode,
       );
     case "archive":
+      if (!isReadMethod(request.method)) throw notFound();
       return serveFile(
         env,
+        request.method,
         identity,
         adapter,
         await resolveArchive(env, identity, adapter, route, mode),
@@ -451,12 +460,29 @@ export async function handleNative(
       if (bearer !== null) response.headers.append("www-authenticate", bearer);
     }
   }
-  return finalize(adapter, response);
+  return finalizeNative(request, adapter, response);
 }
 
-/** The adapter's last touch on every native response (e.g. Swift problem details). */
-function finalize(adapter: Adapter, response: Response): Response | Promise<Response> {
-  return adapter.finalizeResponse === undefined ? response : adapter.finalizeResponse(response);
+/** Swift needs the error body to produce its problem details before HEAD drops the body. */
+async function finalizeNative(
+  request: Request,
+  adapter: Adapter | null,
+  response: Response,
+): Promise<Response> {
+  const result = adapter?.finalizeResponse ? await adapter.finalizeResponse(response) : response;
+  return request.method === "HEAD" && result.body !== null
+    ? new Response(null, { status: result.status, headers: result.headers })
+    : result;
+}
+
+/** Errors before dispatch still carry the native headers and use the adapter's error format. */
+export function nativeError(
+  request: Request,
+  adapter: Adapter | null,
+  error: ValidationError,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  return finalizeNative(request, adapter, errorResponse(error, { ...NATIVE_HEADERS, ...headers }));
 }
 
 /**
@@ -472,15 +498,15 @@ export async function handlePublic(
   now: Date = new Date(),
 ): Promise<Response> {
   const adapter = getAdapter(env, publicEcoOf(url.pathname) ?? "");
-  if (adapter === null) return errorResponse(notFound(), NATIVE_HEADERS);
+  if (adapter === null) return nativeError(request, null, notFound());
   let grants: Grant[];
   try {
     grants = await readPublicGrants(env);
   } catch (err) {
     console.error("Public grants unreadable:", err instanceof Error ? err.message : String(err));
-    return finalize(adapter, errorResponse(new ValidationError("internal_error"), NATIVE_HEADERS));
+    return nativeError(request, adapter, new ValidationError("internal_error"));
   }
-  if (grants.length === 0) return finalize(adapter, errorResponse(notFound(), NATIVE_HEADERS));
+  if (grants.length === 0) return nativeError(request, adapter, notFound());
   const inner = new URL(url);
   inner.pathname = url.pathname.slice(PUBLIC_PREFIX.length);
   return handleNative(request, env, adapter, inner, now, {
@@ -507,10 +533,10 @@ export async function handlePublicSite(
   const path = isPublicPath(url.pathname) ? url.pathname.slice(PUBLIC_PREFIX.length) : url.pathname;
   const adapter = getAdapter(env, path.split("/")[1] ?? "");
   if (adapter === null) {
-    return isPublicPath(url.pathname) ? errorResponse(notFound(), NATIVE_HEADERS) : null;
+    return isPublicPath(url.pathname) ? nativeError(request, null, notFound()) : null;
   }
   if (repository.grants.length === 0) {
-    return finalize(adapter, errorResponse(notFound(), NATIVE_HEADERS));
+    return nativeError(request, adapter, notFound());
   }
   const inner = new URL(url);
   inner.pathname = path;

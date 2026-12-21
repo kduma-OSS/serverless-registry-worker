@@ -448,27 +448,31 @@ describe("route", () => {
     }
     expect(get("/swift/acme/Networking", { method: "PUT" })).toBeNull();
     expect(get("/swift/login")).toBeNull();
+    expect(get("/swift/login", { method: "HEAD" })).toBeNull();
     rejects(() => get("/swift/identifiers"));
     rejects(() => get("/swift/acme/Networking/1.2.0/Package.swift?swift-version=five"));
   });
 
-  it("answers 415 for another API version and tolerates generic Accept headers", () => {
-    const accept = (value: string) =>
-      get("/swift/acme/Networking", { headers: { accept: value } }) as NativeRoute;
-    expect(accept("application/vnd.swift.registry.v1+json").kind).toBe("index");
-    expect(accept("application/json").kind).toBe("index");
-    expect(accept("*/*").kind).toBe("index");
-    expect(accept("application/vnd.swift.registry.v2+json")).toEqual({
-      kind: "static",
-      status: 415,
-      contentType: "application/problem+json",
-      body: JSON.stringify({
+  it.each(["GET", "HEAD"])(
+    "%s answers 415 for another API version and tolerates generic Accept headers",
+    (method) => {
+      const accept = (value: string) =>
+        get("/swift/acme/Networking", { method, headers: { accept: value } }) as NativeRoute;
+      expect(accept("application/vnd.swift.registry.v1+json").kind).toBe("index");
+      expect(accept("application/json").kind).toBe("index");
+      expect(accept("*/*").kind).toBe("index");
+      expect(accept("application/vnd.swift.registry.v2+json")).toEqual({
+        kind: "static",
         status: 415,
-        title: "Unsupported Media Type",
-        detail: "Only version 1 of the registry API is supported.",
-      }),
-    });
-  });
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          status: 415,
+          title: "Unsupported Media Type",
+          detail: "Only version 1 of the registry API is supported.",
+        }),
+      });
+    },
+  );
 });
 
 describe("selectFile", () => {

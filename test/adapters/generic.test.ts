@@ -585,7 +585,6 @@ describe("route", () => {
       expect(get(path)).toBeNull();
     }
     expect(get("/generic/acme-tool", "POST")).toBeNull();
-    expect(get("/generic/acme-tool", "HEAD")).toBeNull();
   });
 
   it("rejects invalid query parameters", () => {

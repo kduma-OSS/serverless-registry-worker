@@ -37,6 +37,7 @@ function identity(roles: Identity["roles"], includePublic: boolean, grants = REA
       roles,
       auth: [],
       grants: { read: grants, publish: [], yank: [], delete: [] },
+      migrationIssues: [],
       ...(includePublic ? { include_public: true } : {}),
     },
     entryId: "e",
@@ -137,6 +138,7 @@ describe("include_public on credentials", () => {
       auth: [],
       grants: { read: READ, publish: [], yank: [], delete: [] },
       include_public: true,
+      migrationIssues: [],
     });
     const record = await getCredential(env, project, { fresh: true });
     expect(record === null ? false : includesPublicGrants(record)).toBe(true);

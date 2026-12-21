@@ -213,7 +213,7 @@ function requireGrant(
   adapter: Adapter,
   m: Pick<Manifest, "eco" | "name" | "version">,
 ): void {
-  if (!isAllowed(identity.grants.publish, adapter.eco, m.name, m.version, adapter.satisfies)) {
+  if (!isAllowed(identity.grants.publish, adapter.eco, m.name, m.version, adapter)) {
     throw new ValidationError(
       "forbidden",
       `This credential may not publish ${m.name} ${m.version}.`,

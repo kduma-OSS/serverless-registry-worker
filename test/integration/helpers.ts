@@ -1,8 +1,10 @@
 import { env, exports } from "cloudflare:workers";
+import { expect } from "vitest";
 import { generateSecret, hashSecret, putCredential, type Kind } from "../../src/core/auth";
 import type { Grant } from "../../src/core/grants";
 import { stagingKey } from "../../src/core/storage";
 import { roleGrants } from "../records";
+import { referenceSignature, sha256 } from "../sigv4";
 
 export const ORIGIN = "https://registry.test";
 
@@ -26,6 +28,78 @@ export function call(method: string, path: string, options: CallOptions = {}): P
   );
 }
 
+/** Check the second hop independently without sending a signed URL over the network. */
+export async function expectReadRedirect(
+  response: Response,
+  method: "GET" | "HEAD",
+): Promise<void> {
+  expect(response.status).toBe(302);
+  const url = new URL(response.headers.get("location") ?? "");
+  expect(url.origin).toBe(env.S3_ENDPOINT);
+  const prefix = `/${env.R2_BUCKET_NAME}/`;
+  expect(url.pathname.startsWith(prefix)).toBe(true);
+  const key = decodeURIComponent(url.pathname.slice(prefix.length));
+  expect(await env.R2_BUCKET.head(key)).not.toBeNull();
+
+  const params = url.searchParams;
+  expect(params.get("X-Amz-SignedHeaders")).toBe("host");
+  expect(params.get("X-Amz-Expires")).toBe("900");
+  const time = params.get("X-Amz-Date") ?? "";
+  const date = time.slice(0, 8);
+  const scope = `${date}/auto/s3/aws4_request`;
+  expect(params.get("X-Amz-Credential") === `${env.S3_ACCESS_KEY_ID}/${scope}`).toBe(true);
+  const query = url.search.slice(1).replace(/&X-Amz-Signature=.*$/, "");
+  const canonical = [
+    method,
+    url.pathname,
+    query,
+    `host:${url.host}`,
+    "",
+    "host",
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+  const input = ["AWS4-HMAC-SHA256", time, scope, await sha256(canonical)].join("\n");
+  const expected = await referenceSignature(env.S3_SECRET_ACCESS_KEY ?? "", date, "auto", input);
+  expect(params.get("X-Amz-Signature") === expected).toBe(true);
+}
+
+/** Compare the same resource and identity, including protocol-specific headers and errors. */
+export async function expectHeadParity(path: string, options: CallOptions = {}): Promise<Response> {
+  const get = await call("GET", path, options);
+  const head = await call("HEAD", path, options);
+  expect(head.status, path).toBe(get.status);
+  expect(await head.text(), path).toBe("");
+  expect(head.headers.get("cache-control")).toBe("private, no-store");
+  for (const name of [
+    "cache-control",
+    "content-type",
+    "etag",
+    "last-modified",
+    "www-authenticate",
+    "content-version",
+    "link",
+    "digest",
+    "x-resolved-version",
+    "x-resolved-file",
+    "retry-after",
+  ]) {
+    expect(head.headers.get(name), `${path} ${name}`).toBe(get.headers.get(name));
+  }
+  if (get.status === 302) {
+    await expectReadRedirect(get, "GET");
+    await expectReadRedirect(head, "HEAD");
+    const target = (response: Response) => new URL(response.headers.get("location") ?? "");
+    expect(target(head).pathname).toBe(target(get).pathname);
+  } else {
+    expect(head.headers.has("location")).toBe(false);
+  }
+  // Drain the small inline response so workerd can finish streaming the GET.
+  const bytes = await get.arrayBuffer();
+  const length = head.headers.get("content-length");
+  if (length !== null && head.status === 200) expect(length, path).toBe(String(bytes.byteLength));
+  return head;
+}
+
 /** Stores a credential with one `key` secret directly in KV and returns its token. */
 export async function credential(
   project: string,
@@ -45,6 +119,7 @@ export async function credential(
       },
     ],
     grants: roleGrants(kind, kind === "admin" ? [] : grants),
+    migrationIssues: [],
   });
   return `${project}:${secret}`;
 }
@@ -144,6 +219,6 @@ export async function publishFiles(
 
 /** Replaces the public grants through the API (docs/api.md 6.25) with an admin token. */
 export async function setPublicGrants(admin: string, grants: unknown[]): Promise<void> {
-  const res = await call("PUT", "/api/v1/public-access", { token: admin, body: { grants } });
-  if (res.status !== 200) throw new Error(`PUT /api/v1/public-access answered ${res.status}`);
+  const res = await call("PUT", "/api/v2/public-access", { token: admin, body: { grants } });
+  if (res.status !== 200) throw new Error(`PUT /api/v2/public-access answered ${res.status}`);
 }

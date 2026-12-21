@@ -119,16 +119,16 @@ ignored by git), fill in the values and run `npm run dev`. `.dev.vars` is read o
 Everything comes from [`wrangler.jsonc`](../wrangler.jsonc). Its bindings carry no IDs:
 Wrangler creates the resources on the first deploy and finds them by name afterwards.
 
-| What                            | Name                                          | Used for                                                                                                      |
-| ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Worker                          | `serverless-registry`                         | the registry: native protocols, `/api/v1`, the home page and the panel                                        |
-| KV namespace, binding `AUTH`    | created by Wrangler                           | credentials, the `gh-repo:` index, the package groups (`pkg-groups`), `schema_version` and short-lived caches |
-| R2 bucket, binding `R2_BUCKET`  | `serverless-registry`                         | package files, version manifests, generated indexes, staging of uploads                                       |
-| Static assets, binding `ASSETS` | `./public`                                    | the panel's stylesheet, script and icon                                                                       |
-| Cron trigger                    | `0 * * * *`                                   | hourly cleanup: uploads that were never committed (after 24 hours) and expired secrets                        |
-| `keep_vars: true`, no `vars`    | see [section 4](#where-settings-live)         | deploys keep the variables set in the dashboard; the defaults live in code                                    |
-| Observability                   | enabled                                       | Workers Logs in the dashboard                                                                                 |
-| `workers.dev` route             | `serverless-registry.<subdomain>.workers.dev` | the address until you add a custom domain                                                                     |
+| What                            | Name                                          | Used for                                                                                                                                                                  |
+| ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker                          | `serverless-registry`                         | the registry: native protocols, `/api/v1`, the home page and the panel                                                                                                    |
+| KV namespace, binding `AUTH`    | created by Wrangler                           | credentials, the `gh-repo:` index, the package groups (`pkg-groups`), the public grants (`public-access`, `public-repositories`), `schema_version` and short-lived caches |
+| R2 bucket, binding `R2_BUCKET`  | `serverless-registry`                         | package files, version manifests, generated indexes, staging of uploads                                                                                                   |
+| Static assets, binding `ASSETS` | `./public`                                    | the panel's stylesheet, script and icon                                                                                                                                   |
+| Cron trigger                    | `0 * * * *`                                   | hourly cleanup: uploads that were never committed (after 24 hours) and expired secrets                                                                                    |
+| `keep_vars: true`, no `vars`    | see [section 4](#where-settings-live)         | deploys keep the variables set in the dashboard; the defaults live in code                                                                                                |
+| Observability                   | enabled                                       | Workers Logs in the dashboard                                                                                                                                             |
+| `workers.dev` route             | `serverless-registry.<subdomain>.workers.dev` | the address until you add a custom domain                                                                                                                                 |
 
 What is **not** provisioned, because it is specific to your installation, are the settings in
 the next section.
@@ -314,10 +314,50 @@ and one or more secrets:
   only one that administers. Adding `read` or `publish` to an existing admin (Grants tab,
   **Roles**) leaves its current secrets `admin`-only.
 
-A grant is an ecosystem, a package name or `vendor/*` pattern and a version constraint in that
-ecosystem's syntax (`*` for all). `read` grants are transitive by default: they also open the
-versions of this registry's packages that the granted versions depend on. The token format is
-`<project>:<secret>`; it works as Bearer, Basic and raw `Authorization` header.
+A grant is an ecosystem, a package name or `vendor/*` pattern and a version expression
+(`*` for all, see [Version rules in grants](#version-rules-in-grants)). `read` grants are
+transitive by default: they also open the versions of this registry's packages that the granted
+versions depend on. The token format is `<project>:<secret>`; it works as Bearer, Basic and raw
+`Authorization` header.
+
+### Version rules in grants
+
+The version part of a grant is written the same way in every ecosystem, so a rule can be
+copied from a Composer grant to an npm or Maven one and keep its meaning. A release means a
+stable version; prereleases (`1.2.0-beta.1`) are included only when the rule says so.
+
+| Write                   | To let the consumer install                                                 |
+| ----------------------- | --------------------------------------------------------------------------- |
+| `*`                     | every version, prereleases included                                         |
+| `1.*`                   | the stable releases of the 1.x line                                         |
+| `1.2.*`                 | the stable releases of 1.2.x only (patch updates)                           |
+| `>=1.2.0 <2.0.0`        | stable releases from 1.2.0 up to, not including, 2.0.0                      |
+| `=1.2.3`                | exactly version 1.2.3                                                       |
+| `1.2.* @pre`            | 1.2.x with its prereleases (`1.2.0-alpha.1`, `1.2.4-rc.1`)                  |
+| `>=1.2.0 <2.0.0 @pre`   | the interval with the prereleases of the versions inside it                 |
+| `1.2.0-*`               | every prerelease of 1.2.0, not 1.2.0 itself; add `\|\| =1.2.0` for that too |
+| `2.0.0-rc.*`            | the release candidates of 2.0.0 (`2.0.0-rc.1`, `2.0.0-rc.2`)                |
+| `>=2.0.0-rc.2 <3.0.0`   | from the second release candidate of 2.0.0 on, up to 3.0.0                  |
+| `1.* \|\| 2.0.0-beta.*` | stable 1.x, and the beta channel of 2.0.0 for testing                       |
+| `1.2.* \|\| 1.5.* @pre` | two separate lines; only the second includes prereleases                    |
+
+A bare `1.2` or `1.2.3`, `x` wildcards, `^`, `~`, commas and `[1.0,2.0)` are not accepted: the
+panel and the API reject them and say which part is wrong and how to write it. Write the
+operator next to the version (`>=1.2.0`), and separate alternatives with `||`. Deleting a whole
+package needs a `delete` grant that is exactly `*`. The panel has a collapsible cheat sheet under every
+grants editor (the table above, examples of the text form and a note on the default of
+`transitive`) and describes each stored grant in a sentence per clause; the exact rules and the small
+differences between ecosystems (Maven `2.3.1` and `2.3.1.Final`, Composer `rc2` and `rc.2`,
+NuGet's fourth version part) are in the [API contract](api.md#51-grants). In the text form,
+a grant is one line, `eco:package:versions`, for example
+`npm:@acme/sdk:1.* || 2.0.0-beta.*:false` (the last `:false` turns `transitive` off),
+`composer:acme/sdk:1.2.* || 1.5.* @pre`, `maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0`,
+`nuget:Acme.SDK:1.2.0-* || =1.2.0` and `cargo:acme-core:1.*:false:dependency`.
+
+For Maven, enter `*` in both **Package** and **Versions** to grant all packages and versions
+(`maven:*:*` in text). To limit this to one group, use `com.acme:*` as the package. To grant
+only its subgroups, including nested ones, use `com.acme.*:*`. In text, always include the
+version for that pattern, for example `maven:com.acme.*:*:1.*` for stable 1.x releases.
 
 ### A publish credential for GitHub Actions (OIDC, no secret)
 
@@ -405,7 +445,7 @@ such field.
 - **Cargo**: index lines carry `pubtime`, so `registries.<name>.min-publish-age` applies to
   this registry where your Cargo version supports it.
 
-An installation updated from an older release gets the fields through data migration 5: it
+An installation updated from an older release gets the fields through data migration 6: it
 queues every Composer and cargo package for the hourly repair, which rebuilds at most 50
 packages a run, so a large registry is up to date within some hours. Run **Reindex** on a
 package to update it sooner. Without `PUBLIC_URL` the migration queues nothing, and each
@@ -426,8 +466,20 @@ not change.
 - A public grant does not open the package's dependencies (its `transitive` box is off). If a
   public package depends on other packages of this registry, the **Dependencies** section of
   the page lists them with **Add to public**; until they are public too, anonymous installs of
-  that package fail. Tick `transitive` only if you are sure everything the package depends on
-  may be public.
+  that package fail. For each dependency that is not public yet, **Add to public** shows the
+  constraints the packages declare (in the ecosystem's own syntax, for example `^1.1`), the
+  grant each one translates to in the shared syntax (or why it cannot: "it is not a version
+  requirement the grant syntax can express"; such a constraint is not proposed), and the
+  missing versions each proposal covers. Each proposal has a checkbox, ticked when it covers
+  a missing version; one already granted is marked "already granted". A warning lists the
+  versions that stay unavailable even with every proposal, and updates as you tick boxes.
+  **Add selected** adds the ticked grants in one write with `transitive` off and the
+  **dependency** flag on. The Worker works the proposals out again when you submit, and
+  refuses (`400`, nothing written) a selection that is empty or contains an expression that is
+  no longer a current proposal ("reload the page and select again"); an empty selection never
+  becomes `*`. While the R2 bucket check fails the dependencies cannot be read and there is
+  nothing to add. Tick `transitive` on a grant only if you are sure everything the package
+  depends on may be public.
 - A consumer who installs both private and public packages keeps using its token on the
   private URLs: switch on **Include public packages** for its credential (on by default for
   credentials created in the panel, off for those created through the API) and the public
@@ -531,9 +583,12 @@ as such on GitHub, are meant for testing and are not reported by the update chec
 - Entries marked **Breaking** need something from you, e.g. a new required secret.
 - Entries marked **Requires migration** change the data schema. You do not run anything: on
   the first request after the deploy, the Worker compares `schema_version` in KV with the
-  version it expects and runs the missing migrations in order (they are small and
-  idempotent). If a release changes an index format, it says so and asks for a reindex of
-  the packages, which rebuilds them from the manifests.
+  version it expects and runs the missing migrations in order (they are idempotent). Most are
+  small, and while they run the Worker answers `503 migration_in_progress`. The data schema
+  of 0.6.0 (version 5) has no migration step and writes only `schema_version`: see
+  [Upgrading to 0.6.0](#upgrading-to-060). If a release changes an index format, it says so
+  and asks for a reindex of the packages, which rebuilds them from the manifests.
+- Take a backup of KV before an update that requires a migration ([Backups](#9-backups)).
 
 Check the `R2_BUCKET` binding after every deploy (**Settings** → **Bindings**), especially
 when your repository has its own `wrangler.jsonc`: the Worker refuses to use a bucket that is
@@ -569,7 +624,93 @@ for how their versions are kept compatible.
 
 To roll back, use **Workers & Pages** → `serverless-registry` → **Deployments** (or
 `npx wrangler rollback`), but only to a version that expects the same `schema_version`: a
-migration is not undone by rolling back the code.
+migration is not undone by rolling back the code. To go back across a migration, restore the
+KV data from before it as well (for 0.6.0, see below).
+
+### Upgrading to 0.6.0
+
+Release 0.6.0 writes the `versions` of grants in one syntax for all ecosystems (see
+[Version rules in grants](#version-rules-in-grants)), moves the management of credentials and
+public access to `/api/v2` and moves the data schema to version 5, which needs **no conversion run**: the Worker converts
+stored grants when it reads them. Plan the upgrade rather than just merging it:
+
+1. **Back up first.** Export the `cred:` keys, `public-access`, `public-repositories` and
+   `schema_version` ([Backups](#9-backups)). This backup is also your only way back.
+2. **Deploy 0.6.0.** The first request writes one KV key, `schema_version` = 5: data versions 4
+   and 5 have no migration step and nothing else is written. Grants stored by 0.5.0 are
+   translated to the new syntax every time they are read, for credentials, the default public
+   registry and the public repositories alike. The
+   translation never widens access: a converted grant allows only versions the old one allowed.
+   That covers the `versions` of the grants; transitive access follows the dependency
+   constraints in the manifests, evaluated with the current native semantics, which differ from
+   0.5.0 only for prerelease numbers above 2^53 - 1 (NuGet compares them exactly, so a
+   dependency range can reach a different version set; in Composer such a label no longer
+   parses and reaches nothing). To keep the old set exactly, set `transitive: false` on the
+   affected grants and also grant the dependency versions that should remain accessible;
+   either step alone is not enough.
+   A grant it cannot convert safely is read as inactive and reported in `migrationIssues` for
+   you to decide on (see below); a narrowed one stays active and is reported too. A record is
+   stored in the new format (`"grantSyntax": 2`) the next time it is written (an edit in the
+   panel or through the API, a secret change, a one-time-code step recorded by a sign-in, the
+   hourly cleanup of expired secrets); until then it stays byte-identical to what 0.5 wrote.
+   Nothing is rewritten in the background on purpose: KV has no transactions or
+   compare-and-swap, so a background rewrite could put a stale copy over newer data (for
+   example restore a grant an admin had revoked in the meantime). The upgrade therefore costs
+   one KV write (`schema_version`, plus the short-lived migration lock) and no list calls, and
+   causes no `503 migration_in_progress` window. (An
+   installation upgraded from before 0.5.0 still runs migrations 1 to 3 first, with the `503`
+   described under [Troubleshooting](#troubleshooting).)
+3. **Do not run 0.5 and 0.6 side by side.** A record written by 0.6 cannot be read by 0.5, and
+   a write by a 0.5 Worker (a second deployment, a preview, a stale route) could store an
+   old-syntax grant over a newer one. KV has no transactions, so there is a small window you
+   can only avoid by upgrading everything at once.
+4. **Update `sreg` clients that manage grants.** Credential and public-access operations are
+   only on `/api/v2` now; the same paths on `/api/v1` answer `410 gone` and name the
+   replacement. This is an exception to the usual one-minor-release rule for the old API
+   version ([API contract](api.md#11-base-url-and-versioning)). Installing, publishing,
+   `whoami` and the secrets endpoints are unchanged, and an older `sreg` keeps working for
+   them.
+
+**Rolling back to 0.5.** Records written by 0.6 (credentials created or edited since the
+upgrade, public settings changed since) are in a format 0.5 cannot read, so rolling the code
+back is not enough. Records nobody wrote since the upgrade are unchanged and need nothing.
+Restore the backup of the `cred:` keys, `public-access`, `public-repositories` and
+`schema_version` that you took before the upgrade, **delete every `cred:` key that is not in
+the backup** (a credential created after the upgrade is in the 0.6 format, and 0.5 would read
+its shared-syntax `versions` as native syntax), delete `migrate:lock` if it exists, then deploy
+0.5. Changes made to credentials after the upgrade are lost. If `gh` secrets were added,
+removed or changed after the upgrade, the `gh-repo:` index (it is not in the backup) no
+longer matches the restored records: after deploying 0.5, delete `schema_version` so that 0.5
+rebuilds it. That runs migrations 1 to 4 again, including the rebuild of every dependency
+graph from R2 (migration 3, see "Migration 3 on a large registry" in Troubleshooting). A
+running Worker does not notice a changed `schema_version`, so follow the restore procedure in
+[Backups](#9-backups) (deploy again afterwards and verify). If you restore 0.5 records into a
+0.6 registry later, that is safe and needs no migration: a record without the new format
+marker is translated every time it is read, never with the new syntax read as old.
+
+**After the upgrade: review inactive and narrowed grants.** Grants that were converted to
+something narrower stay active; grants that could not be converted are inactive and open
+nothing. Both are listed for you:
+
+- In the panel, open each credential's **Grants** tab and the **Public** pages. A grant that
+  was narrowed carries a "narrowed by migration" badge with the reason and the original rule;
+  read it and press **Mark as reviewed**, or edit the grant. Under **Inactive grants (need
+  attention)** (per role, or per registry) each rule that could not be converted shows the
+  original rule and the reason; type new versions in **Replace with** and press **Replace** (required, never
+  read as `*` when blank): one write adds the original grant (ecosystem, package,
+  `transitive`, `dependency`) with those versions and drops the entry; or **Remove** to drop
+  it. Removing a role from a credential clears its grants and drops its entries. These buttons
+  reload the page, so save your other edits in the grants form first. A "needs attention"
+  indicator marks the credentials list and overview, the registries list and each registry
+  heading until nothing is left to review.
+- Through the API, `GET /api/v2/credentials` (and `public-access`, `public-repositories`)
+  returns `migrationIssues`; send the corrected grant and the issue id in
+  `resolveMigrationIssues` to fix one ([API contract](api.md#54-migration-issues)).
+- Typical narrowed cases: NuGet and Maven intervals no longer include prereleases inside the
+  range (add `@pre` or a prerelease rule if consumers need them); typical inactive cases:
+  `!=` constraints, and constraints that never parsed in 0.5 and so never granted anything.
+  Until you replace it, an inactive grant gives nobody access: a consumer that relied on such
+  a rule gets `404` or `403`.
 
 ### Updating with a workflow
 
@@ -748,13 +889,14 @@ node scripts/bump-version.mjs --current           # the current version
 The registry is designed to run on the free plan for a small team. These are the limits that
 matter (as of this release; check Cloudflare's current pricing pages):
 
-| Resource              | Free plan                                            | What uses it                                                                     |
-| --------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
-| **Worker requests**   | **100,000 a day**                                    | every request that reaches the Worker (below); this is the limit you reach first |
-| KV reads              | 100,000 a day                                        | credential lookups, mostly absorbed by a 60-second cache in each Worker isolate  |
-| KV writes and deletes | 1,000 a day each                                     | credential changes in the panel, the hourly cleanup and migrations (below)       |
-| R2                    | 10 GB, 1 million writes and 10 million reads a month | uploads, downloads and index rebuilds; egress is free                            |
-| CPU time              | 10 ms per request                                    | signature checks and index building; ample for metadata requests                 |
+| Resource              | Free plan                                            | What uses it                                                                                         |
+| --------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Worker requests**   | **100,000 a day**                                    | every request that reaches the Worker (below); this is the limit you reach first                     |
+| KV reads              | 100,000 a day                                        | credential lookups, mostly absorbed by a 60-second cache in each Worker isolate                      |
+| KV writes and deletes | 1,000 a day each                                     | credential changes in the panel, the hourly cleanup and migrations (below)                           |
+| KV list operations    | 1,000 a day                                          | listing credentials (panel, API, last-admin checks, hourly cleanup, migrations), the first-run check |
+| R2                    | 10 GB, 1 million writes and 10 million reads a month | uploads, downloads and index rebuilds; egress is free                                                |
+| CPU time              | 10 ms per request                                    | signature checks and index building; ample for metadata requests                                     |
 
 **What counts against the 100,000 requests a day.** Every metadata request of a package
 manager (Composer's `packages.json` and one `p2` file per package, npm's packument per package,
@@ -779,7 +921,8 @@ Practical advice:
   you do not control how often they happen. Protect `/public/*` with a rate-limiting rule and
   consider Workers Paid if they are popular.
 - KV writes come only from credential and public grant changes, the hourly cleanup of
-  expired secrets and data migrations. The update check and the 60-second cache of the transitive dependencies of
+  expired secrets and data migrations (the upgrade to 0.6.0 writes only `schema_version`, see
+  [Upgrading to 0.6.0](#upgrading-to-060)). The update check and the 60-second cache of the transitive dependencies of
   `read` credentials use the Cache API, and the dependency graph behind that cache is stored in
   R2, so installing and publishing write nothing to KV.
 
@@ -815,16 +958,43 @@ the manifests.
 
 - **Back up the credentials** if recreating them would be painful. KV holds only hashes of
   secrets, so a backup cannot leak tokens, but restoring it saves redistributing new tokens.
-  The `cred:<project>` keys are enough:
+  The `cred:<project>` keys are enough for the credentials; add `public-access` and
+  `public-repositories` (the public grants) and `schema_version`, and do so before every
+  update that requires a migration, because the backup is how you go back:
 
   ```sh
   # the namespace ID is shown in Storage & Databases → KV
   npx wrangler kv key list --namespace-id <id> --remote --prefix cred: > cred-keys.json
   npx wrangler kv key get --namespace-id <id> --remote cred:shop-frontend > cred-shop-frontend.json
+  npx wrangler kv key get --namespace-id <id> --remote public-access > public-access.json
+  npx wrangler kv key get --namespace-id <id> --remote public-repositories > public-repositories.json
+  npx wrangler kv key get --namespace-id <id> --remote schema_version > schema_version.txt
   ```
 
-  After restoring `cred:` keys into a namespace, delete its `schema_version` key: the
-  migrations then run again on the next request and rebuild the `gh-repo:` index.
+  After restoring `cred:` keys into a namespace, delete the `cred:` keys that are not in the
+  backup and the key `migrate:lock`. Records from 0.5.0 are safe to restore into a 0.6
+  registry with no migration at all: a record without the grant syntax marker is translated
+  every time it is read, never widening access, and is stored in the new format by its next
+  write. The `gh-repo:` index is not in the backup and restoring keys with wrangler does not
+  update it, so a restored `gh` secret whose repository has no index entry cannot sign in
+  with `_:gh.<jwt>`. If `gh` secrets were added, removed or changed since the backup, or you
+  restored into another or an empty namespace, delete `schema_version`: all migrations run
+  again, including migration 2 (rebuilds the `gh-repo:` index) and migration 3 (rebuilds every
+  dependency graph from R2, see "Migration 3 on a large registry" in Troubleshooting).
+
+  **A running Worker does not re-read `schema_version`.** An isolate remembers that it has
+  migrated and never looks at the key again, so lowering or deleting it takes effect only in
+  new isolates. Restore in this order: stop or pause traffic if you can, restore the keys,
+  change `schema_version`, then deploy the Worker again (any new deployment starts new
+  isolates, for example `npx wrangler deploy` or re-running the deploy workflow). Then verify:
+
+  - `schema_version` in KV is back at the Worker's schema version
+    (`npx wrangler kv key get --namespace-id <id> --remote schema_version`);
+  - `GET /api/v1/version` shows the same `schemaVersion`;
+  - if the `gh-repo:` index was rebuilt, sign in with a `gh` token (`_:gh.<jwt>`) once.
+
+  To go back to a 0.5 Worker, restore the keys you exported before upgrading
+  ([Upgrading to 0.6.0](#upgrading-to-060)).
 
 - **Restore** by copying the `<eco>/pkg/` prefixes back into the bucket and running
   **Reindex** for each package (the Packages page, or
@@ -892,6 +1062,27 @@ not add repository signatures.
 
 Start with the Worker's logs: **Workers & Pages** → `serverless-registry` → **Logs**, or
 `npx wrangler tail` while you reproduce the problem. Messages never contain secrets.
+
+### Gradle reports a missing artifact that downloads with GET
+
+Gradle may check a cached POM or archive with `HEAD` before reusing it. Before rolling out
+a Worker update, check an existing public artifact on a test installation backed by R2.
+Set `URL` to the registry URL of the artifact, without any credentials or signed query.
+The following commands print only the final status, redirect count and downloaded size.
+
+```sh
+curl -qfsIL -o /dev/null -w 'HEAD %{http_code} redirects=%{num_redirects} bytes=%{size_download}\n' "$URL"
+curl -qfsL -o /dev/null -w 'GET %{http_code} redirects=%{num_redirects} bytes=%{size_download}\n' "$URL"
+```
+
+Both methods should follow one redirect to `200`, with zero bytes downloaded for `HEAD`.
+A Maven checksum or `maven-metadata.xml` should answer directly. A first-hop `404` on
+`HEAD` alone suggests outdated routing. A `403` from R2 after the redirect can indicate a
+method mismatch in the signature. Always start each request at the registry and keep the
+method across the redirect. Do not log `Location` or forward credentials to R2.
+
+Repeat dependency resolution with an empty Gradle cache, then with the same artifacts cached
+from another repository. Use `--refresh-dependencies` to recheck previously cached misses.
 
 ### `500` "Presigning is not configured: set … in the Worker settings."
 
@@ -981,8 +1172,29 @@ and lists the error of each attempt. Set
 - `413 payload_too_large` when publishing: a file is larger than `MAX_UPLOAD_BYTES`.
 - `409 version_exists`: versions are immutable. Publish a new version, or pass
   `--skip-existing` (the action's default) to make re-runs succeed.
-- `500` "Data migration failed; try again later.": a migration could not finish (usually a
-  temporary KV error). The next request retries it; check the logs if it persists.
+- `500` "Data migration failed; try again later.": a migration threw (usually a temporary KV
+  error, for example the free-plan KV write quota is used up, which makes every write fail
+  until 00:00 UTC). The routes that are served during a migration (see above) still answer;
+  everything else answers this `500`, not `503`, until a later request succeeds. Each request
+  retries the migration. Check the logs if it
+  persists.
+- `503 migration_in_progress` (with `Retry-After: 5`): a data migration has not finished or
+  another isolate holds the migration lock. The upgrade to 0.6.0 needs no conversion run,
+  so this happens only while migrations 1 to 3 run on an installation upgraded from before
+  0.5.0 (they rebuild the package list, the `gh-repo:` index and the dependency graphs), and
+  for a moment when two isolates start together. It ends on its own (while the free-plan KV
+  write quota is used up, the answer is the `500` above). A release with data migration 6 (see
+  [Cooldowns](#cooldowns)) also answers it while it queues the Composer and cargo packages. Only
+  `GET /api/v1/version`, `POST /logout`, the bucket repair, the sign-in and the bucket banner
+  pages (both only while there is a bucket problem) and static files are answered meanwhile. While the R2 bucket has a problem (`bucket_mismatch`) no migration runs at all, and
+  the routes that use the bucket answer `bucket_mismatch` first: confirm or fix the bucket,
+  then the migration starts. If it never ends, check the logs for the `500` above.
+- `410 gone` from `/api/v1/credentials`, `/api/v1/public-access` or
+  `/api/v1/public-repositories`: use the `/api/v2` path in `details.replacement`; an older
+  `sreg` or script that managed credentials through `/api/v1` needs updating.
+- `400 invalid_request` with "Grant `versions` is invalid": a grant still uses a native syntax
+  (`^1.2`, `[1.0,2.0)`, `1.2`) or another invalid expression; see
+  [Version rules in grants](#version-rules-in-grants).
 
 **Migration 3 on a large registry.** Migration 3 builds the dependency graphs
 `_meta/deps/<eco>.json` by reading every version manifest in the bucket within the single

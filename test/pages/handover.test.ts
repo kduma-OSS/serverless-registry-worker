@@ -26,7 +26,7 @@ const TOTP = {
 
 const read: Grant[] = [
   { eco: "composer", package: "acme/*", versions: "*", transitive: true },
-  { eco: "npm", package: "@acme/ui", versions: "^1.2", transitive: false },
+  { eco: "npm", package: "@acme/ui", versions: "1.2.*", transitive: false },
 ];
 const publish: Grant[] = [{ eco: "composer", package: "acme/sdk", versions: "*" }];
 
@@ -77,7 +77,7 @@ describe("the message for a key secret", () => {
     expect(message).toContain(
       "- Composer: every package whose name starts with acme/ (all versions)",
     );
-    expect(message).toContain("- npm: @acme/ui (versions ^1.2)");
+    expect(message).toContain("- npm: @acme/ui (versions 1.2.*)");
     expect(message).toContain("The packages they depend on in this registry are available too.");
     // The ready configuration holds the real token and the server.
     expect(message).toContain("https://packages.example.com/composer");
@@ -85,6 +85,41 @@ describe("the message for a key secret", () => {
     expect(message).toContain("npm config set @acme:registry https://packages.example.com/npm/");
     expect(message).not.toContain("Publish access");
     expect(message).not.toContain("REGISTRY_TOKEN");
+  });
+
+  it("distinguishes an exact Maven group from its subgroups", () => {
+    const message = text({
+      grants: {
+        read: [
+          { eco: "maven", package: "com.acme:*", versions: "*" },
+          { eco: "maven", package: "com.acme.*:*", versions: "1.*" },
+        ],
+        publish: [],
+        yank: [],
+        delete: [],
+      },
+    });
+    expect(message).toContain("Maven: all artifacts in the group com.acme (all versions)");
+    expect(message).toContain(
+      "Maven: all artifacts in subgroups of com.acme at any depth (versions 1.*)",
+    );
+  });
+
+  it("reads a full expression clause by clause", () => {
+    const message = text({
+      grants: {
+        read: [
+          { eco: "npm", package: "@acme/sdk", versions: "1.* || 2.0.0-beta.*", transitive: false },
+          { eco: "maven", package: "com.acme:sdk", versions: ">=2.0.0-rc.2 <3.0.0 @pre" },
+        ],
+        publish: [],
+        yank: [],
+        delete: [],
+      },
+    });
+    expect(message).toContain("- npm: @acme/sdk (versions 1.* or 2.0.0-beta.*)");
+    expect(message).toContain("- Maven: com.acme:sdk (versions >=2.0.0-rc.2 <3.0.0 @pre)");
+    expect(message).not.toContain("||");
   });
 
   it("leaves out the note about dependencies when no grant opens them", () => {

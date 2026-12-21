@@ -8,17 +8,26 @@ import { handlePublic, publicEcoOf, publicError } from "../../src/native";
 import { ValidationError } from "../../src/core/errors";
 import { pomFor } from "../fixtures/maven/pom";
 import { metadataFromNuspec, nuspecFor } from "../fixtures/nuget/nuspec";
-import { ORIGIN, call, credential, publishFiles, setPublicGrants, type ErrorBody } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  expectReadRedirect,
+  publishFiles,
+  setPublicGrants,
+  type ErrorBody,
+} from "./helpers";
 
 let admin: string;
 let reader: string;
 let publisher: string;
 
 const GRANTS = [
-  { eco: "cargo", package: "acme-open", versions: "^1" },
+  { eco: "cargo", package: "acme-open", versions: "1.*" },
   { eco: "maven", package: "com.acme:open" },
-  { eco: "generic", package: "acme/tool", versions: "^1" },
-  { eco: "composer", package: "acme/*", versions: "^1" },
+  { eco: "generic", package: "acme/tool", versions: "1.*" },
+  { eco: "composer", package: "acme/*", versions: "1.*" },
   { eco: "npm", package: "@acme/open" },
   { eco: "swift", package: "acme.open" },
   { eco: "nuget", package: "Acme.Open" },
@@ -82,7 +91,7 @@ beforeAll(async () => {
   admin = await credential("public-mode-admin", "admin");
   reader = await credential("public-mode-reader", "read", [
     { eco: "cargo", package: "acme-*", versions: "*" },
-    { eco: "composer", package: "acme/*", versions: "^1" },
+    { eco: "composer", package: "acme/*", versions: "1.*" },
   ]);
   const ci = await credential("public-mode-ci", "publish", [
     { eco: "cargo", package: "acme-*", versions: "*" },
@@ -200,7 +209,7 @@ describe("the /public entry point while public access is off", () => {
         await anonymous("/public/cargo/index/config.json", `Bearer ${admin}`),
         "admin token",
       );
-      const swift = await anonymous("/public/swift/acme/open");
+      const swift = await expectHeadParity("/public/swift/acme/open");
       await expectNotFound(swift, "swift");
       expect(swift.headers.get("content-type")).toContain("application/problem+json");
     } finally {
@@ -265,9 +274,9 @@ describe("the /public entry point", () => {
   });
 
   it("redirects downloads of public versions and hides the rest", async () => {
-    const ok = await anonymous("/public/cargo/dl/acme-open/1.0.0");
+    const ok = await expectHeadParity("/public/cargo/dl/acme-open/1.0.0");
     expect(ok.status).toBe(302);
-    expect(ok.headers.get("location")).toContain("acme-open-1.0.0.crate");
+    expect(new URL(ok.headers.get("location") ?? "").pathname).toContain("acme-open-1.0.0.crate");
     await expectNotFound(await anonymous("/public/cargo/dl/acme-open/2.0.0"), "not public");
     await expectNotFound(await anonymous("/public/cargo/dl/acme-secret/1.0.0"), "secret");
   });
@@ -287,7 +296,7 @@ describe("the /public entry point", () => {
     const meta = await anonymous("/public/maven/com/acme/open/maven-metadata.xml");
     expect(meta.status).toBe(200);
     expect(await meta.text()).toContain("<version>1.0.0</version>");
-    const jar = await anonymous("/public/maven/com/acme/open/1.0.0/open-1.0.0.jar");
+    const jar = await expectHeadParity("/public/maven/com/acme/open/1.0.0/open-1.0.0.jar");
     expect(jar.status).toBe(302);
     await expectNotFound(
       await anonymous("/public/maven/com/acme/secret/maven-metadata.xml"),
@@ -304,8 +313,8 @@ describe("the /public entry point", () => {
   });
 
   it("answers npm whoami with 404 and ping as usual", async () => {
-    await expectNotFound(await anonymous("/public/npm/-/whoami"), "whoami");
-    expect((await anonymous("/public/npm/-/ping")).status).toBe(200);
+    await expectNotFound(await expectHeadParity("/public/npm/-/whoami"), "whoami");
+    expect((await expectHeadParity("/public/npm/-/ping")).status).toBe(200);
   });
 
   it("points the NuGet service index under /public", async () => {
@@ -332,6 +341,7 @@ describe("the /public entry point", () => {
       const res = await anonymous("/public/cargo/index/config.json");
       expect(res.status).toBe(503);
       expect((await res.json<ErrorBody>()).error).toBe("bucket_mismatch");
+      expect((await expectHeadParity("/public/cargo/index/config.json")).status).toBe(503);
     } finally {
       if (previous === null) await env.AUTH.delete(INSTALLATION_ID_KEY);
       else await env.AUTH.put(INSTALLATION_ID_KEY, previous);
@@ -339,17 +349,30 @@ describe("the /public entry point", () => {
     }
   });
 
-  it("answers HEAD like GET where the protocol has it", async () => {
-    expect((await anonymous("/public/cargo/index/ac/me/acme-open", undefined, "HEAD")).status).toBe(
-      200,
-    );
-    await expectNotFound(
-      await anonymous("/public/cargo/index/ac/me/acme-secret", undefined, "HEAD"),
-      "HEAD secret",
-    );
-    expect((await anonymous("/public/cargo/dl/acme-open/1.0.0", undefined, "HEAD")).status).toBe(
-      302,
-    );
+  it.each([
+    "/public/cargo/index/ac/me/acme-open",
+    "/public/composer/p2/acme/lib.json",
+    "/public/generic/acme%2Ftool/latest",
+    "/public/maven/com/acme/open/maven-metadata.xml",
+    "/public/maven/com/acme/open/1.0.0/open-1.0.0.jar.sha256",
+    "/public/npm/@acme%2fopen",
+    "/public/nuget/index.json",
+    "/public/swift/acme/open/1.0.0/Package.swift",
+  ])("matches GET for anonymous HEAD %s", async (path) => {
+    expect((await expectHeadParity(path)).status).toBe(200);
+  });
+
+  it("ignores admin credentials on HEAD and hides private and missing files alike", async () => {
+    for (const path of [
+      "/public/cargo/index/ac/me/acme-secret",
+      "/public/maven/com/acme/secret/1.0.0/secret-1.0.0.jar",
+      "/public/maven/com/acme/missing/1.0.0/missing-1.0.0.jar",
+      "/public/swift/acme/secret/1.0.0/Package.swift",
+    ]) {
+      const head = await expectHeadParity(path, { token: admin });
+      await expectNotFound(head, path);
+      expect(head.headers.has("location")).toBe(false);
+    }
   });
 
   it("answers If-None-Match with 304 only for what is public", async () => {
@@ -368,7 +391,7 @@ describe("the /public entry point", () => {
   });
 
   it("resolves the generic latest among public versions only", async () => {
-    const res = await anonymous("/public/generic/acme%2Ftool/latest/-/download");
+    const res = await expectHeadParity("/public/generic/acme%2Ftool/latest/-/download");
     expect(res.status).toBe(302);
     expect(res.headers.get("x-resolved-version")).toBe("1.0.0");
     await expectNotFound(await anonymous("/public/generic/acme%2Ftool/2.0.0"), "2.0.0");
@@ -457,6 +480,38 @@ describe("the /public entry point", () => {
   });
 });
 
+describe("Maven on a public repository's own domain", () => {
+  it("signs HEAD for Gradle at the host root and under /public", async () => {
+    const host = "maven.example.com";
+    const created = await call("POST", "/api/v2/public-repositories", {
+      token: admin,
+      body: {
+        id: "public-maven",
+        hosts: [host],
+        grants: [{ eco: "maven", package: "com.acme:open" }],
+      },
+    });
+    expect(created.status).toBe(201);
+    for (const prefix of ["", "/public"]) {
+      const base = `https://${host}${prefix}/maven/com/acme/open`;
+      for (const ext of ["pom", "jar"]) {
+        const url = `${base}/1.0.0/open-1.0.0.${ext}`;
+        for (const method of ["GET", "HEAD"] as const) {
+          const res = await exports.default.fetch(new Request(url, { method, redirect: "manual" }));
+          await expectReadRedirect(res, method);
+          expect(await res.text()).toBe("");
+        }
+      }
+      const xml = await exports.default.fetch(
+        new Request(`${base}/maven-metadata.xml`, { method: "HEAD" }),
+      );
+      expect(xml.status).toBe(200);
+      expect(xml.headers.get("content-type")).toBe("application/xml");
+      expect(await xml.text()).toBe("");
+    }
+  });
+});
+
 describe("the private routes", () => {
   it("still challenge for npm whoami and answer it to a publish token", async () => {
     const res = await anonymous("/npm/-/whoami");
@@ -500,7 +555,7 @@ describe("URLs of the anonymous entry point", () => {
     expect(p2.status).toBe(200);
     const body = await p2.json<{ packages: Record<string, { dist: { url: string } }[]> }>();
     const dist = underPublic(body.packages["acme/lib"]?.[0]?.dist.url);
-    expect((await anonymous(dist)).status).toBe(302);
+    expect((await expectHeadParity(dist)).status).toBe(302);
   });
 
   it("keeps npm on /public: tarball URLs of the packument and of one version", async () => {
@@ -508,7 +563,7 @@ describe("URLs of the anonymous entry point", () => {
     expect(res.status).toBe(200);
     const body = await res.json<{ versions: Record<string, { dist: { tarball: string } }> }>();
     const tarball = underPublic(body.versions["1.0.0"]?.dist.tarball);
-    expect((await anonymous(tarball)).status).toBe(302);
+    expect((await expectHeadParity(tarball)).status).toBe(302);
     const one = await anonymous("/public/npm/@acme%2fopen/latest");
     underPublic((await one.json<{ dist: { tarball: string } }>()).dist.tarball);
   });
@@ -518,7 +573,7 @@ describe("URLs of the anonymous entry point", () => {
     const body = await res.json<{ versions: Record<string, { files: { url: string }[] }> }>();
     expect(Object.keys(body.versions)).toEqual(["1.0.0"]);
     const url = underPublic(body.versions["1.0.0"]?.files[0]?.url);
-    expect((await anonymous(url)).status).toBe(302);
+    expect((await expectHeadParity(url)).status).toBe(302);
     const latest = await anonymous("/public/generic/acme%2Ftool/latest");
     underPublic((await latest.json<{ files: { url: string }[] }>()).files[0]?.url);
   });
@@ -534,7 +589,7 @@ describe("URLs of the anonymous entry point", () => {
     underPublic(body.items[0]?.["@id"]);
     const leaf = body.items[0]?.items[0];
     underPublic(leaf?.["@id"]);
-    expect((await anonymous(underPublic(leaf?.packageContent))).status).toBe(302);
+    expect((await expectHeadParity(underPublic(leaf?.packageContent))).status).toBe(302);
     await expectNotFound(
       await anonymous("/public/nuget/registration/acme.secret/index.json"),
       "secret registration",
@@ -559,7 +614,7 @@ describe("URLs of the anonymous entry point", () => {
     const links = (meta.headers.get("link") ?? "").split(",").filter((l) => l.trim() !== "");
     expect(links.length).toBeGreaterThan(0);
     for (const link of links) underPublic(/<([^>]+)>/.exec(link)?.[1]);
-    expect((await anonymous(`${release}.zip`)).status).toBe(302);
+    expect((await expectHeadParity(`${release}.zip`)).status).toBe(302);
     const manifest = await anonymous(`${release}/Package.swift`);
     expect(manifest.status).toBe(200);
     const alternates = (manifest.headers.get("link") ?? "").split(",").filter((l) => l.trim());
