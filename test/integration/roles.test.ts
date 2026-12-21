@@ -15,7 +15,7 @@ let publishOnly = "";
 let both = "";
 
 async function create(body: Record<string, unknown>): Promise<Response> {
-  return call("POST", "/api/v1/credentials", { token: admin, body });
+  return call("POST", "/api/v2/credentials", { token: admin, body });
 }
 
 async function secret(project: string, body: Record<string, unknown>): Promise<string> {
@@ -65,7 +65,7 @@ describe("a credential with both roles", () => {
   });
 
   it("refuses the legacy flat grants and a missing scope on further secrets", async () => {
-    const flat = await call("PATCH", "/api/v1/credentials/dual", {
+    const flat = await call("PATCH", "/api/v2/credentials/dual", {
       token: admin,
       body: { grants: [GRANT] },
     });
@@ -117,7 +117,7 @@ describe("adding a role to an existing credential", () => {
     expect(res.status).toBe(201);
     const token = (await res.json<{ token: string }>()).token;
 
-    const patch = await call("PATCH", "/api/v1/credentials/solo", {
+    const patch = await call("PATCH", "/api/v2/credentials/solo", {
       token: admin,
       body: { roles: ["read", "publish"], publish_grants: [GRANT] },
     });
@@ -130,7 +130,7 @@ describe("adding a role to an existing credential", () => {
   });
 
   it("refuses to drop a role an active secret still needs", async () => {
-    const patch = await call("PATCH", "/api/v1/credentials/solo", {
+    const patch = await call("PATCH", "/api/v2/credentials/solo", {
       token: admin,
       body: { roles: ["read"] },
     });
@@ -139,7 +139,7 @@ describe("adding a role to an existing credential", () => {
   });
 
   it("does not strand its secrets by replacing the roles with admin alone", async () => {
-    const patch = await call("PATCH", "/api/v1/credentials/solo", {
+    const patch = await call("PATCH", "/api/v2/credentials/solo", {
       token: admin,
       body: { roles: ["admin"] },
     });
@@ -180,8 +180,8 @@ describe("a credential holding admin and read", () => {
       (await (await call("GET", "/api/v1/whoami", { token })).json<{ roles: string[] }>()).roles;
     expect(await roles(adminKey)).toEqual(["admin"]);
     expect(await roles(readKey)).toEqual(["read"]);
-    expect((await call("GET", "/api/v1/credentials", { token: adminKey })).status).toBe(200);
-    expect((await call("GET", "/api/v1/credentials", { token: readKey })).status).toBe(403);
+    expect((await call("GET", "/api/v2/credentials", { token: adminKey })).status).toBe(200);
+    expect((await call("GET", "/api/v2/credentials", { token: readKey })).status).toBe(403);
     expect((await call("GET", "/api/v1/packages", { token: readKey })).status).toBe(200);
   });
 
@@ -189,7 +189,7 @@ describe("a credential holding admin and read", () => {
     const res = await create({ project: "ops2", kind: "admin" });
     expect(res.status).toBe(201);
     const token = (await res.json<{ token: string }>()).token;
-    const patch = await call("PATCH", "/api/v1/credentials/ops2", {
+    const patch = await call("PATCH", "/api/v2/credentials/ops2", {
       token: admin,
       body: { roles: ["admin", "read"], read_grants: [GRANT] },
     });
@@ -202,7 +202,7 @@ describe("a credential holding admin and read", () => {
     const whoami = await call("GET", "/api/v1/whoami", { token });
     expect((await whoami.json<{ roles: string[] }>()).roles).toEqual(["admin"]);
     const added = await secret("ops2", { type: "key", scope: ["read"] });
-    expect((await call("GET", "/api/v1/credentials", { token: added })).status).toBe(403);
+    expect((await call("GET", "/api/v2/credentials", { token: added })).status).toBe(403);
   });
 });
 

@@ -37,7 +37,7 @@ export const DEFAULT_CHECK_UPDATES = true;
 /** Whether the footer shows the version to signed-out visitors when `SHOW_VERSION` is unset or blank. */
 export const DEFAULT_SHOW_VERSION = true;
 
-/** Everything `presignPut` and `presignGet` need besides the key. */
+/** Everything `presignPut` and `presignRead` need to address the bucket. */
 export interface PresignConfig {
   endpoint: string;
   bucket: string;

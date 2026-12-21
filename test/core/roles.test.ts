@@ -75,6 +75,7 @@ describe("stored credential records", () => {
       roles: ["read"],
       auth: [],
       grants: { read: [GRANT], publish: [], yank: [], delete: [] },
+      migrationIssues: [],
     });
     const publisher = await getCredential(env, "legacy-pub", { fresh: true });
     expect(publisher?.roles).toEqual(["publish"]);
@@ -97,6 +98,7 @@ describe("roles of a secret", () => {
     roles: ["read", "publish"],
     auth: [],
     grants: { read: [GRANT], publish: [], yank: [], delete: [] },
+    migrationIssues: [],
   };
 
   it("defaults to every role of the credential and stays within them", () => {
@@ -542,6 +544,7 @@ describe("admin combined with read and publish", () => {
       project: name,
       roles: ["read", "admin"],
       grants: { read: [GRANT], publish: [], yank: [], delete: [] },
+      migrationIssues: [],
       auth: [await keyEntry(read, ["read"]), await keyEntry(admin, ["admin"])],
     });
     const roles = async (secret: string) =>

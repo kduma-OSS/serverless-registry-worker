@@ -7,7 +7,15 @@ import { clearBucketCache, INSTALLATION_ID_KEY } from "../../src/core/bucket";
 import { readPublicRepositories, resetPublicRepositoriesCache } from "../../src/core/public";
 import type { Env } from "../../src/env";
 import worker from "../../src/index";
-import { ORIGIN, call, credential, publishComposer, publishFiles, type ErrorBody } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectReadRedirect,
+  publishComposer,
+  publishFiles,
+  type ErrorBody,
+} from "./helpers";
 
 const SITE = "https://sdk.example.com";
 
@@ -42,9 +50,14 @@ beforeAll(async () => {
     { eco: "composer", package: "acme/*", versions: "*" },
     { eco: "cargo", package: "acme-*", versions: "*" },
   ]);
-  for (const name of ["acme/sdk", "acme/secret"]) {
+  for (const name of ["acme/sdk", "acme/secret", "acme/dep-core"]) {
     expect((await publishComposer(ci, name, "1.0.0")).status).toBe(201);
   }
+  // A public package with a dependency, for "Add to public".
+  const app = await publishComposer(ci, "acme/dep-app", "1.0.0", "app", {
+    require: { "acme/dep-core": "^1.0" },
+  });
+  expect(app.status).toBe(201);
   const crate = await publishFiles(
     ci,
     {
@@ -60,8 +73,8 @@ beforeAll(async () => {
 
 describe("the public repositories API", () => {
   it("creates, reads, changes and deletes a repository, for admins only", async () => {
-    expect((await call("GET", "/api/v1/public-repositories")).status).toBe(401);
-    const created = await call("POST", "/api/v1/public-repositories", {
+    expect((await call("GET", "/api/v2/public-repositories")).status).toBe(401);
+    const created = await call("POST", "/api/v2/public-repositories", {
       token: admin,
       body: { id: "scratch", name: "Scratch", hosts: ["scratch.example.com"] },
     });
@@ -71,37 +84,38 @@ describe("the public repositories API", () => {
       name: "Scratch",
       hosts: ["scratch.example.com"],
       grants: [],
+      migrationIssues: [],
     });
-    const again = await call("POST", "/api/v1/public-repositories", {
+    const again = await call("POST", "/api/v2/public-repositories", {
       token: admin,
       body: { id: "scratch", hosts: ["other.example.com"] },
     });
     expect(again.status).toBe(400);
-    const own = await call("POST", "/api/v1/public-repositories", {
+    const own = await call("POST", "/api/v2/public-repositories", {
       token: admin,
       body: { id: "own", hosts: [new URL(ORIGIN).host] },
     });
     expect((await own.json<ErrorBody>()).message).toContain("registry's own host");
-    const patched = await call("PATCH", "/api/v1/public-repositories/scratch", {
+    const patched = await call("PATCH", "/api/v2/public-repositories/scratch", {
       token: admin,
       body: { grants: [{ eco: "composer", package: "acme/sdk" }] },
     });
     expect(patched.status).toBe(200);
-    const one = await call("GET", "/api/v1/public-repositories/scratch", { token: admin });
+    const one = await call("GET", "/api/v2/public-repositories/scratch", { token: admin });
     expect((await one.json<{ repository: { grants: unknown[] } }>()).repository.grants).toEqual([
       { eco: "composer", package: "acme/sdk", versions: "*", transitive: false },
     ]);
-    const deleted = await call("DELETE", "/api/v1/public-repositories/scratch", { token: admin });
+    const deleted = await call("DELETE", "/api/v2/public-repositories/scratch", { token: admin });
     expect(await deleted.json()).toEqual({ id: "scratch", deleted: true });
     expect(
-      (await call("GET", "/api/v1/public-repositories/scratch", { token: admin })).status,
+      (await call("GET", "/api/v2/public-repositories/scratch", { token: admin })).status,
     ).toBe(404);
   });
 });
 
 describe("a public repository on its own host", () => {
   beforeAll(async () => {
-    const res = await call("POST", "/api/v1/public-repositories", {
+    const res = await call("POST", "/api/v2/public-repositories", {
       token: admin,
       body: {
         id: "acme-sdk",
@@ -135,12 +149,29 @@ describe("a public repository on its own host", () => {
     expect((await site("/cargo/index/ac/me/acme-sdk")).status).toBe(200);
   });
 
+  it.each([
+    "/composer/dist/acme/sdk/1.0.0.zip",
+    "/public/cargo/dl/acme-sdk/1.0.0",
+    "/packages/composer/acme%2Fsdk/1.0.0/files/acme-sdk-1.0.0.zip",
+  ])("signs the redirect for HEAD %s on the repository host", async (path) => {
+    const head = await site(path, { method: "HEAD" });
+    expect(head.status).toBe(302);
+    expect(head.headers.get("cache-control")).toBe("private, no-store");
+    expect(await head.text()).toBe("");
+    await expectReadRedirect(head, "HEAD");
+  });
+
   it("hides everything else, whatever token comes along", async () => {
     for (const authorization of [undefined, `Bearer ${admin}`]) {
       const headers: Record<string, string> = authorization === undefined ? {} : { authorization };
       const res = await site("/composer/p2/acme/secret.json", { headers });
       expect(res.status).toBe(404);
       expect(res.headers.get("www-authenticate")).toBeNull();
+      const head = await site("/composer/dist/acme/secret/1.0.0.zip", { method: "HEAD", headers });
+      expect(head.status).toBe(404);
+      expect(head.headers.has("www-authenticate")).toBe(false);
+      expect(head.headers.has("location")).toBe(false);
+      expect(await head.text()).toBe("");
     }
     expect((await site("/api/v1/version")).status).toBe(404);
     expect(
@@ -212,7 +243,7 @@ describe("a public repository on its own host", () => {
     });
     expect(repo.status).toBe(200);
     const text = await repo.text();
-    expect(text).toContain('data-api-url="/api/v1/public-repositories/acme-sdk"');
+    expect(text).toContain('data-api-url="/api/v2/public-repositories/acme-sdk"');
     const entry = await call("GET", "/admin/public/repositories/acme-sdk?tab=entry", {
       headers: { cookie: adminCookie },
     });
@@ -234,19 +265,32 @@ describe("a public repository on its own host", () => {
     const bad = await form("/admin/public/repositories", { id: "dup", hosts: "docs.example.com" });
     expect(bad.status).toBe(400);
     expect(await bad.text()).toContain("public repository docs");
+    // Add to public needs a public package that depends on the package.
+    const patched = await call("PATCH", "/api/v2/public-repositories/docs", {
+      token: admin,
+      body: { grants: [{ eco: "composer", package: "acme/dep-app" }] },
+    });
+    expect(patched.status).toBe(200);
+    const stray = await form("/admin/public/repositories/docs/add", {
+      eco: "composer",
+      package: "acme/dep-core",
+      versions: "*",
+    });
+    expect(stray.status).toBe(400);
     const added = await form("/admin/public/repositories/docs/add", {
       eco: "composer",
-      package: "acme/sdk",
-      versions: "^1.0",
+      package: "acme/dep-core",
+      versions: "1.*",
     });
     expect(added.headers.get("location")).toBe("/admin/public/repositories/docs?notice=added");
     const docs = (await readPublicRepositories(env, { fresh: true })).find((r) => r.id === "docs");
     expect(docs?.hosts).toEqual(["docs.example.com", "www.docs.example.com"]);
     expect(docs?.grants).toEqual([
+      { eco: "composer", package: "acme/dep-app", versions: "*", transitive: false },
       {
         eco: "composer",
-        package: "acme/sdk",
-        versions: "^1.0",
+        package: "acme/dep-core",
+        versions: "1.*",
         transitive: false,
         dependency: true,
       },
@@ -301,7 +345,7 @@ describe("a public repository on its own host", () => {
   });
 
   it("answers 404 for a repository without grants", async () => {
-    const res = await call("POST", "/api/v1/public-repositories", {
+    const res = await call("POST", "/api/v2/public-repositories", {
       token: admin,
       body: { id: "empty", hosts: ["empty.example.com"] },
     });
@@ -313,7 +357,7 @@ describe("a public repository on its own host", () => {
   });
 
   it("refuses a host of another repository on PATCH and cross-site form posts", async () => {
-    const res = await call("PATCH", "/api/v1/public-repositories/docs", {
+    const res = await call("PATCH", "/api/v2/public-repositories/docs", {
       token: admin,
       body: { hosts: ["sdk.example.com"] },
     });
@@ -335,25 +379,28 @@ describe("a public repository on its own host", () => {
     }
   });
 
-  it("treats a NuGet id's case like Add to public does", async () => {
-    await call("POST", "/api/v1/public-repositories", {
+  it("treats a package's case like Add to public does", async () => {
+    await call("POST", "/api/v2/public-repositories", {
       token: admin,
       body: {
-        id: "nuget",
-        hosts: ["nuget.example.com"],
-        grants: [{ eco: "nuget", package: "Acme.Sdk" }],
+        id: "casey",
+        hosts: ["casey.example.com"],
+        grants: [
+          { eco: "composer", package: "acme/dep-app" },
+          { eco: "composer", package: "ACME/Dep-Core", versions: "1.*", dependency: true },
+        ],
       },
     });
-    const again = await form("/admin/public/repositories/nuget/add", {
-      eco: "nuget",
-      package: "acme.sdk",
-      versions: "*",
+    const again = await form("/admin/public/repositories/casey/add", {
+      eco: "composer",
+      package: "acme/dep-core",
+      versions: "1.*",
     });
-    expect(again.headers.get("location")).toBe("/admin/public/repositories/nuget?notice=present");
+    expect(again.headers.get("location")).toBe("/admin/public/repositories/casey?notice=present");
   });
 
   it("opens its packages to a credential with include_public on the private routes", async () => {
-    const res = await call("POST", "/api/v1/credentials", {
+    const res = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: {
         project: "repos-reader",
@@ -367,7 +414,7 @@ describe("a public repository on its own host", () => {
   });
 
   it("never serves the packages of the default registry", async () => {
-    const put = await call("PUT", "/api/v1/public-access", {
+    const put = await call("PUT", "/api/v2/public-access", {
       token: admin,
       body: { grants: [{ eco: "composer", package: "acme/secret" }] },
     });
@@ -383,7 +430,7 @@ describe("a public repository on its own host", () => {
       expect(await (await site("/")).text()).not.toContain("acme/secret");
       expect((await site("/packages/composer/acme%2Fsecret")).status).toBe(404);
     } finally {
-      await call("DELETE", "/api/v1/public-access", { token: admin });
+      await call("DELETE", "/api/v2/public-access", { token: admin });
     }
   });
 });

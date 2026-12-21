@@ -29,6 +29,9 @@ import {
   writeStagingMeta,
   type StagingMeta,
 } from "../../src/core/storage";
+import { clearBucketCache, bucketProblem } from "../../src/core/bucket";
+import { SCHEMA_VERSION_KEY } from "../../src/core/migrate";
+import { SCHEMA_VERSION } from "../../src/version";
 import { legacy } from "../records";
 
 const NOW = new Date("2026-10-28T12:00:00Z");
@@ -218,7 +221,37 @@ describe("cleanup: secrets", () => {
 });
 
 describe("scheduled", () => {
+  /** The installation's own bucket is in place and KV holds `schema`. */
+  async function installAt(schema: number): Promise<void> {
+    clearBucketCache();
+    expect(await bucketProblem(env)).toBeNull();
+    await env.AUTH.put(SCHEMA_VERSION_KEY, String(schema));
+  }
+
+  async function runScheduled(): Promise<void> {
+    const controller = createScheduledController({
+      scheduledTime: NOW.getTime(),
+      cron: "0 * * * *",
+    });
+    const ctx = createExecutionContext();
+    await worker.scheduled(controller, env, ctx);
+    await waitOnExecutionContext(ctx);
+  }
+
+  it("does nothing while the stored schema version is below the Worker's", async () => {
+    await stage("expired-upload", new Date(NOW.getTime() - 25 * HOUR));
+    await installAt(SCHEMA_VERSION - 1);
+
+    await runScheduled();
+    expect(await stagedUploads()).toEqual(["expired-upload"]);
+
+    await installAt(SCHEMA_VERSION);
+    await runScheduled();
+    expect(await stagedUploads()).toEqual([]);
+  });
+
   it("runs the cleanup at the scheduled time", async () => {
+    await installAt(SCHEMA_VERSION);
     await stage("expired-upload", new Date(NOW.getTime() - 25 * HOUR));
     await record("shop-frontend", [null, "2026-10-01"]);
 

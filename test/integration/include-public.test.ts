@@ -44,7 +44,7 @@ async function publishCargo(
 
 /** A read credential created through the API, with or without include_public. */
 async function reader(project: string, includePublic: boolean): Promise<string> {
-  const res = await call("POST", "/api/v1/credentials", {
+  const res = await call("POST", "/api/v2/credentials", {
     token: admin,
     body: {
       project,
@@ -138,14 +138,14 @@ describe("a read credential with include_public", () => {
   });
 
   it("stops reading them once the flag is off", async () => {
-    const res = await call("PATCH", "/api/v1/credentials/incl-open", {
+    const res = await call("PATCH", "/api/v2/credentials/incl-open", {
       token: admin,
       body: { include_public: false },
     });
     expect(res.status).toBe(200);
     expect((await res.json<{ include_public: boolean }>()).include_public).toBe(false);
     expect((await call("GET", "/cargo/index/ac/me/acme-open", { token: open })).status).toBe(404);
-    await call("PATCH", "/api/v1/credentials/incl-open", {
+    await call("PATCH", "/api/v2/credentials/incl-open", {
       token: admin,
       body: { include_public: true },
     });
@@ -182,6 +182,7 @@ describe("a secret scoped to another role of a credential with include_public", 
         yank: [{ eco: "cargo", package: "acme-own", versions: "*", transitive: true }],
         delete: [],
       },
+      migrationIssues: [],
       include_public: true,
     });
     const token = `incl-mixed:${secret}`;

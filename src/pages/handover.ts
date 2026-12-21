@@ -53,9 +53,18 @@ function describeGrant(grant: Grant): string {
   const { package: name, versions } = grant;
   let what: string;
   if (name === "*") what = "every package";
+  else if (grant.eco === "maven" && name.endsWith(".*:*"))
+    what = `all artifacts in subgroups of ${name.slice(0, -4)} at any depth`;
+  else if (grant.eco === "maven" && name.endsWith(":*"))
+    what = `all artifacts in the group ${name.slice(0, -2)}`;
   else if (name.endsWith("*")) what = `every package whose name starts with ${name.slice(0, -1)}`;
   else what = name;
-  const which = versions === "*" ? "all versions" : `versions ${versions}`;
+  // A full expression reads as its clauses: `versions 1.* or 2.0.0-beta.*`.
+  const clauses = versions
+    .split("||")
+    .map((clause) => clause.trim())
+    .join(" or ");
+  const which = versions === "*" ? "all versions" : `versions ${clauses}`;
   return `${ECO_NAMES[grant.eco]}: ${what} (${which})`;
 }
 

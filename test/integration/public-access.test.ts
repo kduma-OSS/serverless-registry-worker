@@ -20,11 +20,11 @@ let admin: string;
 let reader: string;
 
 async function put(grants: unknown): Promise<Response> {
-  return call("PUT", "/api/v1/public-access", { token: admin, body: { grants } });
+  return call("PUT", "/api/v2/public-access", { token: admin, body: { grants } });
 }
 
 async function view(): Promise<PublicAccess> {
-  const res = await call("GET", "/api/v1/public-access", { token: admin });
+  const res = await call("GET", "/api/v2/public-access", { token: admin });
   expect(res.status).toBe(200);
   return res.json<PublicAccess>();
 }
@@ -51,16 +51,16 @@ beforeAll(async () => {
   }
 });
 
-describe("GET and PUT /api/v1/public-access", () => {
+describe("GET and PUT /api/v2/public-access", () => {
   it("starts with no public grants", async () => {
     await env.AUTH.delete(PUBLIC_ACCESS_KEY);
-    expect(await view()).toEqual({ grants: [], dependencies: [] });
+    expect(await view()).toEqual({ grants: [], dependencies: [], migrationIssues: [] });
   });
 
   it("is for admins only", async () => {
-    expect((await call("GET", "/api/v1/public-access")).status).toBe(401);
-    expect((await call("GET", "/api/v1/public-access", { token: reader })).status).toBe(403);
-    const res = await call("PUT", "/api/v1/public-access", { token: reader, body: { grants: [] } });
+    expect((await call("GET", "/api/v2/public-access")).status).toBe(401);
+    expect((await call("GET", "/api/v2/public-access", { token: reader })).status).toBe(403);
+    const res = await call("PUT", "/api/v2/public-access", { token: reader, body: { grants: [] } });
     expect(res.status).toBe(403);
   });
 
@@ -86,7 +86,7 @@ describe("GET and PUT /api/v1/public-access", () => {
       { grants: [{ eco: "x", package: "y" }] },
       { grants: [], z: 1 },
     ]) {
-      const res = await call("PUT", "/api/v1/public-access", { token: admin, body });
+      const res = await call("PUT", "/api/v2/public-access", { token: admin, body });
       expect(res.status, JSON.stringify(body)).toBe(400);
       expect((await res.json<ErrorBody>()).error).toBe("invalid_request");
     }
@@ -108,16 +108,16 @@ describe("GET and PUT /api/v1/public-access", () => {
 
   it("accepts a GET response sent back", async () => {
     await put([{ eco: "composer", package: "acme/a" }]);
-    const res = await call("PUT", "/api/v1/public-access", { token: admin, body: await view() });
+    const res = await call("PUT", "/api/v2/public-access", { token: admin, body: await view() });
     expect(res.status).toBe(200);
   });
 
   it("needs X-Requested-With for a PUT with a session cookie", async () => {
     const cookie = `sreg_session=${await createSession(env, "public-admin")}`;
     const body = { grants: [] };
-    const bare = await call("PUT", "/api/v1/public-access", { headers: { cookie }, body });
+    const bare = await call("PUT", "/api/v2/public-access", { headers: { cookie }, body });
     expect(bare.status).toBe(403);
-    const ok = await call("PUT", "/api/v1/public-access", {
+    const ok = await call("PUT", "/api/v2/public-access", {
       headers: { cookie, "x-requested-with": "fetch" },
       body,
     });
@@ -151,7 +151,7 @@ describe("the dependencies of the public versions", () => {
   it("marks versions public grants already cover", async () => {
     await put([
       { eco: "composer", package: "acme/a" },
-      { eco: "composer", package: "acme/b", versions: "^1.4" },
+      { eco: "composer", package: "acme/b", versions: ">=1.4.0 <2.0.0" },
     ]);
     const deps = (await view()).dependencies;
     expect(deps.map((d) => [d.name, d.missing])).toEqual([

@@ -10,12 +10,14 @@
  * casing) is kept in `native.id` and served in the registration and search responses.
  */
 
+import { nugetLegacyHazard, translateNuGetLegacy } from "./legacy";
 import { ValidationError } from "../../core/errors";
 import { fileKey, indexKey } from "../../core/storage";
 import { listOf, uniqueSorted } from "../warning";
 import {
   RawIndexBody,
   archiveFileOf,
+  isReadMethod,
   PUBLIC_PREFIX,
   rebaseFields,
   type Adapter,
@@ -36,6 +38,7 @@ import {
   isValidNuGetRange,
   isValidNuGetVersion,
   normalizeNuGetVersion,
+  nugetPrereleaseInfo,
   satisfiesNuGetRange,
 } from "./version";
 
@@ -509,7 +512,7 @@ const FLAT_FILE_RE = /^\/nuget\/flat\/([^/]+)\/([^/]+)\/([^/]+)$/;
 const REGISTRATION_RE = /^\/nuget\/registration\/([^/]+)\/index\.json$/;
 
 function route(req: Request, url: URL): NativeRoute | null {
-  if (req.method !== "GET") return null;
+  if (!isReadMethod(req.method)) return null;
   const path = url.pathname;
   if (path === "/nuget/index.json") return { kind: "listing", listing: "service" };
   if (path === "/nuget/search") {
@@ -864,5 +867,10 @@ export const nugetAdapter: Adapter = {
   validateRange: isValidNuGetRange,
   validateVersion: isValidNuGetVersion,
   compareVersions: compareNuGetVersions,
+  isPrerelease: isNuGetPrerelease,
+  prereleaseInfo: nugetPrereleaseInfo,
+  compareGrantVersions: compareNuGetVersions,
+  translateLegacyVersions: translateNuGetLegacy,
+  legacyHazard: nugetLegacyHazard,
   dependencies,
 };

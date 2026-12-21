@@ -1,7 +1,7 @@
 /**
  * Dependency-free AWS Signature Version 4 query-string presigning (WebCrypto HMAC-SHA256),
  * used for R2's S3 API: uploads go to a presigned `PUT`, downloads redirect to a presigned
- * `GET`, so archive bytes never pass through the Worker.
+ * `GET` or `HEAD` matching the client method, so archive bytes never pass through the Worker.
  */
 
 const ALGORITHM = "AWS4-HMAC-SHA256";
@@ -226,13 +226,17 @@ export interface PresignGetParams extends PresignTarget {
   responseContentDisposition?: string;
 }
 
-export interface PresignedGet {
+export interface PresignReadParams extends PresignGetParams {
+  method: "GET" | "HEAD";
+}
+
+export interface PresignedRead {
   url: string;
   expires: Date;
 }
 
-/** Presigns a path-style `GET <endpoint>/<bucket>/<key>` (signed header: `host`). */
-export async function presignGet(p: PresignGetParams): Promise<PresignedGet> {
+/** A SigV4 URL authorizes exactly one method. A client following a HEAD redirect keeps HEAD. */
+export async function presignRead(p: PresignReadParams): Promise<PresignedRead> {
   const now = p.now ?? new Date();
   const expiresSeconds = p.expiresSeconds ?? GET_EXPIRES_SECONDS;
   const query: Record<string, string> = {};
@@ -240,7 +244,7 @@ export async function presignGet(p: PresignGetParams): Promise<PresignedGet> {
     query["response-content-disposition"] = p.responseContentDisposition;
   }
   const { url } = await presignUrl({
-    method: "GET",
+    method: p.method,
     ...targetOf(p),
     query,
     accessKeyId: p.accessKeyId,
@@ -251,4 +255,10 @@ export async function presignGet(p: PresignGetParams): Promise<PresignedGet> {
     now,
   });
   return { url, expires: new Date(now.getTime() + expiresSeconds * 1000) };
+}
+
+export type PresignedGet = PresignedRead;
+
+export function presignGet(p: PresignGetParams): Promise<PresignedGet> {
+  return presignRead({ ...p, method: "GET" });
 }

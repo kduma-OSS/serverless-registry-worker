@@ -12,7 +12,7 @@
  */
 
 import { getAdapter } from "./adapters/index";
-import { ECOS } from "./adapters/types";
+import { ECOS, isReadMethod } from "./adapters/types";
 import {
   addSecret,
   updateSecret,
@@ -21,6 +21,7 @@ import {
   hasAnyCredential,
   listCredentialViews,
   readCredentialView,
+  settleCredentialIssue,
 } from "./core/admin";
 import {
   activeLogins,
@@ -99,17 +100,21 @@ import {
   type PackageSummary,
   type PackageView,
 } from "./core/packages";
+import { isIssueAction, type IssueAction } from "./core/grantIssues";
 import {
-  addableConstraints,
-  addPublicGrant,
+  addPublicProposals,
+  addRepositoryProposals,
+  dependencyProposals,
   markPublic,
   publicDependencies,
-  addRepositoryGrant,
   createPublicRepository,
   publicIdentity,
+  readPublicAccess,
   readPublicGrants,
   readPublicRepositories,
   repositoryIdentity,
+  settlePublicIssue,
+  settleRepositoryIssue,
   type PublicRepository,
 } from "./core/public";
 import type { AccessIdentity } from "./core/closure";
@@ -130,6 +135,7 @@ import {
   credentialPage,
   credentialsPage,
   credentialTab,
+  GRANT_ISSUE_NOTICES,
   newCredentialPage,
   type ScopeEdit,
   type SecretFormValues,
@@ -638,7 +644,8 @@ async function downloadResponse(
   identity: AccessIdentity,
 ): Promise<Response | null> {
   const { eco = "", name = "", version = "", file = "" } = r.params;
-  const url = await downloadUrl(r.env, identity, eco, name, version, file, r.now);
+  if (!isReadMethod(r.request.method)) return null;
+  const url = await downloadUrl(r.env, identity, eco, name, version, file, r.now, r.request.method);
   if (url === null) return null;
   return new Response(null, {
     status: 302,
@@ -676,6 +683,14 @@ function adminRoute(
     }
     return handler(r, identity, ctx);
   };
+}
+
+/** The text of the notice `key` in `notices`; own keys only (`constructor` is no notice). */
+function noticeText(
+  notices: Readonly<Record<string, string>>,
+  key: string | null,
+): string | undefined {
+  return key !== null && Object.hasOwn(notices, key) ? notices[key] : undefined;
 }
 
 /** The notice after a change to the groups, from the `moved` and `to` parameters of the redirect. */
@@ -775,7 +790,7 @@ async function groupsView(
 }
 
 const adminGroups = adminRoute(async (r, identity, ctx) => {
-  const notice = GROUP_NOTICES[r.url.searchParams.get("notice") ?? ""];
+  const notice = noticeText(GROUP_NOTICES, r.url.searchParams.get("notice"));
   return groupsView(r, identity, ctx, notice === undefined ? {} : { notice });
 });
 
@@ -969,6 +984,7 @@ async function renderCredential(
   project: string,
   refused?: { error: string; values: SecretFormValues; status: number },
   scopeRefused?: { id: string; scope: Kind[]; error: string; status: number },
+  grantsRefused?: { error: string; status: number },
 ): Promise<Response> {
   let credential;
   try {
@@ -1007,15 +1023,29 @@ async function renderCredential(
     now: r.now,
     login: loginOf(r.env, project),
     tab:
-      edit === null && editScope === undefined
-        ? credentialTab(r.url.searchParams.get("tab"))
-        : "secrets",
+      grantsRefused !== undefined
+        ? "grants"
+        : edit === null && editScope === undefined
+          ? credentialTab(r.url.searchParams.get("tab"))
+          : "secrets",
     addSecret: r.url.searchParams.get("add") === "1" || edit !== null,
     secretError: refused?.error,
     secretValues: refused?.values ?? edit ?? undefined,
     editScope,
+    grants: {
+      ...(grantsRefused === undefined ? {} : { error: grantsRefused.error }),
+      ...grantsNotice(r),
+    },
   });
-  return htmlResponse(page, refused?.status ?? scopeRefused?.status ?? 200);
+  return htmlResponse(
+    page,
+    refused?.status ?? scopeRefused?.status ?? grantsRefused?.status ?? 200,
+  );
+}
+
+/** The notice after an action on a grant issue, from `?notice=` (anything else is ignored). */
+function grantsNotice(r: PanelRequest): { notice?: string } {
+  return publicNotice(r, GRANT_ISSUE_NOTICES);
 }
 
 const credentialView = adminRoute(async (r, _identity, ctx) =>
@@ -1110,6 +1140,7 @@ const PUBLIC_NOTICES: Readonly<Record<string, string>> = {
   created: "Public registry created. Add its grants below.",
   added: "Public grant added.",
   present: "That public grant exists already.",
+  ...GRANT_ISSUE_NOTICES,
 };
 
 /** The notices of the list of public registries, after a registry is turned off or deleted. */
@@ -1123,7 +1154,7 @@ function publicNotice(
   r: PanelRequest,
   notices: Readonly<Record<string, string>> = PUBLIC_NOTICES,
 ): { notice?: string } {
-  const notice = notices[r.url.searchParams.get("notice") ?? ""];
+  const notice = noticeText(notices, r.url.searchParams.get("notice"));
   return notice === undefined ? {} : { notice };
 }
 
@@ -1134,13 +1165,17 @@ async function registriesView(
   extra: Pick<RegistriesPageData, "notice" | "error" | "adding"> = {},
   status = 200,
 ): Promise<Response> {
-  const [grants, repositories] = await Promise.all([
-    readPublicGrants(r.env, { fresh: true }),
+  const [access, repositories] = await Promise.all([
+    readPublicAccess(r.env, { fresh: true }),
     readPublicRepositories(r.env, { fresh: true }),
   ]);
   return htmlResponse(
     publicRegistriesPage(ctx, {
-      defaultRegistry: { grants: grants.length, base: `${publicUrl(r.env, r.request)}/public` },
+      defaultRegistry: {
+        grants: access.grants.length,
+        base: `${publicUrl(r.env, r.request)}/public`,
+        migrationIssues: access.migrationIssues,
+      },
       repositories,
       ...extra,
     }),
@@ -1160,7 +1195,11 @@ async function registryView(
   extra: Pick<RegistryPageData, "notice" | "error"> = {},
   status = 200,
 ): Promise<Response> {
-  const grants = repository?.grants ?? (await readPublicGrants(r.env, { fresh: true }));
+  const access =
+    repository === undefined
+      ? await readPublicAccess(r.env, { fresh: true })
+      : { grants: repository.grants, migrationIssues: repository.migrationIssues };
+  const { grants } = access;
   const known = ctx.bucketProblem === undefined;
   const dependencies = known ? await publicDependencies(r.env, grants) : [];
   return htmlResponse(
@@ -1168,9 +1207,10 @@ async function registryView(
       ...(repository === undefined ? {} : { repository }),
       tab: registryTab(r.url.searchParams.get("tab")),
       grants,
+      migrationIssues: access.migrationIssues,
       dependencies: dependencies.map((dep) => ({
         ...dep,
-        addable: addableConstraints(dep, grants),
+        plan: dependencyProposals(dep, grants),
       })),
       ecosystems: enabledEcosystems(r.env),
       bases:
@@ -1197,36 +1237,45 @@ const adminDefaultRegistry = adminRoute(async (r, _identity, ctx) =>
   registryView(r, ctx, undefined, publicNotice(r)),
 );
 
+/** Why "Add to public" cannot verify anything while the bucket is not the installation's own. */
+const BUCKET_UNKNOWN =
+  "The dependencies cannot be read while the R2 bucket is not the installation's own, so nothing can be added.";
+
+/**
+ * The `versions` of an "Add to public" form: the proposals ticked. An empty selection is an
+ * error, never the grant `*`: nothing is written. The server checks each against the
+ * dependency's current proposals before it writes anything.
+ */
+function formVersions(form: URLSearchParams): string[] {
+  const all = form
+    .getAll("versions")
+    .map((v) => v.trim())
+    .filter((v) => v !== "");
+  if (all.length === 0) {
+    throw new ValidationError("invalid_request", "Select at least one proposal to add.");
+  }
+  return [...new Set(all)];
+}
+
 /** `POST /admin/public/add`: "Add to public" for the default registry. */
 const addPublicPost = adminRoute(async (r, _identity, ctx) => {
   const form = (await readForm(r.request)) ?? new URLSearchParams();
   try {
-    // "Make public" names every constraint the packages require: one grant each.
-    let added = false;
-    for (const versions of formVersions(form)) {
-      added =
-        (await addPublicGrant(
-          r.env,
-          (form.get("eco") ?? "").trim(),
-          (form.get("package") ?? "").trim(),
-          versions,
-        )) || added;
-    }
+    if (ctx.bucketProblem !== undefined)
+      throw new ValidationError("invalid_request", BUCKET_UNKNOWN);
+    // The ticked proposals are recomputed and verified together, then written once.
+    const added = await addPublicProposals(
+      r.env,
+      (form.get("eco") ?? "").trim(),
+      (form.get("package") ?? "").trim(),
+      formVersions(form),
+    );
     return redirect(`${DEFAULT_REGISTRY_HREF}?notice=${added ? "added" : "present"}`);
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
     return registryView(r, ctx, undefined, { error: err.message }, err.status);
   }
 });
-
-/** The `versions` of an "Add to public" form: one or more constraints, `*` when none. */
-function formVersions(form: URLSearchParams): string[] {
-  const all = form
-    .getAll("versions")
-    .map((v) => v.trim())
-    .filter((v) => v !== "");
-  return all.length === 0 ? ["*"] : [...new Set(all)];
-}
 
 /** The hosts of a form field, separated by spaces, commas or lines. */
 function formHosts(form: URLSearchParams): string[] {
@@ -1268,19 +1317,94 @@ const addRepositoryGrantPost = adminRoute(async (r, _identity, ctx) => {
   const form = (await readForm(r.request)) ?? new URLSearchParams();
   const id = r.params.id ?? "";
   try {
-    let added: boolean | null = false;
-    for (const versions of formVersions(form)) {
-      const one = await addRepositoryGrant(
-        r.env,
-        id,
-        (form.get("eco") ?? "").trim(),
-        (form.get("package") ?? "").trim(),
-        versions,
-      );
-      if (one === null) return notFoundPage(ctx);
-      added = one || added;
-    }
+    if (ctx.bucketProblem !== undefined)
+      throw new ValidationError("invalid_request", BUCKET_UNKNOWN);
+    const added = await addRepositoryProposals(
+      r.env,
+      id,
+      (form.get("eco") ?? "").trim(),
+      (form.get("package") ?? "").trim(),
+      formVersions(form),
+    );
+    if (added === null) return notFoundPage(ctx);
     return redirect(`${repositoryHref(id)}?notice=${added ? "added" : "present"}`);
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    const repository = await routeRepository(r);
+    return repository === undefined
+      ? notFoundPage(ctx)
+      : registryView(r, ctx, repository, { error: err.message }, err.status);
+  }
+});
+
+/** The action and new versions of a form that settles a grant issue. */
+function issueForm(form: URLSearchParams): { action: IssueAction; versions: string } {
+  const action = form.get("action");
+  if (!isIssueAction(action)) {
+    throw new ValidationError("invalid_request", "Choose what to do with the grant.");
+  }
+  return { action, versions: form.get("versions") ?? "" };
+}
+
+/** `?notice=` after an action on an issue. */
+const ISSUE_DONE: Readonly<Record<IssueAction, string>> = {
+  review: "reviewed",
+  replace: "replaced",
+  remove: "removed",
+};
+
+/**
+ * `POST /admin/credentials/<project>/grant-issues/<id>`: "Mark as reviewed", "Replace with…" or
+ * "Remove" on a migration issue of a credential, written as the `PATCH` of `/api/v2` is.
+ */
+const credentialIssuePost = adminRoute(async (r, _identity, ctx) => {
+  const form = (await readForm(r.request)) ?? new URLSearchParams();
+  const project = r.params.project ?? "";
+  try {
+    const { action, versions } = issueForm(form);
+    await settleCredentialIssue(r.env, project, r.params.id ?? "", action, versions, r.now);
+    return redirect(`${credentialHref(project)}?tab=grants&notice=${ISSUE_DONE[action]}`);
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    if (err.code === "not_found" && (await getCredential(r.env, project)) === null) {
+      return htmlResponse(messagePage(ctx, "Not found", "This credential does not exist."), 404);
+    }
+    return renderCredential(r, ctx, project, undefined, undefined, {
+      error: err.message,
+      status: err.status,
+    });
+  }
+});
+
+/** `POST /admin/public/grant-issues/<id>`: the same for the default public registry. */
+const publicIssuePost = adminRoute(async (r, _identity, ctx) => {
+  const form = (await readForm(r.request)) ?? new URLSearchParams();
+  try {
+    const { action, versions } = issueForm(form);
+    await settlePublicIssue(r.env, r.params.id ?? "", action, versions);
+    return redirect(`${DEFAULT_REGISTRY_HREF}?notice=${ISSUE_DONE[action]}`);
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    return registryView(r, ctx, undefined, { error: err.message }, err.status);
+  }
+});
+
+/** `POST /admin/public/repositories/<id>/grant-issues/<issue>`: the same for a repository. */
+const repositoryIssuePost = adminRoute(async (r, _identity, ctx) => {
+  const form = (await readForm(r.request)) ?? new URLSearchParams();
+  const id = r.params.id ?? "";
+  try {
+    const { action, versions } = issueForm(form);
+    const settled = await settleRepositoryIssue(
+      r.env,
+      id,
+      r.params.issue ?? "",
+      action,
+      versions,
+      new URL(publicUrl(r.env, r.request)).host,
+    );
+    if (settled === null) return notFoundPage(ctx);
+    return redirect(`${repositoryHref(id)}?notice=${ISSUE_DONE[action]}`);
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
     const repository = await routeRepository(r);
@@ -1764,6 +1888,9 @@ const POSTS = new Set<PanelHandler>([
   addPublicPost,
   createRepositoryPost,
   addRepositoryGrantPost,
+  credentialIssuePost,
+  publicIssuePost,
+  repositoryIssuePost,
   createGroupPost,
   updateGroupPost,
   deleteGroupPost,
@@ -1799,14 +1926,17 @@ const routes = new Router<PanelHandler>()
   .add("GET", "/admin/credentials/new", newCredential)
   .add("POST", "/admin/credentials/new", createCredentialPost)
   .add("GET", "/admin/credentials/:project", credentialView)
+  .add("POST", "/admin/credentials/:project/grant-issues/:id", credentialIssuePost)
   .add("POST", "/admin/credentials/:project/secrets", addSecretPost)
   .add("POST", "/admin/credentials/:project/secrets/:id", updateSecretPost)
   .add("GET", "/admin/public", adminPublic)
   .add("GET", "/admin/public/default", adminDefaultRegistry)
   .add("POST", "/admin/public/add", addPublicPost)
+  .add("POST", "/admin/public/grant-issues/:id", publicIssuePost)
   .add("POST", "/admin/public/repositories", createRepositoryPost)
   .add("GET", "/admin/public/repositories/:id", adminRepository)
   .add("POST", "/admin/public/repositories/:id/add", addRepositoryGrantPost)
+  .add("POST", "/admin/public/repositories/:id/grant-issues/:issue", repositoryIssuePost)
   .add("GET", "/admin/settings", adminSettingsView)
   .add("GET", "/authorize/:id", authorizeGet)
   .add("POST", "/authorize/:id/login", authorizeLogin)
