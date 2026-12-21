@@ -5,12 +5,20 @@ import { createSession } from "../../src/core/auth";
 import { PUBLIC_ACCESS_KEY, resetPublicCache } from "../../src/core/public";
 import type { Env } from "../../src/env";
 import { handlePanel, resetPublicHomeCache } from "../../src/panel";
-import { ORIGIN, credential, publishComposer, publishFiles, setPublicGrants } from "./helpers";
+import {
+  ORIGIN,
+  credential,
+  expectHeadParity,
+  expectReadRedirect,
+  publishComposer,
+  publishFiles,
+  setPublicGrants,
+} from "./helpers";
 
 let admin: string;
 
 const GRANTS = [
-  { eco: "composer", package: "acme/open", versions: "^1" },
+  { eco: "composer", package: "acme/open", versions: "1.*" },
   { eco: "composer", package: "acme/app", transitive: true },
   { eco: "generic", package: "tools/cli" },
 ];
@@ -98,8 +106,7 @@ describe("the public package pages", () => {
   it("shows public versions and downloads them", async () => {
     expect((await visit("/packages/composer/acme%2Fopen/1.0.0")).status).toBe(200);
     const file = await visit("/packages/composer/acme%2Fopen/1.0.0/files/acme-open-1.0.0.zip");
-    expect(file.status).toBe(302);
-    expect(file.headers.get("location")).toContain("X-Amz-Signature");
+    await expectReadRedirect(file, "GET");
   });
 
   it("asks to sign in for everything else, whether it exists or not", async () => {
@@ -146,14 +153,26 @@ describe("the public package pages", () => {
     await expectSignIn("/packages/composer/acme%2Flone");
   });
 
-  it("answers HEAD like GET", async () => {
+  it("signs public and session-authorized downloads for HEAD with their attachment names", async () => {
     expect((await visit("/packages/composer/acme%2Fopen", undefined, "HEAD")).status).toBe(200);
-    const file = await visit(
-      "/packages/composer/acme%2Fopen/1.0.0/files/acme-open-1.0.0.zip",
+    const cookie = `sreg_session=${await createSession(env, "pages-admin")}`;
+    for (const name of ["open", "secret"]) {
+      const file = `acme-${name}-1.0.0.zip`;
+      const path = `/packages/composer/acme%2F${name}/1.0.0/files/${file}`;
+      const head = await expectHeadParity(path, name === "secret" ? { headers: { cookie } } : {});
+      expect(head.status).toBe(302);
+      const location = new URL(head.headers.get("location") ?? "");
+      expect(location.searchParams.get("response-content-disposition")).toBe(
+        `attachment; filename="${file}"`,
+      );
+    }
+    const hidden = await visit(
+      "/packages/composer/acme%2Fsecret/1.0.0/files/acme-secret-1.0.0.zip",
       undefined,
       "HEAD",
     );
-    expect(file.status).toBe(302);
+    expect(hidden.status).toBe(303);
+    expect(hidden.headers.get("location")).toBe("/");
   });
 
   it("treats a stale or garbage cookie like no session", async () => {

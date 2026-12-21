@@ -44,6 +44,8 @@ import { identityMayModify } from "./core/modify";
 import { publicUrl } from "./core/config";
 import { createLoginSession, opsAllow, pollLoginSession } from "./core/login";
 import { ValidationError } from "./core/errors";
+import type { MigrationIssue } from "./core/grantMigration";
+import { parseResolveMigrationIssues } from "./core/grantStorage";
 import type { Grant } from "./core/grants";
 import { lookupRepository } from "./core/github";
 import { errorResponse, jsonResponse } from "./core/http";
@@ -54,10 +56,11 @@ import {
   parseRepositoryBody,
   publicDependencies,
   publicGrantsAnywhere,
-  readPublicGrants,
+  readPublicAccess,
   readPublicRepositories,
-  writePublicGrants,
+  replacePublicGrants,
   writePublicRepositories,
+  type PublicAccess,
   type PublicAccessView,
   type PublicDependency,
   type PublicRepository,
@@ -69,8 +72,30 @@ import type { Env } from "./env";
 import { Router, type Params } from "./router";
 import { MIN_CLIENT_VERSION, SCHEMA_VERSION, VERSION } from "./version";
 
-/** Path prefix of the API. */
+/** Path prefix of the first API version (and of the operations that stayed in it). */
 export const API_PREFIX = "/api/v1";
+
+/** Path prefix of the second API version (Worker 0.6.0): the operations that manage grants. */
+export const API_PREFIX_V2 = "/api/v2";
+
+/** Whether a path is under one of the API prefixes (or is one). */
+export function isApiPath(path: string): boolean {
+  return [API_PREFIX, API_PREFIX_V2].some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}
+
+/**
+ * The part of an API path after its version prefix (`/packages/npm/x`), or `null` for a path
+ * outside the API.
+ */
+export function apiRest(path: string): string | null {
+  for (const prefix of [API_PREFIX, API_PREFIX_V2]) {
+    if (path === prefix) return "";
+    if (path.startsWith(`${prefix}/`)) return path.slice(prefix.length);
+  }
+  return null;
+}
 
 /** Headers on every `/api/v1` response. */
 export const API_HEADERS: Readonly<Record<string, string>> = {
@@ -114,6 +139,11 @@ interface ApiRoute {
    * must have approved for the `eco`, `name` (and, with `version`, `version`) of the path.
    */
   ops?: "any" | { op: AdminOp["op"]; version: boolean };
+  /**
+   * The operation moved to `/api/v2` (docs/api.md 1.1): the route keeps its authentication, so
+   * `401` and `403` come first, and its handler answers `410 gone`. Its body is not parsed.
+   */
+  retired?: true;
   handler: (c: ApiContext) => Promise<ApiResult> | ApiResult;
 }
 
@@ -132,21 +162,25 @@ const p = (c: ApiContext, name: string): string => c.params[name] ?? "";
  * The public grants with what their versions depend on (docs/api.md 6.24); no dependencies
  * while the bucket is not the installation's own, so the page still works to turn access off.
  */
-async function publicAccessView(env: Env, grants: Grant[]): Promise<PublicAccessView> {
+async function publicAccessView(env: Env, access: PublicAccess): Promise<PublicAccessView> {
   const dependencies =
-    (await bucketProblem(env)) === null ? await publicDependencies(env, grants) : [];
-  return { grants, dependencies };
+    (await bucketProblem(env)) === null ? await publicDependencies(env, access.grants) : [];
+  return { grants: access.grants, dependencies, migrationIssues: access.migrationIssues };
 }
 
 /**
  * The answer to a `PUT` that has already stored `grants` (docs/api.md 6.25): a failing read of
  * the dependency graphs gives no dependencies rather than an error after a successful write.
  */
-async function writtenPublicAccessView(env: Env, grants: Grant[]): Promise<PublicAccessView> {
+async function writtenPublicAccessView(
+  env: Env,
+  grants: Grant[],
+  migrationIssues: MigrationIssue[],
+): Promise<PublicAccessView> {
   try {
-    return await publicAccessView(env, grants);
+    return await publicAccessView(env, { grants, migrationIssues });
   } catch {
-    return { grants, dependencies: [] };
+    return { grants, dependencies: [], migrationIssues };
   }
 }
 
@@ -223,9 +257,9 @@ function kindHintFor(auth: ApiRoute["auth"]): KindHint {
 /**
  * Throws `403 forbidden` unless the caller's grants allow the yank, unyank or delete: an `admin`
  * may do all of them anywhere, a `yank` (also for unyank) or `delete` credential only what its
- * current grants of that role cover. This holds for login tokens too (the router also limits
- * them to their approved operations), so narrowing a credential's grants after an approval takes
- * effect.
+ * grants of that role cover now. A login token was approved against the grants of that moment and
+ * is checked by the router against its operations, but its credential's current grants decide
+ * here too, so narrowing a credential's grants after an approval takes effect.
  */
 function requireMayModify(
   c: ApiContext,
@@ -248,11 +282,180 @@ function requireMayModify(
   }
 }
 
+/**
+ * The operations that moved to `/api/v2` in Worker 0.6.0 (docs/api.md 1.1): method, path after
+ * the prefix, and the route. They are registered under `/api/v2` as they are and under `/api/v1`
+ * as retired routes with the same authentication.
+ */
+const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
+  [
+    "GET",
+    "/public-access",
+    {
+      auth: ADMIN,
+      handler: async (c) =>
+        ok(await publicAccessView(c.env, await readPublicAccess(c.env, { fresh: true }))),
+    },
+  ],
+  [
+    "PUT",
+    "/public-access",
+    {
+      auth: ADMIN,
+      handler: async (c) => {
+        const grants = parsePublicAccessBody(c.body);
+        const issues = await replacePublicGrants(
+          c.env,
+          grants,
+          parseResolveMigrationIssues(c.body),
+        );
+        return ok(await writtenPublicAccessView(c.env, grants, issues));
+      },
+    },
+  ],
+  [
+    "DELETE",
+    "/public-access",
+    {
+      auth: ADMIN,
+      handler: async (c) => {
+        const issues = await replacePublicGrants(c.env, [], []);
+        return ok({ grants: [], dependencies: [], migrationIssues: issues });
+      },
+    },
+  ],
+  [
+    "GET",
+    "/public-repositories",
+    {
+      auth: ADMIN,
+      handler: async (c) =>
+        ok({ repositories: await readPublicRepositories(c.env, { fresh: true }) }),
+    },
+  ],
+  [
+    "POST",
+    "/public-repositories",
+    {
+      auth: ADMIN,
+      handler: async (c) => {
+        const repository = await createPublicRepository(c.env, c.body, new URL(c.publicUrl).host);
+        return created({
+          repository,
+          dependencies: await repositoryDependencies(c.env, repository),
+        });
+      },
+    },
+  ],
+  [
+    "GET",
+    "/public-repositories/:id",
+    {
+      auth: ADMIN,
+      handler: async (c) => {
+        const repository = await requireRepository(c.env, p(c, "id"));
+        return ok({ repository, dependencies: await repositoryDependencies(c.env, repository) });
+      },
+    },
+  ],
+  [
+    "PATCH",
+    "/public-repositories/:id",
+    {
+      auth: ADMIN,
+      handler: async (c) => {
+        const repositories = await readPublicRepositories(c.env, { fresh: true });
+        const current = repositories.find((r) => r.id === p(c, "id"));
+        if (current === undefined) {
+          throw new ValidationError("not_found", "Public repository not found.");
+        }
+        const repository = parseRepositoryBody(
+          c.body,
+          repositories,
+          new URL(c.publicUrl).host,
+          current,
+        );
+        await writePublicRepositories(
+          c.env,
+          repositories.map((r) => (r.id === repository.id ? repository : r)),
+        );
+        return ok({ repository, dependencies: await repositoryDependencies(c.env, repository) });
+      },
+    },
+  ],
+  [
+    "DELETE",
+    "/public-repositories/:id",
+    {
+      auth: ADMIN,
+      handler: async (c) => {
+        const repositories = await readPublicRepositories(c.env, { fresh: true });
+        const id = p(c, "id");
+        if (!repositories.some((r) => r.id === id)) {
+          throw new ValidationError("not_found", "Public repository not found.");
+        }
+        await writePublicRepositories(
+          c.env,
+          repositories.filter((r) => r.id !== id),
+        );
+        return ok({ id, deleted: true });
+      },
+    },
+  ],
+  [
+    "GET",
+    "/credentials",
+    { auth: ADMIN, handler: async (c) => ok(await listCredentialViews(c.env)) },
+  ],
+  [
+    "POST",
+    "/credentials",
+    {
+      auth: ADMIN,
+      handler: async (c) => created(await createCredential(c.env, c.body, c.now)),
+    },
+  ],
+  [
+    "GET",
+    "/credentials/:project",
+    { auth: ADMIN, handler: async (c) => ok(await readCredentialView(c.env, p(c, "project"))) },
+  ],
+  [
+    "PATCH",
+    "/credentials/:project",
+    {
+      auth: ADMIN,
+      handler: async (c) => ok(await updateGrants(c.env, p(c, "project"), c.body)),
+    },
+  ],
+  [
+    "DELETE",
+    "/credentials/:project",
+    { auth: ADMIN, handler: async (c) => ok(await removeCredential(c.env, p(c, "project"))) },
+  ],
+];
+
+/** The `410 gone` of a retired `/api/v1` route (docs/api.md 1.1): the concrete path, no query. */
+function gone(c: ApiContext): never {
+  const path = new URL(c.request.url).pathname;
+  const replacement = `${API_PREFIX_V2}${apiRest(path) ?? ""}`;
+  throw new ValidationError(
+    "gone",
+    `\`${c.request.method} ${path}\` moved to \`${replacement}\` in Worker 0.6.0.`,
+    { replacement },
+  );
+}
+
 const routes = new Router<ApiRoute>()
   .add("GET", "/api/v1/version", {
     auth: "none",
     handler: () =>
-      ok({ version: VERSION, minClientVersion: MIN_CLIENT_VERSION, schemaVersion: SCHEMA_VERSION }),
+      ok({
+        version: VERSION,
+        minClientVersion: MIN_CLIENT_VERSION,
+        schemaVersion: SCHEMA_VERSION,
+        apiVersions: ["v1", "v2"],
+      }),
   })
   .add("GET", "/api/v1/whoami", {
     auth: "any",
@@ -283,84 +486,9 @@ const routes = new Router<ApiRoute>()
       return ok({ accepted: true });
     },
   })
-  .add("GET", "/api/v1/public-access", {
-    auth: ADMIN,
-    handler: async (c) =>
-      ok(await publicAccessView(c.env, await readPublicGrants(c.env, { fresh: true }))),
-  })
-  .add("PUT", "/api/v1/public-access", {
-    auth: ADMIN,
-    handler: async (c) => {
-      const grants = parsePublicAccessBody(c.body);
-      await writePublicGrants(c.env, grants);
-      return ok(await writtenPublicAccessView(c.env, grants));
-    },
-  })
-  .add("DELETE", "/api/v1/public-access", {
-    auth: ADMIN,
-    handler: async (c) => {
-      await writePublicGrants(c.env, []);
-      return ok({ grants: [], dependencies: [] });
-    },
-  })
   .add("POST", "/api/v1/grants/check", {
     auth: ADMIN,
     handler: async (c) => ok(await grantCheck(c.env, c.body)),
-  })
-  .add("GET", "/api/v1/public-repositories", {
-    auth: ADMIN,
-    handler: async (c) =>
-      ok({ repositories: await readPublicRepositories(c.env, { fresh: true }) }),
-  })
-  .add("POST", "/api/v1/public-repositories", {
-    auth: ADMIN,
-    handler: async (c) => {
-      const repository = await createPublicRepository(c.env, c.body, new URL(c.publicUrl).host);
-      return created({ repository, dependencies: await repositoryDependencies(c.env, repository) });
-    },
-  })
-  .add("GET", "/api/v1/public-repositories/:id", {
-    auth: ADMIN,
-    handler: async (c) => {
-      const repository = await requireRepository(c.env, p(c, "id"));
-      return ok({ repository, dependencies: await repositoryDependencies(c.env, repository) });
-    },
-  })
-  .add("PATCH", "/api/v1/public-repositories/:id", {
-    auth: ADMIN,
-    handler: async (c) => {
-      const repositories = await readPublicRepositories(c.env, { fresh: true });
-      const current = repositories.find((r) => r.id === p(c, "id"));
-      if (current === undefined) {
-        throw new ValidationError("not_found", "Public repository not found.");
-      }
-      const repository = parseRepositoryBody(
-        c.body,
-        repositories,
-        new URL(c.publicUrl).host,
-        current,
-      );
-      await writePublicRepositories(
-        c.env,
-        repositories.map((r) => (r.id === repository.id ? repository : r)),
-      );
-      return ok({ repository, dependencies: await repositoryDependencies(c.env, repository) });
-    },
-  })
-  .add("DELETE", "/api/v1/public-repositories/:id", {
-    auth: ADMIN,
-    handler: async (c) => {
-      const repositories = await readPublicRepositories(c.env, { fresh: true });
-      const id = p(c, "id");
-      if (!repositories.some((r) => r.id === id)) {
-        throw new ValidationError("not_found", "Public repository not found.");
-      }
-      await writePublicRepositories(
-        c.env,
-        repositories.filter((r) => r.id !== id),
-      );
-      return ok({ id, deleted: true });
-    },
   })
   .add("POST", "/api/v1/auth/sessions", {
     auth: "none",
@@ -436,26 +564,6 @@ const routes = new Router<ApiRoute>()
     handler: async (c) =>
       ok(await backfillDigests(c.env, p(c, "eco"), p(c, "name"), p(c, "version"))),
   })
-  .add("GET", "/api/v1/credentials", {
-    auth: ADMIN,
-    handler: async (c) => ok(await listCredentialViews(c.env)),
-  })
-  .add("POST", "/api/v1/credentials", {
-    auth: ADMIN,
-    handler: async (c) => created(await createCredential(c.env, c.body, c.now)),
-  })
-  .add("GET", "/api/v1/credentials/:project", {
-    auth: ADMIN,
-    handler: async (c) => ok(await readCredentialView(c.env, p(c, "project"))),
-  })
-  .add("PATCH", "/api/v1/credentials/:project", {
-    auth: ADMIN,
-    handler: async (c) => ok(await updateGrants(c.env, p(c, "project"), c.body)),
-  })
-  .add("DELETE", "/api/v1/credentials/:project", {
-    auth: ADMIN,
-    handler: async (c) => ok(await removeCredential(c.env, p(c, "project"))),
-  })
   .add("POST", "/api/v1/credentials/:project/secrets", {
     auth: ADMIN,
     handler: async (c) => created(await addSecret(c.env, p(c, "project"), c.body, c.now)),
@@ -473,6 +581,11 @@ const routes = new Router<ApiRoute>()
     auth: ADMIN,
     handler: async (c) => ok(await expireSecret(c.env, p(c, "project"), p(c, "id"), c.body, c.now)),
   });
+
+for (const [method, rest, route] of MOVED) {
+  routes.add(method, `${API_PREFIX_V2}${rest}`, route);
+  routes.add(method, `${API_PREFIX}${rest}`, { auth: route.auth, retired: true, handler: gone });
+}
 
 /** Section 3: `400` for a malformed `X-Client-Version`, `426` below the minimum. */
 function checkClientVersion(request: Request): void {
@@ -565,7 +678,7 @@ const ANONYMOUS: Identity = {
   project: "",
   roles: ["read"],
   grants: emptyGrants(),
-  record: { project: "", roles: ["read"], auth: [], grants: emptyGrants() },
+  record: { project: "", roles: ["read"], auth: [], grants: emptyGrants(), migrationIssues: [] },
   entryId: "",
 };
 
@@ -582,7 +695,8 @@ async function dispatch(
   if (match === null) throw new ValidationError("not_found");
   const route = match.value;
 
-  const body = await readBody(request);
+  // A retired route answers `410` whatever the body is.
+  const body = route.retired === true ? {} : await readBody(request);
 
   let identity = ANONYMOUS;
   if (route.auth !== "none") {

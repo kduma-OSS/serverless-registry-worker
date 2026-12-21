@@ -395,7 +395,15 @@ describe("credential storage", () => {
     await env.AUTH.put("unrelated:key", "{}");
 
     expect(await getCredential(env, "store-a")).toEqual(records[1]);
-    expect(await env.AUTH.get("cred:store-a", "json")).toEqual(records[1]);
+    // Stored in the shared grant syntax and marked so; empty issues are not stored.
+    expect(records[1]?.migrationIssues).toEqual([]);
+    expect(await env.AUTH.get("cred:store-a", "json")).toEqual({
+      project: "store-a",
+      roles: ["read"],
+      auth: [],
+      grants: { read: [], publish: [], yank: [], delete: [] },
+      grantSyntax: 2,
+    });
     const listed = (await listCredentials(env)).map((r) => r.project);
     expect(listed.filter((p) => p.startsWith("store-"))).toEqual(["store-a", "store-b", "store-c"]);
 
@@ -416,10 +424,13 @@ describe("credential storage", () => {
         ],
       }),
     );
-    expect((await getCredential(env, "legacy-grants"))?.grants.read).toEqual([
+    // A 0.5.0 record: `^2.0` is translated to the shared syntax (an equivalent translation).
+    const record = await getCredential(env, "legacy-grants");
+    expect(record?.grants.read).toEqual([
       { eco: "npm", package: "@acme/*", versions: "*", transitive: true },
-      { eco: "npm", package: "@acme/sdk", versions: "^2.0", transitive: false },
+      { eco: "npm", package: "@acme/sdk", versions: "2.*", transitive: false },
     ]);
+    expect(record?.migrationIssues).toEqual([]);
     await deleteCredential(env, "legacy-grants");
   });
 
@@ -1051,6 +1062,27 @@ describe("authenticate with gh secrets", () => {
       expect(
         await authenticate(bearer(await signJwt(githubClaims())), authEnv(), deps),
       ).not.toBeNull();
+    });
+
+    it("keeps the migration issues and the grant marker when it pins", async () => {
+      const issue = {
+        id: "read-0",
+        role: "read" as const,
+        status: "unsupported" as const,
+        original: { eco: "composer" as const, package: "acme/c", versions: "!=1.5.0" },
+        result: null,
+        reason: "`!=` cannot be expressed",
+      };
+      await putCredential(env, { ...record, migrationIssues: [issue] });
+      const jwt = await signJwt(githubClaims());
+      expect(await authenticate(bearer(jwt), authEnv(), deps)).not.toBeNull();
+      const raw = (await env.AUTH.get(`cred:${project}`, "json")) as Record<string, unknown>;
+      expect(raw.grantSyntax).toBe(2);
+      expect(raw.migrationIssues).toEqual([issue]);
+      expect(await stored()).toMatchObject({ repository_id: "123456789" });
+      expect((await getCredential(env, project, { fresh: true }))?.migrationIssues).toEqual([
+        issue,
+      ]);
     });
 
     it("never pins with pin_on_first_use false", async () => {

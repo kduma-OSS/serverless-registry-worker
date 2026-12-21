@@ -10,21 +10,121 @@ out breaking changes and changes that require a data migration in their own sect
 
 ### Added
 
-- Unyank: `POST /api/v1/packages/<eco>/<name>/<version>/unyank` reverses a yank. The version is
-  offered again in every index exactly as before the yank, and a generic version accepts
-  appended files again while its append window is open. The `yank` role (within its grants) or
-  `admin` may unyank. The panel shows an "Unyank" button on yanked versions for viewers allowed
-  to unyank them. Browser login has a new `unyank` purpose (`sreg unyank --login`,
-  `sreg login --unyank`) whose token allows only the listed unyanks; a yank token does not allow
-  an unyank, nor the other way round. Existing credentials need no migration.
 - Grant check: `POST /api/v1/grants/check` (admin) analyses a list of grants without saving
   them: how many packages and versions each grant matches, for `read` grants the packages they
   reach explicitly and through dependencies, and non-blocking warnings (a grant that matches
   nothing, a non-transitive grant that leaves a dependency closed, a dependency constraint that
   no stored version satisfies, or only yanked ones do). It writes nothing.
 
+## [0.6.2] - 2026-12-17
+
+### Added
+
+- Maven grants can cover every artifact in descendant groups with `com.acme.*:*`.
+  Use `com.acme:*` for the exact group.
+
 ### Fixed
 
+- Switching between rows and text preserves Maven wildcard packages and their versions.
+  For example, `maven:*:*` keeps `*` in each field.
+
+## [0.6.1] - 2026-12-16
+
+### Fixed
+
+- Gradle can verify cached Maven artifacts and metadata with `HEAD`, including when
+  another repository populated the cache. All seven native feeds now apply the same
+  access checks to `HEAD` and `GET`. Archive and panel downloads redirect to R2 with
+  a signature for the requested method. SwiftPM manifest checks preserve variant
+  links and read only object metadata.
+
+## [0.6.0] - 2026-12-16
+
+### Added
+
+- One version syntax for grants in all seven ecosystems: `*`, `=1.2.3`, `1.*`, `1.2.*`,
+  intervals such as `>=1.2.0 <2.0.0`, and `||` alternatives. Stable releases are matched by
+  default; `@pre` adds the prereleases whose target version is inside a wildcard or interval,
+  `1.2.0-*` and `1.2.0-beta.*` match all prereleases of a release or one channel, and an
+  interval may have a prerelease bound (`>=2.0.0-rc.2 <3.0.0`). Native syntaxes (`^`, `~`,
+  commas, `[1.0,2.0)`, bare versions) are rejected with `400 invalid_request` that names the
+  clause and gives an example (`details`: `role`, `grant`, `clause`, `reason`, `example`).
+  Adapters gain `isPrerelease`, `prereleaseInfo` and `compareGrantVersions`. See `docs/api.md`
+  5.1 and `docs/spec.md` (Grant versions).
+- `/api/v2` for grant management: `/api/v2/credentials`, `/api/v2/credentials/<project>`,
+  `/api/v2/public-access`, `/api/v2/public-repositories` and `/api/v2/public-repositories/<id>`.
+  The shapes are those of 0.5.0 plus `migrationIssues` in every view and
+  `resolveMigrationIssues` on writes; an invalid grant rejects the whole request. The version
+  check and `X-Min-Client-Version` apply to `/api/v2` too.
+- `GET /api/v1/version` answers `apiVersions: ["v1", "v2"]`.
+- Migration issues: grants of 0.5.0 that were narrowed (still active) or could not convert
+  (inactive, taking no part in access) are kept as `migrationIssues` until an admin resolves
+  them. The panel shows a "narrowed by migration" badge and an "Inactive grants (need
+  attention)" section ("Replace", with a "Replace with" versions field, which writes the replacement and drops the issue in one
+  step, and "Remove"), "Mark as
+  reviewed" for narrowed grants, and a "needs attention" indicator on the credentials list and
+  overview, the registries list and each registry heading. The actions are panel form posts
+  (`/admin/credentials/<project>/grant-issues/<id>`, `/admin/public/grant-issues/<id>`,
+  `/admin/public/repositories/<id>/grant-issues/<issue>`) with the admin session and the
+  same-origin check.
+- Grant editors of the panel (credentials, the default public registry, public repositories):
+  hints and placeholders in the shared syntax, a collapsible cheat sheet (syntax table, shorthand
+  examples, the default of `transitive`), a wider versions field, and under each stored grant a
+  plain-English summary of its clauses that is replaced by "Versions edited: save to see what
+  they cover." while the versions are edited. Switching between rows and text keeps full
+  expressions, and every grants list of a form is converted on submit.
+- The error codes `gone` (`410`, with `details.replacement`) and `migration_in_progress`
+  (`503`, `Retry-After: 5`): while a data migration has not finished, every request except
+  `GET /api/v1/version`, the bucket repair (`POST /api/v1/bucket/accept` and
+  `POST /admin/bucket/accept`), the panel's sign-out (`POST /logout`), its sign-in
+  (`POST /login`, `GET` and `POST /login/code`) and `GET /` and `GET /admin/packages`, all five
+  only while a bucket problem exists, and the static files is answered with it, and the hourly cleanup
+  skips its run.
+- Unyank: `POST /api/v1/packages/<eco>/<name>/<version>/unyank` reverses a yank. The version is
+  offered again in every index exactly as before the yank, and a generic version accepts
+  appended files again while its append window is open. The `yank` role (for the packages and
+  versions its `yank` grants cover) or `admin` may unyank. The panel shows an "Unyank" button on yanked versions for viewers allowed
+  to unyank them. Browser login has a new `unyank` purpose (`sreg unyank --login`,
+  `sreg login --unyank`) whose token allows only the listed unyanks; a yank token does not allow
+  an unyank, nor the other way round. Existing credentials need no migration.
+
+### Changed
+
+- Grants are evaluated by the shared syntax in every place that checks them: indexes,
+  downloads, listings, publish, yank, delete, login approvals, public access, public
+  repositories and `include_public`. The native `satisfies` of the adapters stays for
+  dependency constraints (transitive access, "Add to public" analysis) and generic `version=`
+  selectors, and is no longer used for grants. Deleting a whole package still needs a grant
+  that is exactly `*`.
+- "Add to public" translates the dependency constraints into grants of the shared syntax with
+  the adapter and shows, per dependency, the constraints, the grant each becomes (or why it
+  cannot), the missing versions each proposal covers, "already granted" entries, a warning for
+  versions that stay unavailable and a live warning as boxes are ticked. "Add selected"
+  recomputes the proposals on the server and accepts only current proposals (or ones already
+  granted, which are skipped); anything else is `400` "reload the page and select again" and an
+  empty selection is `400`, never a `*` grant. One write adds them (`transitive: false`,
+  `dependency: true`). No add forms are offered while the bucket check fails.
+- A yank, unyank or delete approved with a login token re-checks the credential's current
+  grants when it runs (an unyank against the `yank` grants); an admin still passes.
+- The transitive closure cache key includes the schema version and a hash of the transitive
+  read grants it was computed from, so a changed grant never reads another grant's closure.
+- `GET /api/v1/whoami` lists active grants only, in the shared syntax.
+
+### Fixed
+
+- The grant editor hides stale summaries and migration actions as soon as the package or
+  ecosystem changes. Reverting the edit restores the note. Migration actions also follow
+  the saved version expression and flags when switching between rows and text.
+- Long migration steps renew the lock while they run. A stale run that detects a lost lock
+  or a newer schema stops before recording progress or starting another step.
+- Stored 0.5.0 grants that 0.5.0 evaluated in a way the translation cannot reproduce are
+  reported as `unsupported` with a truthful reason, instead of being translated (which could
+  widen access or be labelled `equivalent` wrongly) or reported as "did not parse in 0.5.0":
+  a NuGet bound with a numeric prerelease identifier above 2^53 - 1 (0.5.0 compared such
+  identifiers inexactly, with `Number()`; an interval that is reversed only after that
+  comparison included) and a Composer prerelease label followed by a number above 2^53 - 1
+  such as `beta9007199254740993` (0.5.0 compared it as text). The "Add to public" proposals
+  built from manifest constraints are not affected.
 - npm names with `_` can share R2 keys (`@a__b/c` and `@a/b__c` both encode to `@a__b__c`).
   `publish/init` now refuses such a name when the keys already hold another package's manifests
   (`400 invalid_request`, without naming the other package), and `publish/commit` checks again.
@@ -64,8 +164,6 @@ out breaking changes and changes that require a data migration in their own sect
   write is best effort on a repeat too.
 - A commit whose file copy fails removes its manifest and rebuilds the package, so a version that
   never finished publishing does not stay in an index another request built meanwhile.
-- A yank, unyank or delete login token is checked against the credential's current grants on
-  every request, so narrowing the grants after an approval takes effect.
 - A yank or unyank that changes nothing writes nothing, and the `updated` time of a package
   never moves backwards when requests overlap, also when one of them removed and re-created the
   package's entry.
@@ -92,6 +190,47 @@ out breaking changes and changes that require a data migration in their own sect
 - The documented `whoami` response of a yank, unyank or delete login token now distinguishes an
   admin approval (`roles` `["admin"]`, `kind` `admin`) from a yank or delete role approval
   (that role, its current grants and `access` with that one key).
+- Data migrations write `schema_version` at most once per second and normally once per run, so an
+  upgrade from schema 3 or 4 to 5 stays within the KV limit of one write per second to the same
+  key instead of risking a `429` and an HTTP 500. Releasing the migration lock is best effort.
+
+### Removed
+
+- The credential, public-access and public-repository operations of `/api/v1` now answer
+  `410 gone` with `details.replacement` (use `/api/v2`). This is a documented exception to the
+  one-minor-release rule for the previous API version (`docs/api.md` 1.1). The secrets of a
+  credential, `whoami`, `version`, login sessions, `github/repository`, `bucket`, `publish` and
+  `packages` stay on `/api/v1`.
+
+### Requires migration
+
+- Data schema version 5: grants are in the shared syntax and records carry `"grantSyntax": 2`
+  once written by 0.6.0. There is no conversion run: versions 4 and 5 have no migration step,
+  the first request after the upgrade writes one key, `schema_version` 5, and no `503` window
+  comes from them (a `503 migration_in_progress` only appears while migrations 1 to 3 run on
+  an installation from before 0.5.0, or while another isolate holds the migration lock).
+  Grants of 0.5.0 are translated every time they are read and never widen access: a converted
+  grant allows only versions the old one allowed, including future ones. This covers the
+  `versions` of stored grants: transitive access follows the dependency constraints in the
+  manifests, evaluated with the current native semantics, which differ from 0.5.0 only for
+  prerelease numbers above 2^53 - 1 (NuGet compares them exactly, so a dependency range can
+  reach a different version set; in Composer such a label no longer parses and reaches
+  nothing); to keep the old set exactly, set `transitive: false` on the affected grants and
+  also grant the dependency versions that should remain accessible (either step alone is not
+  enough). Grants that are narrowed are active with a `migrationIssues` entry; grants without
+  a safe equivalent are inactive and listed for an admin. A record is stored in the new format
+  by its next write (an edit, a secret change, a recorded one-time-code step, the hourly
+  cleanup) and stays byte-identical until then. Nothing is rewritten in the background because
+  KV has no transactions: a background rewrite could put a stale copy over newer data, for
+  example restore a grant an admin had revoked. Restoring 0.5.0 records into 0.6 later is safe
+  and needs no migration. If a migration fails (for example the write quota is used up), the
+  exempt routes are still served and everything else answers `500 internal_error` until a
+  later request succeeds.
+- **Back up the `cred:` keys, `public-access`, `public-repositories` and `schema_version`
+  before upgrading, and do not serve traffic with 0.5 and 0.6 Workers at the same time.** An
+  older Worker cannot read records written by 0.6: roll back only by restoring that backup,
+  deleting the `cred:` keys that are not in it, and deploying 0.5. See `docs/deployment.md`
+  (Upgrading to 0.6.0).
 
 ## [0.5.0] - 2026-11-30
 
@@ -825,7 +964,10 @@ out breaking changes and changes that require a data migration in their own sect
   centred pages hang their card from a fixed distance below the top, and on phones the
   segments of the switch keep their text off the edge.
 
-[Unreleased]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.6.1...v0.6.2
+[0.6.1]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.3.6...v0.4.0
 [0.3.6]: https://github.com/kduma-OSS/serverless-registry-worker/compare/v0.3.5...v0.3.6

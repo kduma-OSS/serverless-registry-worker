@@ -334,7 +334,7 @@ export function checkScopes(
     const adapter = getAdapter(env, scope.eco);
     const allowed =
       adapter !== null &&
-      isAllowed(record.grants.publish, scope.eco, scope.package, scope.version, adapter.satisfies);
+      isAllowed(record.grants.publish, scope.eco, scope.package, scope.version, adapter);
     return { scope, allowed };
   });
 }
@@ -563,7 +563,13 @@ export async function checkPassword(
   if (record === null) {
     // Spend the same time as for a real project.
     await verifyLoginPassword(
-      { project: "", roles: ["read"], grants: emptyGrants(), auth: [dummyLogin()] },
+      {
+        project: "",
+        roles: ["read"],
+        grants: emptyGrants(),
+        auth: [dummyLogin()],
+        migrationIssues: [],
+      },
       input.password,
       now,
     );
