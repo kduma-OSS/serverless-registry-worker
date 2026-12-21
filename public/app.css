@@ -1245,6 +1245,15 @@ th {
   font-size: 0.9rem;
 }
 
+/* Dependency confusion: the residual risk of an ecosystem, above the snippets. */
+.snippet-warning {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  font-size: 0.9rem;
+}
+
 .catalog .snippet {
   margin: 0 0 var(--space-4);
   border: 1px solid var(--border);

@@ -3579,15 +3579,15 @@ least one public grant, 6.24): otherwise every `/public/…` path answers `404 n
 
 ### 13.2 Per protocol
 
-| Protocol | Client configuration (no credentials)                                                    | Differences from the private route                                                                                                        |
-| -------- | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| composer | `repositories: [{ "type": "composer", "url": "<PUBLIC_URL>/public/composer" }]`          | `metadata-url` is `/public/composer/p2/%package%.json`; `available-packages` lists the public packages                                    |
-| npm      | `@<scope>:registry=<PUBLIC_URL>/public/npm/` in `.npmrc`, no `_authToken`                | `GET /public/npm/-/whoami` answers `404`; `GET /public/npm/-/ping` answers `{}`                                                           |
-| cargo    | `[registries.<name>] index = "sparse+<PUBLIC_URL>/public/cargo/index/"`, no token        | `config.json` is `{ "dl": "<PUBLIC_URL>/public/cargo/dl/{crate}/{version}", "api": "<PUBLIC_URL>/public/cargo", "auth-required": false }` |
-| NuGet    | `dotnet nuget add source <PUBLIC_URL>/public/nuget/index.json -n <name>`, no credentials | resources, registrations and search results point under `/public/nuget/`                                                                  |
-| Swift    | `swift package-registry set <PUBLIC_URL>/public/swift --scope <scope>`, no login         | release URLs and `Link` headers point under `/public/swift/`; `POST /public/swift/login` answers `200`                                    |
-| Maven    | a repository with the URL `<PUBLIC_URL>/public/maven` and no `<server>` credentials      | none (`maven-metadata.xml` carries no URLs)                                                                                               |
-| generic  | any HTTP client without `Authorization`; `sreg generic get` without a token (7.4)        | file `url`s point under `/public/generic/`                                                                                                |
+| Protocol | Client configuration (no credentials)                                                                              | Differences from the private route                                                                                                        |
+| -------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| composer | `repositories: [{ "type": "composer", "url": "<PUBLIC_URL>/public/composer", "canonical": true }]`                 | `metadata-url` is `/public/composer/p2/%package%.json`; `available-packages` lists the public packages                                    |
+| npm      | `@<scope>:registry=<PUBLIC_URL>/public/npm/` in `.npmrc`, no `_authToken`                                          | `GET /public/npm/-/whoami` answers `404`; `GET /public/npm/-/ping` answers `{}`                                                           |
+| cargo    | `[registries.<name>] index = "sparse+<PUBLIC_URL>/public/cargo/index/"`, no token                                  | `config.json` is `{ "dl": "<PUBLIC_URL>/public/cargo/dl/{crate}/{version}", "api": "<PUBLIC_URL>/public/cargo", "auth-required": false }` |
+| NuGet    | `nuget.config` with the source `<PUBLIC_URL>/public/nuget/index.json` and a `packageSourceMapping`, no credentials | resources, registrations and search results point under `/public/nuget/`                                                                  |
+| Swift    | `swift package-registry set <PUBLIC_URL>/public/swift --scope <scope>`, no login                                   | release URLs and `Link` headers point under `/public/swift/`; `POST /public/swift/login` answers `200`                                    |
+| Maven    | a repository with the URL `<PUBLIC_URL>/public/maven` and no `<server>` credentials                                | none (`maven-metadata.xml` carries no URLs)                                                                                               |
+| generic  | any HTTP client without `Authorization`; `sreg generic get` without a token (7.4)                                  | file `url`s point under `/public/generic/`                                                                                                |
 
 ### 13.3 Public repositories on their own hosts
 

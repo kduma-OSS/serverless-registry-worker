@@ -17,6 +17,7 @@ import {
 } from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
 import { publicationTime, rfc3339 } from "../../core/time";
+import { listOf, uniqueSorted } from "../warning";
 import {
   archiveFileOf,
   isReadMethod,
@@ -384,7 +385,8 @@ function dependencySnippets(crates: string[], registry: string): Snippet[] {
   const snippets: Snippet[] = [
     {
       title: "Cargo.toml",
-      description: "Depend on the crate from this registry in the project's Cargo.toml.",
+      description:
+        "Depend on the crate from this registry in the project's Cargo.toml; every dependency on a crate from this registry needs the registry key shown, otherwise Cargo resolves the name on crates.io.",
       filename: "Cargo.toml",
       language: "toml",
       body: `[dependencies]\n${dependencyLines}`,
@@ -430,6 +432,20 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     },
     ...dependencySnippets([...packages].sort(), PUBLIC_REGISTRY_NAME),
   ];
+}
+
+/** The crates.io warning for the crates of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const crates = uniqueSorted(packages);
+  if (crates.length === 0) crates.push("my-crate");
+  const many = crates.length > 1;
+  const list = listOf(crates);
+  return (
+    `Crate names are global on crates.io. ` +
+    `A dependency without registry = "${REGISTRY_NAME}" resolves ${list} on crates.io instead of this registry. ` +
+    `Consider publishing a placeholder of ${many ? "each of them" : "it"} on crates.io. ` +
+    `Do not replace crates-io through [source], because this registry does not mirror crates.io.`
+  );
 }
 
 function clientConfig(
@@ -478,7 +494,8 @@ function clientConfig(
     },
     {
       title: "Cargo.toml",
-      description: "Depend on the crates from this registry in the project's Cargo.toml.",
+      description:
+        'Depend on the crates from this registry in the project\'s Cargo.toml; every dependency on a crate from this registry needs registry = "sreg", otherwise Cargo resolves the name on crates.io.',
       filename: "Cargo.toml",
       language: "toml",
       body: `[dependencies]\n${dependencyLines}`,
@@ -528,6 +545,7 @@ export const cargoAdapter: Adapter = {
   fileUrl: (m, _file, publicUrl) => dlUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => dlUrl(publicUrl, m.name, m.version),
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "cargo"),
   validateRange: (constraint) => isValidRange(constraint, "cargo"),

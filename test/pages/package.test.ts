@@ -158,6 +158,17 @@ describe("packagePage", () => {
     );
   });
 
+  it("shows the confusion warning above the snippets, escaped, and only when given", () => {
+    const warning = "Reserve <acme> & co on Packagist.";
+    const page = packagePage(ctx, { view: sdk, snippets, warning });
+    expect(page).toContain(
+      '<p class="snippet-warning">Reserve &lt;acme&gt; &amp; co on Packagist.</p>',
+    );
+    expect(page.indexOf("snippet-warning")).toBeLessThan(page.indexOf("data-copy"));
+    expect(page).not.toContain("<acme>");
+    expect(packagePage(ctx, { view: sdk, snippets })).not.toContain("snippet-warning");
+  });
+
   it("collapses the configuration and describes every snippet", () => {
     const page = packagePage(ctx, { view: sdk, snippets });
     expect(page).toContain(
