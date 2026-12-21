@@ -32,6 +32,8 @@ describe("formGrants", () => {
   });
 });
 
+const pair = (name: string, value: string): [string, string] => [name, value];
+
 describe("credentialForm", () => {
   // The grant rows of one role: each list of the form has its own field names.
   const rowOf = (role: "read" | "publish" | "yank" | "delete"): [string, string][] => [
@@ -244,6 +246,20 @@ describe("credentialForm", () => {
       secret: { type: "key", scope: ["read"] },
     });
     expect(values.scope).toEqual(["read"]);
+  });
+
+  it("sends the group display as posted, only with the read role", () => {
+    const posted = (role: string, display?: string) =>
+      credentialForm(
+        form([["roles", role], ...(display === undefined ? [] : [pair("group_display", display)])]),
+      );
+    expect(posted("read", "simplified").body.group_display).toBe("simplified");
+    expect(posted("read", "simplified").values.groupDisplay).toBe("simplified");
+    // The API refuses an unknown value; the form then shows the default.
+    expect(posted("read", "odd").body.group_display).toBe("odd");
+    expect(posted("read", "odd").values.groupDisplay).toBe("full");
+    expect(posted("read").body).not.toHaveProperty("group_display");
+    expect(posted("publish", "off").body).not.toHaveProperty("group_display");
   });
 
   it("scopes a login as first secret of read + publish too, and sends no scope for none", () => {

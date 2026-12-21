@@ -6,6 +6,7 @@
  * entry point of each ecosystem present; every package page has the exact configuration.
  */
 
+import type { GroupDisplay, PackageGroups } from "../core/groups";
 import type { PackageSummary } from "../core/packages";
 import { ecosystemsOf, packageList } from "./consumer";
 import { markup } from "./html";
@@ -19,12 +20,18 @@ export interface PublicSiteData {
   packages: readonly PackageSummary[];
   /** The base of its entry points: `https://<host>` or `<PUBLIC_URL>/public`. */
   base: string;
+  /** The package groups and how much of them the registry shows; a plain list without. */
+  groups?: { state: PackageGroups; display: GroupDisplay };
+}
+
+/** The packages its list names: those public only as dependencies of others are left out. */
+export function sitePackages(packages: readonly PackageSummary[]): PackageSummary[] {
+  return packages.filter((p) => p.dependency !== true);
 }
 
 /** `GET /` of a public repository's host, and `GET /packages` of the default registry. */
 export function publicSitePage(ctx: PageContext, data: PublicSiteData): string {
-  // Packages made public as dependencies of others are listed under those packages only.
-  const packages = data.packages.filter((p) => p.dependency !== true);
+  const packages = sitePackages(data.packages);
   const ecosystems = ecosystemsOf(packages).map((e) => e.eco);
   const content =
     packages.length === 0
@@ -34,7 +41,11 @@ export function publicSitePage(ctx: PageContext, data: PublicSiteData): string {
 <p class="hint">Point your package manager at the entry point of its ecosystem; no token is needed. Each package page has the exact configuration.</p>
 ${entryPointsTable(ecosystems, data.base)}
 </details>
-${packageList(packages, "", undefined, { noPublicBadges: true, noLead: true })}`;
+${packageList(packages, "", undefined, {
+  noPublicBadges: true,
+  noLead: true,
+  ...(data.groups === undefined ? {} : { groups: data.groups.state, display: data.groups.display }),
+})}`;
   return layout(
     ctx,
     data.name,

@@ -9,6 +9,7 @@ import type { Eco } from "../adapters/types";
 import type { Env } from "../env";
 import { tokenPrefix } from "./config";
 import { ValidationError } from "./errors";
+import { isGroupDisplay, type GroupDisplay } from "./groups";
 import { ghRepoCandidates, syncGhRepoIndex } from "./ghindex";
 import { IsolateCache } from "./isolatecache";
 import { normalizeGrant, type Grant } from "./grants";
@@ -277,6 +278,11 @@ export interface CredentialRecord {
    */
   include_public?: boolean;
   /**
+   * How much of the package groups its package list shows; stored only when it is not `full`, and
+   * only with the `read` role. A record without it reads as `full`.
+   */
+  group_display?: GroupDisplay;
+  /**
    * 0.5.0 grants the migration narrowed or could not translate (docs/spec.md, "Grants"): always
    * an array after a read, stored only when non-empty. Inactive (`unsupported`) grants live only
    * here and authorize nothing.
@@ -312,6 +318,8 @@ export interface Credential {
   delete_grants: Grant[];
   /** Whether it reads with the public grants too; `false` without the `read` role. */
   include_public: boolean;
+  /** How much of the package groups its package list shows; `off` without the `read` role. */
+  group_display: GroupDisplay;
   /** 0.5.0 grants migration narrowed or could not translate (docs/api.md 5.4); `/api/v2` only. */
   migrationIssues: MigrationIssue[];
 }
@@ -411,6 +419,9 @@ function upgradeRecord(value: unknown): CredentialRecord | null {
         delete: del as Grant[],
       },
       ...(value.include_public === true ? { include_public: true } : {}),
+      ...(isGroupDisplay(value.group_display) && value.group_display !== "full"
+        ? { group_display: value.group_display }
+        : {}),
       migrationIssues: readMigrationIssues(value.migrationIssues),
     };
   }
@@ -656,8 +667,16 @@ export async function toCredential(record: CredentialRecord): Promise<Credential
     yank_grants: grantsFor(record.roles, record.grants, "yank"),
     delete_grants: grantsFor(record.roles, record.grants, "delete"),
     include_public: includesPublicGrants(record),
+    group_display: groupDisplayOf(record),
     migrationIssues: record.migrationIssues,
   };
+}
+
+/** How much of the package groups a credential's list shows: `full` by default, `off` without `read`. */
+export function groupDisplayOf(
+  record: Pick<CredentialRecord, "roles" | "group_display">,
+): GroupDisplay {
+  return record.roles.includes("read") ? (record.group_display ?? "full") : "off";
 }
 
 /** Whether a credential reads with the public grants too: the flag, with the `read` role. */
