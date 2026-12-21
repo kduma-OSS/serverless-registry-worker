@@ -11,14 +11,8 @@
  */
 
 import type { Eco } from "../adapters/types";
-import {
-  childrenOf,
-  groupOf,
-  isPackageHidden,
-  packageGroupKey,
-  type Group,
-  type PackageGroups,
-} from "../core/groups";
+import { groupTree, type GroupNode, type GroupTree } from "../core/groupTree";
+import { isPackageHidden, packageGroupKey, type PackageGroups } from "../core/groups";
 import type { PackageSummary } from "../core/packages";
 import { sortPackages } from "../core/sort";
 import { ECO_NAMES, ecoBadge, packageHref, plural } from "./catalog";
@@ -162,76 +156,18 @@ export const UNGROUPED = "_";
 /** The group filter's id of the "Public packages" section (not a group id: groups are random). */
 export const PUBLIC_SECTION = "~public";
 
-/** A group with the packages in it and its subgroups, for rendering. */
-interface GroupNode {
-  group: Group;
-  /** The ids from the top group down to this one. */
-  chain: string[];
-  /** The packages directly in the group, sorted. */
-  packages: PackageSummary[];
-  children: GroupNode[];
-  /** The packages in the group and below. */
-  total: number;
-}
-
-/** What a group's own visibility changes in its section. */
-function isCollapsed(node: GroupNode): boolean {
-  return node.group.visibility === "collapsed";
-}
-
-/** The packages split by group; `null` when the list should not be grouped. */
-interface Grouped {
-  ungrouped: PackageSummary[];
-  roots: GroupNode[];
-}
-
-function grouped(
-  state: PackageGroups | undefined,
-  sorted: readonly PackageSummary[],
-  keepEmpty: boolean,
-  showHidden: boolean,
-): Grouped | null {
-  if (state === undefined || state.groups.length === 0) return null;
-  const direct = new Map<string, PackageSummary[]>();
-  const ungrouped: PackageSummary[] = [];
-  for (const view of sorted) {
-    const id = groupOf(state, view.eco, view.name);
-    if (id === null) {
-      ungrouped.push(view);
-      continue;
-    }
-    const list = direct.get(id) ?? [];
-    list.push(view);
-    direct.set(id, list);
-  }
-  const build = (parent: string | null, above: string[]): GroupNode[] =>
-    childrenOf(state, parent).flatMap((group) => {
-      // A hidden group is left out with everything in it (its packages were left out of the list).
-      if (group.visibility === "hidden" && !showHidden) return [];
-      const chain = [...above, group.id];
-      const children = build(group.id, chain);
-      const packages = direct.get(group.id) ?? [];
-      const total = packages.length + children.reduce((sum, c) => sum + c.total, 0);
-      return total === 0 && !keepEmpty ? [] : [{ group, chain, packages, children, total }];
-    });
-  const roots = build(null, []);
-  if (!keepEmpty && roots.length === 0) return null;
-  return { ungrouped, roots };
-}
-
 /** The entries of the group selector: "Ungrouped", then every group with packages in tree order. */
-function groupChoicesOf(split: Grouped): FilterChoice[] {
+function groupChoicesOf(split: GroupTree<PackageSummary>): FilterChoice[] {
   const choices: FilterChoice[] = [];
   if (split.ungrouped.length > 0) {
     choices.push({ value: UNGROUPED, label: "Ungrouped", count: split.ungrouped.length, depth: 1 });
   }
-  const walk = (nodes: readonly GroupNode[]): void => {
+  const walk = (nodes: readonly GroupNode<PackageSummary>[]): void => {
     for (const node of nodes) {
       if (node.total > 0) {
         choices.push({
-          value: node.group.id,
-          label:
-            node.group.visibility === "hidden" ? `${node.group.name} (hidden)` : node.group.name,
+          value: node.id,
+          label: node.hidden ? `${node.name} (hidden)` : node.name,
           count: node.total,
           depth: node.chain.length,
         });
@@ -245,7 +181,7 @@ function groupChoicesOf(split: Grouped): FilterChoice[] {
 
 /** `<details>` of one group: its name and number of packages, its rows, then its subgroups. */
 function groupSection(
-  node: GroupNode,
+  node: GroupNode<PackageSummary>,
   rowOf: (view: PackageSummary, chain: string[]) => SafeHtml,
 ): SafeHtml {
   const rows =
@@ -264,12 +200,9 @@ ${node.children.map((child) => groupSection(child, rowOf))}
     node.total === 0
       ? markup`<p class="pkg-group-empty hint">No packages in this group yet.</p>`
       : "";
-  const flag =
-    node.group.visibility === "hidden"
-      ? markup` <span class="badge pkg-group-flag">hidden</span>`
-      : "";
-  return markup`<details class="pkg-group" id="group-${node.group.id}"${isCollapsed(node) ? "" : " open"} data-group-section>
-<summary><span class="pkg-group-name">${node.group.name}</span> <span class="pkg-group-count">${node.total}</span>${flag}</summary>
+  const flag = node.hidden ? markup` <span class="badge pkg-group-flag">hidden</span>` : "";
+  return markup`<details class="pkg-group" id="group-${node.id}"${node.collapsed ? "" : " open"} data-group-section>
+<summary><span class="pkg-group-name">${node.name}</span> <span class="pkg-group-count">${node.total}</span>${flag}</summary>
 ${rows}${nested}${empty}
 </details>`;
 }
@@ -331,7 +264,10 @@ export function packageList(
   const badges = options.noPublicBadges !== true;
   const rowActions = organize === undefined ? actions : undefined;
   const select = organize !== undefined;
-  const split = grouped(state, sorted, options.keepEmptyGroups === true, showHidden);
+  const split =
+    state === undefined
+      ? null
+      : groupTree(state, sorted, { keepEmpty: options.keepEmptyGroups === true, showHidden });
   let list: SafeHtml;
   let choices: FilterChoice[] = [];
   // Packages a consumer sees only because they are public: apart, after its own.
@@ -346,7 +282,7 @@ export function packageList(
 ${publicOnly.map((view) => row(view, rowActions, [PUBLIC_SECTION], select, badges))}
 </ul>
 </details>`;
-  if (split === null || options.groups === undefined) {
+  if (split === null) {
     list =
       publicSection === ""
         ? markup`<ul class="pkg-list" data-pkg-list>
