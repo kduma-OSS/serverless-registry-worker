@@ -5,7 +5,7 @@
  * membership of a version, its yank and the manual tags exist nowhere else.
  */
 
-import type { Adapter } from "../../adapters/types";
+import type { Adapter, VersionKind } from "../../adapters/types";
 import { ValidationError } from "../errors";
 import { parseTimestamp } from "../time";
 import { isGeneration, isVersionPart, type ObjectRef, parseObjectRef, stateKey } from "./keys";
@@ -28,7 +28,7 @@ export interface RepoContext {
   concurrency: number;
 }
 
-export type VersionKind = "image" | "untagged" | "referrer";
+export type { VersionKind };
 
 export interface LiveVersion {
   /** The commit attempt whose manifest is the live one. */

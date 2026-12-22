@@ -365,12 +365,35 @@ export interface Dependency {
 }
 
 /**
+ * What a version of a repository is (docs/spec.md, "OCI module"): one with a name of its own, one
+ * without, or an artifact attached to another manifest.
+ */
+export type VersionKind = "image" | "untagged" | "referrer";
+
+/** What {@link RepositorySupport.prepare} makes of a declaration. */
+export interface PreparedPublish {
+  /** Every file has one of the roles `manifest`, `config` and `layer`; `published` is empty. */
+  manifest: Manifest;
+  kind: VersionKind;
+  /** Manual tags to point at the version. */
+  tags: string[];
+  /** Digest of the manifest a referrer refers to. */
+  subject?: string;
+  root: { digest: string; mediaType: string; size: number };
+  /** By file name. */
+  mediaTypes: Record<string, string>;
+}
+
+/**
  * What an ecosystem whose versions share objects provides (docs/spec.md, "OCI module"). Its
- * packages are repositories: the kernel stores them through `src/core/repository/`.
+ * packages are repositories: the kernel stores them through `src/core/repository/`, and
+ * publishes them with `prepare` instead of {@link Adapter.parseManifest}.
  */
 export interface RepositorySupport {
   /** How many files a version may have, and how many of them may be manifests. */
   limits: { files: number; manifests: number };
+  /** Validates what the CLI sent in `init`; rejects with a `ValidationError`. */
+  prepare(input: PublishInit): Promise<PreparedPublish>;
 }
 
 /** One ecosystem module (`src/adapters/<eco>/index.ts`). */
