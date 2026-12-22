@@ -161,7 +161,7 @@ async function saveScan(c: RepoContext, scan: Scan): Promise<void> {
 }
 
 /** Whether a version is still live with the generation whose manifest could not be read. */
-async function isStillLive(c: RepoContext, version: string, gen: string): Promise<boolean> {
+export async function isStillLive(c: RepoContext, version: string, gen: string): Promise<boolean> {
   const { state } = await readState(c);
   return state !== null && entryOf(state.versions, version)?.gen === gen;
 }

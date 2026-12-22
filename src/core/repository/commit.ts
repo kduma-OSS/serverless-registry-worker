@@ -79,6 +79,12 @@ export type Hasher = (body: ReadableStream) => Promise<string>;
 
 export interface CommitInput {
   readonly uploadId: string;
+  /**
+   * The epoch that the state had at `init`. A commit in another one is refused: the repository
+   * was deleted in the meantime, and a purge that has not ended yet may still remove any object
+   * that was stored before. Not checked when absent.
+   */
+  readonly epoch?: string;
   /** Name, version, files (each with a role), publication time and `native` of the version. */
   readonly manifest: Manifest;
   readonly kind: VersionKind;
@@ -150,6 +156,12 @@ function checkState(state: RepositoryState | null, input: CommitInput): void {
     tags: input.tags,
     mayMoveTag: (tag, holder) => input.mayMoveTag(tag, holder),
   });
+  if (input.epoch !== undefined && state?.epoch !== input.epoch) {
+    throw new ValidationError(
+      "upload_stale",
+      "The repository was deleted after this upload began; start the publish again.",
+    );
+  }
 }
 
 /** Compares a stored object with the declaration of a file. */

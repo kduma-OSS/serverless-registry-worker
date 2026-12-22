@@ -39,6 +39,8 @@ import { entryOf, type RepoContext } from "./state";
 
 /** `StagingMeta.repository`: what `commit` needs besides the declaration. */
 interface StagedPublish extends Omit<PreparedPublish, "manifest"> {
+  /** That of the state document; the upload cannot be committed in another one. */
+  epoch: string;
   /** Names of the files the caller was told not to upload. */
   present: string[];
   /** By file name: an object that a live version had at `init`, in the caller's scope or not. */
@@ -55,6 +57,7 @@ function stagedPublish(meta: StagingMeta): StagedPublish {
   const complete =
     staged !== undefined &&
     typeof staged.kind === "string" &&
+    typeof staged.epoch === "string" &&
     Array.isArray(staged.tags) &&
     Array.isArray(staged.present) &&
     [staged.root, staged.mediaTypes, staged.existing].every(isRecord);
@@ -94,7 +97,7 @@ export async function initRepository(
   });
   // Here rather than at the first commit, which writes the document itself: R2 accepts about one
   // write per second to a key.
-  if (state === null) await ensureState(c);
+  const epoch = state?.epoch ?? (await ensureState(c));
   const choices = await mapLimit(c.concurrency, files, async (file): Promise<Choice> => {
     const unknown: Choice = { name: file.name, holder: null, present: false };
     if (state === null) return unknown;
@@ -114,6 +117,7 @@ export async function initRepository(
   const expires = rfc3339(new Date(now.getTime() + UPLOAD_TTL_SECONDS * 1000));
   const staged: StagedPublish = {
     ...prepared,
+    epoch,
     present,
     existing: Object.fromEntries(
       choices.flatMap(({ name: file, holder }) =>
@@ -191,7 +195,7 @@ export async function commitRepository(
 ): Promise<CommitResponse> {
   const { name, version, files } = meta;
   requireGrant(identity, adapter, meta);
-  const { kind, tags, subject, root, mediaTypes, present, existing } = stagedPublish(meta);
+  const { epoch, kind, tags, subject, root, mediaTypes, present, existing } = stagedPublish(meta);
   const manifest: Manifest = {
     eco: adapter.eco,
     name,
@@ -216,6 +220,7 @@ export async function commitRepository(
   await ensureState(c);
   const live = await commitGeneration(c, {
     uploadId,
+    epoch,
     manifest,
     kind,
     root,

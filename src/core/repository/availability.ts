@@ -39,10 +39,16 @@ export async function readAvailableState(c: RepoContext): Promise<RepositoryStat
   return created;
 }
 
-/** Creates the state document of a new repository; throws `repository_unavailable`, too. */
-export async function ensureState(c: RepoContext): Promise<void> {
-  if ((await readAvailableState(c)) !== null) return;
-  await mutateState<null>(c, async (state): Promise<Plan<null>> =>
-    state === null ? { write: emptyState(c.newId()), result: null } : { keep: null },
-  );
+/**
+ * Creates the state document of a new repository; throws `repository_unavailable`, too. Returns
+ * the epoch of the document, created or not.
+ */
+export async function ensureState(c: RepoContext): Promise<string> {
+  const known = await readAvailableState(c);
+  if (known !== null) return known.epoch;
+  return mutateState<string>(c, async (state): Promise<Plan<string>> => {
+    if (state !== null) return { keep: state.epoch };
+    const write = emptyState(c.newId());
+    return { write, result: write.epoch };
+  });
 }

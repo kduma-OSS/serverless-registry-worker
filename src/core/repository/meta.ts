@@ -10,9 +10,12 @@ const ROUNDS = 5;
 
 type Description = Required<Pick<PackageMetaEntry, "versions" | "names" | "latestYanked">>;
 
-/** What the entry says about the versions, lowest first; `null` when there are none. */
+/**
+ * What the entry says about the versions, lowest first; `null` when there are none, or none any
+ * more because the repository is being deleted.
+ */
 function describe(adapter: Adapter, state: RepositoryState | null): Description | null {
-  if (state === null) return null;
+  if (state === null || state.purge !== undefined) return null;
   const names = Object.keys(state.versions).sort((a, b) => adapter.compareVersions(a, b));
   const newest = names.at(-1);
   if (newest === undefined) return null;

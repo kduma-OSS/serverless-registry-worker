@@ -719,8 +719,6 @@ describe("the operations that work on manifests", () => {
     for (const [method, path] of [
       ["POST", `${base}/1.0.0/backfill-digests`],
       ["POST", `${base}/reindex`],
-      ["DELETE", `${base}/1.0.0`],
-      ["DELETE", base],
     ] as const) {
       const response = await call(method, path, { token: admin });
       expect(response.status, `${method} ${path}`).toBe(501);

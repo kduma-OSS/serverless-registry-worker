@@ -49,7 +49,11 @@ import { validateGrants } from "./grants";
 import { planIssueAction, type IssueAction } from "./grantIssues";
 import { parseResolveMigrationIssues, reconcileMigrationIssues } from "./grantStorage";
 import { ownsManifest } from "./identity";
-import { yankRepositoryVersion } from "./repository/operations";
+import {
+  deleteRepository,
+  deleteRepositoryVersion,
+  yankRepositoryVersion,
+} from "./repository/operations";
 import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
 import {
   deleteVersion as deleteVersionObjects,
@@ -271,9 +275,12 @@ export async function deleteVersion(
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string; version: string; deleted: true }> {
   const adapter = requireAdapter(env, eco);
-  refuseRepository(adapter);
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    await deleteRepositoryVersion(env, { adapter, name, now, publicUrl }, version);
+    return { eco: adapter.eco, name, version, deleted: true };
+  }
   const manifest = await readManifest(env, adapter.eco, name, version);
   if (manifest === null || !ownsManifest(adapter, name, manifest, version)) {
     throw notFound("Version not found.");
@@ -313,8 +320,11 @@ export async function deletePackage(
   now: Date,
 ): Promise<{ eco: Eco; name: string; deletedVersions: string[] }> {
   const adapter = requireAdapter(env, eco);
-  refuseRepository(adapter);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    const deletedVersions = await deleteRepository(env, { adapter, name, now, publicUrl });
+    return { eco: adapter.eco, name, deletedVersions };
+  }
   // Another package may share the keys (`@a/b__c`, `@a__b/c`): only this package's own
   // manifests are deleted, and the other's versions and files stay. A pure alias owns none and
   // has no meta entry, so it is not found.

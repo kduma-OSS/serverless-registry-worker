@@ -51,7 +51,7 @@ function requireVersion(
  * is the result. The write is not repeated: others may have seen it applied and changed the same
  * thing since.
  */
-async function change<T>(
+export async function change<T>(
   c: RepoContext,
   plan: (state: RepositoryState | null) => Promise<Plan<T>>,
   applied: (state: RepositoryState | null) => T | null,

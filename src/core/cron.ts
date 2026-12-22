@@ -11,9 +11,12 @@ import { ADAPTERS } from "../adapters/index";
 import { type Adapter, ECOS, type Manifest } from "../adapters/types";
 import type { Env } from "../env";
 import { getCredential, listCredentials, putCredential, type AuthRecordEntry } from "./auth";
+import { configuredPublicUrl } from "./config";
 import { repositoryContext } from "./repository/context";
 import { type Budget, collect } from "./repository/gc";
 import { REPOSITORY_CURSOR_KEY, repositoryOfStateKey, statePrefix } from "./repository/keys";
+import { settleOrMark } from "./repository/publish";
+import { continuePurge } from "./repository/purge";
 import { recoverUpload } from "./repository/recover";
 import { countingBucket, repairPackages } from "./settle";
 import { syncGhRepoIndex } from "./ghindex";
@@ -25,6 +28,7 @@ import {
   type StagingMeta,
   upgradePackagesMeta,
 } from "./storage";
+import { rfc3339 } from "./time";
 import { isUnreadableRepository, loadVersions } from "./versions";
 
 export type CronEnv = Pick<Env, "AUTH" | "R2_BUCKET" | "ECOSYSTEMS" | "PUBLIC_URL">;
@@ -45,7 +49,7 @@ export interface CleanupResult {
   upgradedPackages: number;
   /** Packages whose rebuild had not settled and was repaired from a marker. */
   repairedPackages: number;
-  /** Objects of repositories deleted by garbage collection. */
+  /** Objects of repositories deleted by garbage collection, or because the repository was. */
   collectedObjects: number;
 }
 
@@ -136,13 +140,14 @@ async function readRepositoryCursor(bucket: R2Bucket): Promise<string | undefine
 }
 
 /**
- * Collects garbage in the repositories that have work, which the custom metadata `work` of
- * their state documents tells. A run starts no further repository once `limit` R2 operations
- * were used; the next one continues after the last repository handled, so that a large one, or
- * one that fails every time, does not keep the others waiting. Returns the objects deleted.
+ * Collects garbage in the repositories that have work, and goes on deleting those whose delete
+ * was interrupted; which ones, the custom metadata `work` of their state documents tells.
+ * A run starts no further repository once `limit` R2 operations were used; the next one
+ * continues after the last repository handled, so that a large one, or one that fails every
+ * time, does not keep the others waiting. Returns the objects deleted.
  */
 export async function collectRepositories(
-  env: Pick<CronEnv, "R2_BUCKET">,
+  env: Pick<CronEnv, "R2_BUCKET" | "PUBLIC_URL">,
   now: Date,
   limit: number = COLLECTION_BUDGET,
 ): Promise<number> {
@@ -191,8 +196,13 @@ export async function collectRepositories(
         handled = true;
         const what = `Garbage collection of ${adapter.eco}/${name}`;
         try {
-          const result = await collect(repositoryContext(bucket, adapter, name, now), budget);
+          const c = repositoryContext(bucket, adapter, name, now);
+          const result = await collect(c, budget);
           deleted += result.deleted;
+          if (result.outcome === "purge") deleted += (await continuePurge(c, budget)).deleted;
+          // The request behind this work may have ended before it changed the package list.
+          const updated = { updated: rfc3339(now), touch: false };
+          await settleOrMark(env, c, updated, configuredPublicUrl(env) ?? "");
           if (result.outcome === "unreadable") {
             logFailure(what, "stopped, the manifest of a live version cannot be read");
           }

@@ -6,9 +6,12 @@ import {
   RECOVERY_BUDGET,
   STAGING_MAX_AGE_MS,
 } from "../../../src/core/cron";
+import { rebuildPackagesMeta } from "../../../src/core/packagesMeta";
 import { REPOSITORY_CURSOR_KEY } from "../../../src/core/repository/keys";
+import { deleteVersion } from "../../../src/core/repository/modify";
+import { beginPurge } from "../../../src/core/repository/purge";
 import { recoverUpload } from "../../../src/core/repository/recover";
-import { stagingMetaKey, writeStagingMeta } from "../../../src/core/storage";
+import { readPackagesMeta, stagingMetaKey, writeStagingMeta } from "../../../src/core/storage";
 import {
   blob,
   type Blob,
@@ -24,6 +27,7 @@ import {
   putBlob,
   recording,
   STATE_KEY,
+  stateOf,
   uploadId,
 } from "../../support/repository";
 
@@ -145,7 +149,8 @@ describe("cleanup of stale uploads to a repository", () => {
     await env.R2_BUCKET.put(`oci/pkg/acme__api/1.1/${STALE}-P0000001.json`, "{}");
     await stage(STALE, 25, ROOT);
     await cleanup(env, NOW);
-    expect(await leftovers(env.R2_BUCKET, [])).toEqual([]);
+    // The run also settled the package list, which the publish of the helper leaves alone.
+    expect(await leftovers(env.R2_BUCKET, [])).toEqual(["left over: _meta/packages.json"]);
   });
 });
 
@@ -185,6 +190,32 @@ describe("collectRepositories", () => {
     expect(await left()).toEqual([true, false, false]);
     expect(await collectRepositories(env, NOW, 1)).toBe(1);
     expect(await left()).toEqual([false, false, false]);
+  });
+
+  it("finishes the delete of a repository, over several runs if need be", async () => {
+    await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);
+    await rebuildPackagesMeta(env, "oci");
+    await beginPurge(context(env.R2_BUCKET));
+    let deleted = 0;
+    let runs = 0;
+    while ((await stateOf(env.R2_BUCKET)).purge !== undefined) {
+      deleted += await collectRepositories(env, NOW, 1);
+      if (++runs > 9) break;
+    }
+    // An index entry, a blob and a manifest; the last run finds nothing and ends it.
+    expect({ deleted, runs }).toEqual({ deleted: 3, runs: 4 });
+    expect((await readPackagesMeta(env)).oci).toEqual({});
+    expect(await keysOf(env.R2_BUCKET, "oci/")).toEqual([STATE_KEY]);
+    expect(errors).toEqual([]);
+  });
+
+  it("corrects the package list after a delete that ended too early", async () => {
+    await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);
+    await publish(env.R2_BUCKET, "1.1", uploadId("B", 48), [ROOT]);
+    await rebuildPackagesMeta(env, "oci");
+    await deleteVersion(context(env.R2_BUCKET), { version: "1.0", allows: () => true });
+    await collectRepositories(env, NOW);
+    expect((await readPackagesMeta(env)).oci[NAME]?.names).toEqual(["1.1"]);
   });
 
   it("goes on after a repository that fails, and says so", async () => {
