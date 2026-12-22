@@ -99,6 +99,24 @@ describe("generation ids", () => {
   });
 });
 
+describe("times", () => {
+  it("decodes the time of an upload and of its objects", () => {
+    const now = new Date("2026-12-22T12:34:56.789Z");
+    const id = newUploadId(now);
+    expect(keys.uploadTime(id)).toBe(now.getTime());
+    expect(keys.objectTime(keys.blobRef(HEX, id))).toBe(now.getTime());
+    expect(keys.objectTime(keys.generationRef("1.0", `${id}-abcd1234`))).toBe(now.getTime());
+    expect(() => keys.uploadTime("x")).toThrow(TypeError);
+    expect(() => keys.objectTime("x")).toThrow(TypeError);
+  });
+
+  it("finds the generation of a key", () => {
+    expect(keys.generationOfKey(keys.generationKey("oci", NAME, "1.0", GEN))).toBe(GEN);
+    expect(keys.generationOfKey("npm/pkg/a/1.0/manifest.json")).toBeNull();
+    expect(keys.generationOfKey(keys.digestEntryKey("oci", NAME, HEX, "1.0", GEN))).toBeNull();
+  });
+});
+
 describe("object references", () => {
   const blob = keys.blobRef(HEX, UPLOAD);
   const generation = keys.generationRef("1.0", GEN);

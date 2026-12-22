@@ -1,0 +1,337 @@
+/**
+ * Publishing a version of a repository: the commit of an upload whose blobs are already in R2
+ * under their final keys. The one write that publishes is that of the state document; everything
+ * written before it is invisible, and is removed again when the commit fails.
+ *
+ * A commit races garbage collection, deletes, tag changes and other commits. What keeps it from
+ * publishing a version with a missing blob: an object disappears only after a state write put it
+ * into `condemned`, and the write that takes it out again raises `swept`. So the state that the
+ * commit's own conditional write is based on tells whether any object it verified earlier can be
+ * gone.
+ */
+
+import type { Manifest, ManifestFile } from "../../adapters/types";
+import { ValidationError } from "../errors";
+import {
+  deleteGeneration,
+  isEntryRole,
+  mapLimit,
+  objectsOf,
+  type StoredGeneration,
+  writeGeneration,
+} from "./entries";
+import {
+  blobRef,
+  generationKey,
+  generationRef,
+  isGenerationOf,
+  newGeneration,
+  objectRefKey,
+  type ObjectRef,
+  parseObjectRef,
+  uploadTime,
+} from "./keys";
+import {
+  AmbiguousWriteError,
+  checkNotPurging,
+  emptyState,
+  entryOf,
+  type LiveVersion,
+  mutateState,
+  nextRevision,
+  type Plan,
+  readState,
+  type RepoContext,
+  type RepositoryState,
+  type VersionKind,
+  withEntries,
+  withEntry,
+  withoutEntry,
+} from "./state";
+
+/**
+ * How long after its `init` an upload can be committed: one hour less than the age at which the
+ * cron recovers it. No version can lose a blob if a commit is still running at that point, but
+ * what a commit writes after its upload was recovered, and does not live to remove, would be
+ * garbage that nothing knows of.
+ */
+export const COMMIT_WINDOW_MS = 23 * 60 * 60 * 1000;
+
+/** An object that `init` found in the index, and the live version that vouched for it. */
+export interface ExistingObject {
+  readonly object: ObjectRef;
+  readonly via: { readonly version: string; readonly gen: string };
+}
+
+/** Where the bytes of a file are; at least one of the two. */
+export interface FileSource {
+  /** Referenced as long as the version that vouched for it is live. */
+  readonly existing?: ExistingObject;
+  /**
+   * Whether the caller uploaded the file itself, to the blob key of this upload. If not, it may
+   * use `existing` only through a version for which {@link CommitInput.mayReference} holds.
+   */
+  readonly uploaded: boolean;
+}
+
+/** Lower-case hex SHA-256 of a stream, which it reads to its end. */
+export type Hasher = (body: ReadableStream) => Promise<string>;
+
+export interface CommitInput {
+  readonly uploadId: string;
+  /** Name, version, files (each with a role), publication time and `native` of the version. */
+  readonly manifest: Manifest;
+  readonly kind: VersionKind;
+  readonly root: { readonly digest: string; readonly mediaType: string; readonly size: number };
+  /** Digest of the manifest a referrer refers to. */
+  readonly subject?: string;
+  /** By file name. */
+  readonly mediaTypes: Readonly<Record<string, string>>;
+  /** By file name. */
+  readonly sources: ReadonlyMap<string, FileSource>;
+  /** Manual tags that point at the version afterwards. */
+  readonly tags: readonly string[];
+  /** Whether a version is in the scope from which the caller may reuse blobs. */
+  mayReference(version: string): boolean;
+  /** Whether the caller may take a tag away from the version it points at now. */
+  mayMoveTag(tag: string, holder: string): boolean;
+  /** Hashes objects for which R2 has no SHA-256; {@link sha256Hex} by default. */
+  readonly hash?: Hasher;
+}
+
+/** The default {@link Hasher}: nothing is buffered. */
+export const sha256Hex: Hasher = async (body) => {
+  const sink = new crypto.DigestStream("SHA-256");
+  await body.pipeTo(sink);
+  return toHex(await sink.digest);
+};
+
+function toHex(buffer: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The live version if an attempt of this upload committed it. */
+function committed(state: RepositoryState | null, input: CommitInput): LiveVersion | null {
+  const live = state === null ? undefined : entryOf(state.versions, input.manifest.version);
+  return live !== undefined && isGenerationOf(live.gen, input.uploadId) ? live : null;
+}
+
+/** The refusals that depend on the state only; checked on every fresh state. */
+function checkState(state: RepositoryState | null, input: CommitInput): void {
+  const { version } = input.manifest;
+  checkNotPurging(state);
+  if (state !== null && entryOf(state.versions, version) !== undefined) {
+    throw new ValidationError("version_exists");
+  }
+  if (state !== null && entryOf(state.tags, version) !== undefined) {
+    throw new ValidationError("tag_conflict", `${version} is a tag of this repository.`);
+  }
+  for (const tag of input.tags) {
+    if (tag === version || (state !== null && entryOf(state.versions, tag) !== undefined)) {
+      throw new ValidationError("tag_conflict", `${tag} is a version of this repository.`);
+    }
+    const holder = state === null ? undefined : entryOf(state.tags, tag);
+    if (holder !== undefined && !input.mayMoveTag(tag, holder.version)) {
+      throw new ValidationError("forbidden", `This credential may not move the tag ${tag}.`);
+    }
+  }
+}
+
+/** Compares a stored object with the declaration of a file. */
+async function verifyObject(
+  c: RepoContext,
+  ref: ObjectRef,
+  file: ManifestFile,
+  hash: Hasher,
+): Promise<"ok" | "missing" | "mismatch"> {
+  const key = objectRefKey(c.adapter.eco, c.name, ref);
+  const head = await c.bucket.head(key);
+  if (head === null) return "missing";
+  if (head.size !== file.size) return "mismatch";
+  let sha256 = head.checksums.sha256 === undefined ? null : toHex(head.checksums.sha256);
+  if (sha256 === null) {
+    const object = await c.bucket.get(key);
+    if (object === null) return "missing";
+    sha256 = await hash(object.body);
+  }
+  return sha256 === file.sha256 ? "ok" : "mismatch";
+}
+
+/** Picks and verifies the object of one file. */
+async function chooseObject(
+  c: RepoContext,
+  state: RepositoryState | null,
+  input: CommitInput,
+  file: ManifestFile,
+): Promise<ObjectRef> {
+  const source = input.sources.get(file.name);
+  const hash = input.hash ?? sha256Hex;
+  const existing = source?.existing;
+  if (state !== null && existing !== undefined) {
+    const { object, via } = existing;
+    const ref = parseObjectRef(object);
+    const usable =
+      ref?.kind === "blob" &&
+      ref.hex === file.sha256 &&
+      entryOf(state.versions, via.version)?.gen === via.gen &&
+      !state.condemned.includes(object) &&
+      (source?.uploaded === true || input.mayReference(via.version));
+    if (usable && (await verifyObject(c, object, file, hash)) === "ok") return object;
+  }
+  if (source?.uploaded !== true) throw new ValidationError("upload_stale");
+
+  const own = blobRef(file.sha256, input.uploadId);
+  if (state?.condemned.includes(own) === true) throw new ValidationError("upload_stale");
+  const found = await verifyObject(c, own, file, hash);
+  if (found === "ok") return own;
+  throw found === "missing"
+    ? new ValidationError("upload_incomplete", `File ${file.name} has not been uploaded.`)
+    : new ValidationError(
+        "upload_mismatch",
+        `The uploaded ${file.name} does not match its declared size or SHA-256.`,
+      );
+}
+
+/** Fails unless every object is still there. Their contents cannot change: keys are write-once. */
+async function requireObjects(c: RepoContext, keys: readonly string[]): Promise<void> {
+  const heads = await mapLimit(c.concurrency, keys, (key) => c.bucket.head(key));
+  if (heads.includes(null)) throw new ValidationError("upload_stale");
+}
+
+/**
+ * Removes what a failed attempt wrote. Only for an attempt whose generation is certainly not
+ * live and never will be. Best effort: the upload's recovery finds what is left.
+ */
+async function withdraw(c: RepoContext, generation: StoredGeneration): Promise<void> {
+  try {
+    await deleteGeneration(c, generation);
+  } catch {
+    // The error of the commit is the one to report.
+  }
+}
+
+/**
+ * Commits an upload and returns the live version. Repeating a commit that succeeded returns the
+ * same version, whatever attempt of the upload published it. Errors: `version_exists`,
+ * `tag_conflict`, `forbidden` (a tag's holder), `upload_incomplete`, `upload_mismatch`,
+ * `upload_stale` (start again from `init`), `rate_limited`. After an {@link AmbiguousWriteError}
+ * or any other error the same commit can be repeated.
+ */
+export async function commitGeneration(c: RepoContext, input: CommitInput): Promise<LiveVersion> {
+  const { uploadId, manifest, root } = input;
+  const { version, files } = manifest;
+  if (manifest.eco !== c.adapter.eco || manifest.name !== c.name) {
+    throw new TypeError("The manifest belongs to another repository.");
+  }
+  for (const { name, role } of files) {
+    if (!isEntryRole(role) || !entryOf(input.mediaTypes, name)) {
+      throw new TypeError(`File ${name} has no role or media type.`);
+    }
+  }
+
+  const { state: first } = await readState(c);
+  const earlier = committed(first, input);
+  if (earlier !== null) return earlier;
+  if (c.now.getTime() >= uploadTime(uploadId) + COMMIT_WINDOW_MS) {
+    throw new ValidationError("upload_stale", "This upload has expired; start the publish again.");
+  }
+  checkState(first, input);
+
+  const chosen = await mapLimit(c.concurrency, files, (file) =>
+    chooseObject(c, first, input, file),
+  );
+  /** Nothing that left `condemned` up to this revision can be one of our objects. */
+  let verified = first?.revision ?? 0;
+
+  const gen = newGeneration(uploadId, () => c.newId());
+  const generation: StoredGeneration = {
+    ...manifest,
+    yanked: false,
+    gen,
+    objects: Object.fromEntries(files.map(({ name }, i) => [name, chosen[i] as ObjectRef])),
+    mediaTypes: Object.fromEntries(
+      files.map(({ name }) => [name, entryOf(input.mediaTypes, name) as string]),
+    ),
+  };
+  const objects = objectsOf(generation);
+  const unused = [
+    ...new Set(
+      files
+        .filter(({ name }) => input.sources.get(name)?.uploaded === true)
+        .map(({ sha256 }) => blobRef(sha256, uploadId)),
+    ),
+  ].filter((ref) => !objects.includes(ref));
+  const live: LiveVersion = {
+    gen,
+    kind: input.kind,
+    digest: root.digest,
+    mediaType: root.mediaType,
+    size: root.size,
+    published: manifest.published,
+    ...(input.subject === undefined ? {} : { subject: input.subject }),
+  };
+
+  const plan = async (state: RepositoryState | null): Promise<Plan<LiveVersion>> => {
+    const winner = committed(state, input);
+    if (winner !== null) return { keep: winner };
+    checkState(state, input);
+    const base = state ?? emptyState(c.newId());
+    const condemned = new Set(base.condemned);
+    const needed = [...objects, generationRef(version, gen)];
+    if (needed.some((ref) => condemned.has(ref))) throw new ValidationError("upload_stale");
+    if (base.swept > verified) {
+      await requireObjects(c, [
+        ...objects.map((ref) => objectRefKey(c.adapter.eco, c.name, ref)),
+        generationKey(c.adapter.eco, c.name, version, gen),
+      ]);
+      verified = base.revision;
+    }
+
+    return {
+      write: {
+        ...base,
+        versions: withEntry(base.versions, version, live),
+        tags: withEntries(base.tags, input.tags, { version, digest: root.digest }),
+        candidates: withEntries(
+          withoutEntry(base.candidates, ...objects),
+          unused.filter((ref) => !condemned.has(ref)),
+          nextRevision(state),
+        ),
+      },
+      result: live,
+    };
+  };
+
+  let winner: LiveVersion;
+  try {
+    await writeGeneration(c, generation);
+    winner = await mutateState(c, plan);
+  } catch (e) {
+    const known = e instanceof AmbiguousWriteError ? await outcomeOf(c, input, e) : "failed";
+    if (known === "unknown") throw e;
+    if (known === "failed") {
+      await withdraw(c, generation);
+      throw e;
+    }
+    winner = known;
+  }
+  // Another attempt of the same upload, e.g. a repeated request, was faster.
+  if (winner.gen !== gen) await withdraw(c, generation);
+  return winner;
+}
+
+/** What became of a state write that gave no definite answer. */
+async function outcomeOf(
+  c: RepoContext,
+  input: CommitInput,
+  error: AmbiguousWriteError,
+): Promise<LiveVersion | "failed" | "unknown"> {
+  try {
+    const { state, etag } = await readState(c);
+    const live = committed(state, input);
+    if (live !== null) return live;
+    return etag === error.baseEtag ? "unknown" : "failed";
+  } catch {
+    return "unknown";
+  }
+}

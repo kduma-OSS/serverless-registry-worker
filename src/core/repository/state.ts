@@ -135,6 +135,13 @@ export function hasPendingWork(state: RepositoryState): boolean {
   );
 }
 
+/** Refuses a change while the whole repository is being deleted. */
+export function checkNotPurging(state: RepositoryState | null): void {
+  if (state?.purge !== undefined) {
+    throw new ValidationError("rate_limited", "The repository is being deleted; try again later.");
+  }
+}
+
 /** A record without a prototype, so that no key is ever inherited. */
 function record<T>(entries: Iterable<readonly [string, T]>): Record<string, T> {
   const result = Object.create(null) as Record<string, T>;
@@ -153,8 +160,17 @@ export function withEntry<T>(
   key: string,
   value: T,
 ): Record<string, T> {
+  return withEntries(from, [key], value);
+}
+
+/** A copy of a record in which all of the keys have the same value. */
+export function withEntries<T>(
+  from: Readonly<Record<string, T>>,
+  keys: readonly string[],
+  value: T,
+): Record<string, T> {
   const result = record(Object.entries(from));
-  result[key] = value;
+  for (const key of keys) result[key] = value;
   return result;
 }
 

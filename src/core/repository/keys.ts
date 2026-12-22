@@ -68,6 +68,16 @@ export function isGenerationOf(gen: string, uploadId: string): boolean {
   return isGeneration(gen) && gen.slice(0, -RANDOM_LENGTH - 1) === uploadId;
 }
 
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** When an upload began, in milliseconds: the time part of its id, a ULID. */
+export function uploadTime(uploadId: string): number {
+  return [...uploadIdPart(uploadId).slice(0, 10)].reduce(
+    (time, char) => time * 32 + CROCKFORD.indexOf(char),
+    0,
+  );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Keys
 // ---------------------------------------------------------------------------------------------
@@ -147,6 +157,13 @@ export function referrerEntryKey(
   return `${referrerPrefix(eco, name, subjectHex)}${versionPart(version)}/${generationPart(gen)}`;
 }
 
+/** The generation id of a key `<eco>/pkg/<repo>/<version>/<gen>.json`; `null` for other keys. */
+export function generationOfKey(key: string): string | null {
+  if (!key.endsWith(JSON_SUFFIX)) return null;
+  const gen = key.slice(key.lastIndexOf("/") + 1, -JSON_SUFFIX.length);
+  return isGeneration(gen) ? gen : null;
+}
+
 /** The version and generation an index entry of either kind belongs to; `null` if malformed. */
 export function parseEntryKey(key: string): { version: string; gen: string } | null {
   const [gen = "", version = ""] = key.split("/").reverse();
@@ -193,6 +210,15 @@ export function parseObjectRef(ref: string): ParsedObjectRef | null {
     return { kind: "generation", version: first, gen: second };
   }
   return null;
+}
+
+/** When the upload an object belongs to began, in milliseconds. */
+export function objectTime(ref: ObjectRef): number {
+  const parsed = parseObjectRef(ref);
+  if (parsed === null) throw new TypeError("Invalid object reference.");
+  return uploadTime(
+    parsed.kind === "blob" ? parsed.uploadId : parsed.gen.slice(0, -RANDOM_LENGTH - 1),
+  );
 }
 
 /** The key of the object a reference names. */
