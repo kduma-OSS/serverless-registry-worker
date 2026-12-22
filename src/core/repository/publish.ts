@@ -157,24 +157,25 @@ export async function initRepository(
 }
 
 /**
- * Brings the package list up to date. The version is live already, so a failure only leaves a
- * repair marker; if not even that can be stored the error is thrown, and a repeated commit
- * settles again.
+ * Brings the package list up to date. The repository has changed already, so a failure only
+ * leaves a repair marker; if not even that can be stored the error is thrown, and repeating the
+ * request settles again.
  */
-async function settleOrMark(
-  env: PublishEnv,
+export async function settleOrMark(
+  env: Pick<PublishEnv, "R2_BUCKET">,
   c: RepoContext,
-  updated: string,
+  options: { updated: string; touch: boolean },
   publicUrl: string,
 ): Promise<void> {
   try {
-    await settleRepositoryMeta(c, { updated, touch: true });
+    await settleRepositoryMeta(c, options);
   } catch (e) {
     console.error(
       `The package list entry of ${c.adapter.eco}/${c.name} was not updated:`,
       e instanceof Error ? e.message : String(e),
     );
-    await writeRepairMarker(env, c.adapter.eco, c.name, publicUrl, [], c.now, { updated });
+    const time = options.touch ? { updated: options.updated } : {};
+    await writeRepairMarker(env, c.adapter.eco, c.name, publicUrl, [], c.now, time);
   }
 }
 
@@ -226,7 +227,7 @@ export async function commitRepository(
     mayMoveTag: (_, holder) => inScope(holder),
   });
 
-  await settleOrMark(env, c, live.published, publicUrl);
+  await settleOrMark(env, c, { updated: live.published, touch: true }, publicUrl);
   const response: CommitResponse = {
     eco: adapter.eco,
     name,

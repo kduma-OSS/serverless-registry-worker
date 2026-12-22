@@ -717,8 +717,6 @@ describe("the operations that work on manifests", () => {
     const keys = await keysOf(env.R2_BUCKET);
     const base = "/api/v1/packages/oci/acme%2Fapi";
     for (const [method, path] of [
-      ["POST", `${base}/1.0.0/yank`],
-      ["POST", `${base}/1.0.0/unyank`],
       ["POST", `${base}/1.0.0/backfill-digests`],
       ["POST", `${base}/reindex`],
       ["DELETE", `${base}/1.0.0`],

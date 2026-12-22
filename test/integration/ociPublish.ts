@@ -19,17 +19,18 @@ export interface Answer<T = Record<string, unknown>> {
   headers: Headers;
 }
 
-/** A `POST` to the API; `overrides` replaces bindings, e.g. the bucket by a gated one. */
-export async function post<T = Record<string, unknown>>(
+/** An API request; `overrides` replaces bindings, e.g. the bucket by a gated one. */
+export async function send<T = Record<string, unknown>>(
+  method: string,
   path: string,
   token: string,
-  body: unknown,
+  body?: unknown,
   overrides: Partial<Env> = {},
 ): Promise<Answer<T>> {
   const request = new Request(`${ORIGIN}/api/v1/${path}`, {
-    method: "POST",
+    method,
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const response = await worker.fetch(
     request as Parameters<typeof worker.fetch>[0],
@@ -37,6 +38,15 @@ export async function post<T = Record<string, unknown>>(
     createExecutionContext(),
   );
   return { status: response.status, body: await response.json<T>(), headers: response.headers };
+}
+
+export function post<T = Record<string, unknown>>(
+  path: string,
+  token: string,
+  body: unknown,
+  overrides: Partial<Env> = {},
+): Promise<Answer<T>> {
+  return send<T>("POST", path, token, body, overrides);
 }
 
 export function commit(token: string, uploadId: string, overrides: Partial<Env> = {}) {

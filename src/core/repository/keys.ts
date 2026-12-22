@@ -78,6 +78,14 @@ export function uploadTime(uploadId: string): number {
   );
 }
 
+/**
+ * Whether the keys of a name stand for that name. A name from a path may only be spelled like
+ * the encoding of another one: `acme__api` has the keys of `acme/api`.
+ */
+export function isOwnKeyName(eco: Eco, name: string): boolean {
+  return decodePackageName(encodePackageName(name), eco) === name;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Keys
 // ---------------------------------------------------------------------------------------------

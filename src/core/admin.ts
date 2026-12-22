@@ -41,6 +41,7 @@ import {
   type LoginAuthRecord,
   type RoleGrants,
 } from "./auth";
+import type { AccessIdentity } from "./closure";
 import { ValidationError } from "./errors";
 import { parseGroupDisplay, type GroupDisplay } from "./groups";
 import { syncGhRepoIndex } from "./ghindex";
@@ -48,6 +49,7 @@ import { validateGrants } from "./grants";
 import { planIssueAction, type IssueAction } from "./grantIssues";
 import { parseResolveMigrationIssues, reconcileMigrationIssues } from "./grantStorage";
 import { ownsManifest } from "./identity";
+import { yankRepositoryVersion } from "./repository/operations";
 import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
 import {
   deleteVersion as deleteVersionObjects,
@@ -179,6 +181,12 @@ async function deleteMarkerBestEffort(env: PackageAdminEnv, markerKey: string): 
   }
 }
 
+/**
+ * Whoever yanks a version without a login of its own, e.g. in a test. Which tags the answer names
+ * depends on what the caller may read, and this one reads nothing.
+ */
+const NOBODY: AccessIdentity = { project: "", roles: [], grants: emptyGrants() };
+
 /** Sets `manifest.yanked` of a version and rebuilds everything derived from the manifests. */
 async function setYanked(
   env: PackageAdminEnv,
@@ -188,11 +196,16 @@ async function setYanked(
   yanked: boolean,
   now: Date,
   publicUrl: string,
+  identity: AccessIdentity,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
   const adapter = requireAdapter(env, eco);
-  refuseRepository(adapter);
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    const target = { adapter, name, now, publicUrl };
+    const { manifest, oci } = await yankRepositoryVersion(env, target, version, yanked, identity);
+    return { eco: adapter.eco, name, ...toPackageVersion(manifest, oci) };
+  }
   let changed = false;
   const manifest = await updateJson<Manifest>(
     env,
@@ -230,8 +243,9 @@ export async function yank(
   rawVersion: string,
   now: Date,
   publicUrl: string,
+  identity: AccessIdentity = NOBODY,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
-  return setYanked(env, eco, rawName, rawVersion, true, now, publicUrl);
+  return setYanked(env, eco, rawName, rawVersion, true, now, publicUrl, identity);
 }
 
 /** `POST /api/v1/packages/<eco>/<name>/<version>/unyank` (idempotent): the reverse of yank. */
@@ -242,8 +256,9 @@ export async function unyank(
   rawVersion: string,
   now: Date,
   publicUrl: string,
+  identity: AccessIdentity = NOBODY,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
-  return setYanked(env, eco, rawName, rawVersion, false, now, publicUrl);
+  return setYanked(env, eco, rawName, rawVersion, false, now, publicUrl, identity);
 }
 
 /** `DELETE /api/v1/packages/<eco>/<name>/<version>`: the version can be published again. */

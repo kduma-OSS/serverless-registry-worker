@@ -13,7 +13,7 @@ import { ValidationError } from "./errors";
 import { ownsManifest } from "./identity";
 import { repositoryContext } from "./repository/context";
 import { readGeneration } from "./repository/entries";
-import { type ObjectRef, objectRefKey } from "./repository/keys";
+import { isOwnKeyName, type ObjectRef, objectRefKey } from "./repository/keys";
 import { readServedState, resolvedTags, viewOf } from "./repository/read";
 import { entryOf, type LiveVersion, MalformedStateError } from "./repository/state";
 import { fileKey, listManifests, readManifest } from "./storage";
@@ -59,7 +59,7 @@ type Readable = (name: string, version: string) => boolean;
 /** A repository's live versions with their tags; `null` when the package is not one, or gone. */
 async function readRepository(env: VersionsEnv, adapter: Adapter, name: string, reads: Readable) {
   const support = adapter.repository;
-  if (support === undefined) return null;
+  if (support === undefined || !isOwnKeyName(adapter.eco, name)) return null;
   const c = repositoryContext(env.R2_BUCKET, adapter, name, new Date());
   const state = await readServedState(c);
   if (state === null) return null;

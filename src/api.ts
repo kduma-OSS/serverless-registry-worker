@@ -17,6 +17,7 @@ import {
   readCredentialView,
   reindex,
   removeCredential,
+  requireAdapter,
   updateGrants,
   unyank,
   yank,
@@ -69,6 +70,7 @@ import {
   type PublicRepository,
 } from "./core/public";
 import { commit, init } from "./core/publish";
+import { deleteTag, putTag, type RepositoryTarget } from "./core/repository/operations";
 import { compareVersions, parseVersion } from "./core/semver";
 import type { Env } from "./env";
 import { Router, type Params } from "./router";
@@ -246,6 +248,13 @@ function requireMayModify(
       `This credential's ${opRole(op)} grants do not cover ${version === undefined ? "this package" : "this version"}.`,
     );
   }
+}
+
+/** The package of the path, for the endpoints that only repositories have. */
+function repositoryTarget(c: ApiContext): RepositoryTarget {
+  const adapter = requireAdapter(c.env, p(c, "eco"));
+  const name = adapter.storedName?.(p(c, "name")) ?? p(c, "name");
+  return { adapter, name, now: c.now, publicUrl: c.publicUrl };
 }
 
 /**
@@ -544,7 +553,10 @@ const routes = new Router<ApiRoute>()
     ops: { op: "yank", version: true },
     handler: async (c) => {
       requireMayModify(c, "yank", p(c, "eco"), p(c, "name"), p(c, "version"));
-      return ok(await yank(c.env, p(c, "eco"), p(c, "name"), p(c, "version"), c.now, c.publicUrl));
+      const { env, now, publicUrl, identity } = c;
+      return ok(
+        await yank(env, p(c, "eco"), p(c, "name"), p(c, "version"), now, publicUrl, identity),
+      );
     },
   })
   .add("POST", "/api/v1/packages/:eco/:name/:version/unyank", {
@@ -552,8 +564,9 @@ const routes = new Router<ApiRoute>()
     ops: { op: "unyank", version: true },
     handler: async (c) => {
       requireMayModify(c, "unyank", p(c, "eco"), p(c, "name"), p(c, "version"));
+      const { env, now, publicUrl, identity } = c;
       return ok(
-        await unyank(c.env, p(c, "eco"), p(c, "name"), p(c, "version"), c.now, c.publicUrl),
+        await unyank(env, p(c, "eco"), p(c, "name"), p(c, "version"), now, publicUrl, identity),
       );
     },
   })
@@ -583,6 +596,15 @@ const routes = new Router<ApiRoute>()
     auth: ADMIN,
     handler: async (c) =>
       ok(await backfillDigests(c.env, p(c, "eco"), p(c, "name"), p(c, "version"))),
+  })
+  .add("PUT", "/api/v1/packages/:eco/:name/tags/:tag", {
+    auth: PUBLISHERS,
+    handler: async (c) =>
+      ok(await putTag(c.env, repositoryTarget(c), c.identity, p(c, "tag"), c.body)),
+  })
+  .add("DELETE", "/api/v1/packages/:eco/:name/tags/:tag", {
+    auth: PUBLISHERS,
+    handler: async (c) => ok(await deleteTag(c.env, repositoryTarget(c), c.identity, p(c, "tag"))),
   })
   .add("POST", "/api/v1/credentials/:project/secrets", {
     auth: ADMIN,
