@@ -117,7 +117,7 @@ describe("the message for a key secret", () => {
     );
   });
 
-  it("describes oci grants, which open no dependencies and have no configuration yet", () => {
+  it("describes oci grants, which open no dependencies", () => {
     const message = text({
       grants: {
         read: [
@@ -132,7 +132,10 @@ describe("the message for a key secret", () => {
     expect(message).toContain("OCI: every repository below acme/ at any depth (versions 1.*)");
     expect(message).toContain("OCI: every package whose name starts with acme/ (all versions)");
     expect(message).not.toContain("depend on");
-    expect(message).not.toContain("Using OCI packages");
+    expect(message).toContain("Using OCI packages");
+    expect(message).toContain("docker pull ");
+    expect(message).toContain("--password-stdin");
+    expect(message).not.toContain("podman");
   });
 
   it("reads a full expression clause by clause", () => {

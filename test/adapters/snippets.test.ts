@@ -5,15 +5,12 @@ import { firstAlternatives } from "../../src/pages/handover";
 
 const BASE = "https://packages.example.com";
 
-/** The ecosystems with a client configuration (`oci` has no read protocol yet). */
-type ClientEco = Exclude<Eco, "oci">;
-
-const CLIENT_ADAPTERS = (Object.keys(ADAPTERS) as Eco[])
-  .filter((eco) => eco !== "oci")
-  .map((eco) => [eco, ADAPTERS[eco]] as const);
+const CLIENT_ADAPTERS = (Object.keys(ADAPTERS) as Eco[]).map(
+  (eco) => [eco, ADAPTERS[eco]] as const,
+);
 
 /** One package name per ecosystem, in its own syntax. */
-const NAMES: Readonly<Record<ClientEco, string>> = {
+const NAMES: Readonly<Record<Eco, string>> = {
   composer: "acme/sdk",
   npm: "@acme/sdk",
   cargo: "acme-core",
@@ -21,10 +18,11 @@ const NAMES: Readonly<Record<ClientEco, string>> = {
   nuget: "Acme.Sdk",
   swift: "acme.networking",
   maven: "com.acme:sdk",
+  oci: "acme/api",
 };
 
 /** The groups of alternatives and their variants, in order, per ecosystem. */
-const GROUPS: Readonly<Record<ClientEco, Record<string, string[]>>> = {
+const GROUPS: Readonly<Record<Eco, Record<string, string[]>>> = {
   composer: {
     "Set up the registry": [
       "Command",
@@ -60,6 +58,7 @@ const GROUPS: Readonly<Record<ClientEco, Record<string, string[]>>> = {
   maven: {
     "Build tool": ["Maven", "Maven", "Gradle", "Environment variables", "Environment variables"],
   },
+  oci: { Client: ["Docker", "Podman", "Kubernetes", "Helm", "ORAS", "Environment variables"] },
 };
 
 function groupsOf(snippets: { group?: string; variant?: string }[]): Record<string, string[]> {
@@ -89,6 +88,7 @@ describe("client configuration snippets", () => {
       const text = env.map((s) => s.body).join("\n");
       if (eco === "cargo") expect(text).toContain("CARGO_REGISTRIES_SREG_TOKEN=shop:secret");
       else if (eco === "composer") expect(text).toContain("export COMPOSER_AUTH='{");
+      else if (eco === "oci") expect(text).toContain('"${REGISTRY_TOKEN#*:}" | docker login');
       else
         expect(text).toMatch(
           /\$REGISTRY_TOKEN|\$\{REGISTRY_TOKEN\}|%REGISTRY_TOKEN%|env\.REGISTRY_TOKEN|getenv\("REGISTRY_TOKEN"\)/,
@@ -100,7 +100,7 @@ describe("client configuration snippets", () => {
 describe("version snippets", () => {
   const VERSION = "1.2.3";
   /** A line each ecosystem's snippets for version 1.2.3 must contain. */
-  const PINNED: Readonly<Record<ClientEco, string[]>> = {
+  const PINNED: Readonly<Record<Eco, string[]>> = {
     composer: ["composer require acme/sdk:1.2.3\n"],
     npm: ["npm install --save-exact @acme/sdk@1.2.3\n"],
     cargo: ["cargo add acme-core@=1.2.3 --registry sreg\n"],
@@ -115,6 +115,7 @@ describe("version snippets", () => {
       "<groupId>com.acme</groupId>\n  <artifactId>sdk</artifactId>\n  <version>1.2.3</version>",
       'implementation("com.acme:sdk:1.2.3")\n',
     ],
+    oci: ["docker pull packages.example.com/acme/api:1.2.3\n"],
   };
 
   for (const [eco, adapter] of CLIENT_ADAPTERS) {
@@ -128,6 +129,25 @@ describe("version snippets", () => {
     });
   }
 
+  it("oci: pin the digest, alone once the version is yanked", () => {
+    const digest = `sha256:${"ab".repeat(32)}`;
+    const bodies = (yanked: boolean) =>
+      ADAPTERS.oci
+        .versionSnippets?.(BASE, "acme/api", VERSION, false, undefined, { digest, yanked })
+        .map((s) => s.body);
+    const byDigest = `docker pull packages.example.com/acme/api@${digest}\n`;
+    expect(bodies(false)).toEqual(["docker pull packages.example.com/acme/api:1.2.3\n", byDigest]);
+    expect(bodies(true)).toEqual([byDigest]);
+  });
+
+  it("oci: sign in with the parts of the token, never on the command line of docker", () => {
+    const [docker] = ADAPTERS.oci.clientConfig(BASE, "acme.shop:s3cret", []);
+    expect(docker?.body).toBe(
+      "printf '%s' 's3cret' | docker login packages.example.com --username acme.shop --password-stdin\n" +
+        "docker pull packages.example.com/acme/api:<tag>\n",
+    );
+  });
+
   it("maven: offers Maven and Gradle as alternatives", () => {
     const snippets = ADAPTERS.maven.versionSnippets?.(BASE, "com.acme:sdk", VERSION) ?? [];
     expect(snippets.map((s) => [s.group, s.variant])).toEqual([
@@ -140,7 +160,7 @@ describe("version snippets", () => {
 describe("anonymous snippets of the public package pages", () => {
   const TOKEN = "shop:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e";
 
-  it.each(Object.keys(NAMES) as ClientEco[])(
+  it.each((Object.keys(NAMES) as Eco[]).filter((eco) => eco !== "oci"))(
     "%s points at /public and carries no credential",
     (eco) => {
       const snippets = ADAPTERS[eco].clientConfig(BASE, null, [NAMES[eco]]);
@@ -161,6 +181,21 @@ describe("anonymous snippets of the public package pages", () => {
     },
   );
 
+  it("oci: has none under /public, and needs only the host on a host of its own", () => {
+    const { clientConfig, versionSnippets } = ADAPTERS.oci;
+    expect(clientConfig(BASE, null, ["acme/api"])).toEqual([]);
+    expect(versionSnippets?.(BASE, "acme/api", "1.0.0", true)).toEqual([]);
+    const text = clientConfig(BASE, null, ["acme/api"], "")
+      .map((s) => s.body)
+      .join("");
+    expect(text).toContain("docker pull packages.example.com/acme/api:<tag>\n");
+    expect(text).toContain("helm pull oci://packages.example.com/acme/api --version <version>\n");
+    expect(text).not.toMatch(/login|password|token|\/public/i);
+    expect(versionSnippets?.(BASE, "acme/api", "1.0.0", true, "")[0]?.body).toBe(
+      "docker pull packages.example.com/acme/api:1.0.0\n",
+    );
+  });
+
   it("gives generic version snippets for the public feed without a token", () => {
     const [snippet] = ADAPTERS.generic.versionSnippets?.(BASE, "tools/cli", "1.0.0", true) ?? [];
     expect(snippet?.body).toContain(`REGISTRY_URL=${BASE} sreg generic get tools/cli 1.0.0`);
@@ -170,7 +205,7 @@ describe("anonymous snippets of the public package pages", () => {
 });
 
 describe("confusion warnings", () => {
-  const NAMED: Record<Exclude<ClientEco, "generic">, string> = {
+  const NAMED: Record<Exclude<Eco, "generic" | "oci">, string> = {
     composer: "acme",
     npm: "@acme",
     cargo: "acme-core",
@@ -179,7 +214,7 @@ describe("confusion warnings", () => {
     maven: "com.acme",
   };
 
-  it.each(Object.keys(NAMED) as Exclude<ClientEco, "generic">[])(
+  it.each(Object.keys(NAMED) as Exclude<Eco, "generic" | "oci">[])(
     "%s: names what to reserve, with and without packages",
     (eco) => {
       const warning = ADAPTERS[eco].confusionWarning?.([NAMES[eco], NAMES[eco]]);
@@ -204,7 +239,7 @@ describe("confusion warnings", () => {
 
 describe("dependency confusion pinning", () => {
   /** The snippet sets a client sees: private, public and the first alternatives of each. */
-  function views(eco: ClientEco): [string, Snippet[], string][] {
+  function views(eco: Eco): [string, Snippet[], string][] {
     const adapter = ADAPTERS[eco];
     const privateSnippets = adapter.clientConfig(BASE, "shop:secret", [NAMES[eco]]);
     const publicSnippets = adapter.clientConfig(BASE, null, [NAMES[eco]]);

@@ -5,7 +5,7 @@
  */
 
 import { getAdapter } from "../adapters/index";
-import type { Adapter, Eco, Manifest, ManifestFile } from "../adapters/types";
+import type { Adapter, Eco, Manifest, ManifestFile, VersionKind } from "../adapters/types";
 import type { Env } from "../env";
 import { tokenPrefix } from "./config";
 import {
@@ -73,11 +73,29 @@ export interface PackageVersion {
   published: string;
   yanked: boolean;
   files: ManifestFile[];
+  /** Only for a version of an `oci` package, and there always. */
+  oci?: OciVersion;
+}
+
+/** What the API tells about a version of an `oci` package (docs/api.md 5 and 6.6). */
+export interface OciVersion {
+  /** Digest (`sha256:<hex>`) and media type of the root manifest. */
+  digest: string;
+  mediaType: string;
+  kind: VersionKind;
+  /** The tags that resolve to the version for the caller, sorted. */
+  tags: string[];
 }
 
 /** The API view of a version manifest. */
-export function toPackageVersion(m: Manifest): PackageVersion {
-  return { version: m.version, published: m.published, yanked: m.yanked, files: m.files };
+export function toPackageVersion(m: Manifest, oci?: OciVersion): PackageVersion {
+  return {
+    version: m.version,
+    published: m.published,
+    yanked: m.yanked,
+    files: m.files,
+    ...(oci === undefined ? {} : { oci }),
+  };
 }
 
 function notFound(message = "Not found."): ValidationError {

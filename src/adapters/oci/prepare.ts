@@ -3,7 +3,7 @@
  * version with its kind and manual tags. Pure.
  */
 
-import type { PreparedPublish, PublishInit, VersionKind } from "../types";
+import type { Manifest, PreparedPublish, PublishInit, VersionKind } from "../types";
 import { type Graph, type GraphManifest, invalid, readGraph } from "./graph";
 import { isRepositoryName } from "./name";
 import { isReservedName, isSemverLike, isTagSyntax, isVersionName } from "./version";
@@ -76,6 +76,22 @@ function nativeOf({ root, children }: Graph): Record<string, unknown> {
         : { annotations: { ...manifest.annotations, ...entry.annotations } }),
     })),
   };
+}
+
+/**
+ * The platforms named by the index of a stored version, e.g. `linux/arm64/v8`, in its order.
+ * Entries of attestations (`unknown/unknown`) are left out; an image without an index does not
+ * tell its platform.
+ */
+export function platforms(m: Manifest): string[] {
+  const children = Array.isArray(m.native.manifests) ? (m.native.manifests as unknown[]) : [];
+  const names = children.flatMap((child) => {
+    const { platform } = child as { platform?: Record<string, unknown> };
+    if (platform === undefined || platform.os === "unknown") return [];
+    const parts = [platform.os, platform.architecture, platform.variant];
+    return [parts.filter((part) => typeof part === "string" && part !== "").join("/")];
+  });
+  return [...new Set(names)];
 }
 
 /** Validates the declaration of a publish; `400 invalid_request` for every violation. */

@@ -8,10 +8,9 @@
  */
 
 import { ADAPTERS } from "../adapters/index";
-import { type Adapter, ECOS } from "../adapters/types";
+import { type Adapter, ECOS, type Manifest } from "../adapters/types";
 import type { Env } from "../env";
 import { getCredential, listCredentials, putCredential, type AuthRecordEntry } from "./auth";
-import { ownsManifest } from "./identity";
 import { repositoryContext } from "./repository/context";
 import { type Budget, collect } from "./repository/gc";
 import { REPOSITORY_CURSOR_KEY, repositoryOfStateKey, statePrefix } from "./repository/keys";
@@ -20,13 +19,13 @@ import { countingBucket, repairPackages } from "./settle";
 import { syncGhRepoIndex } from "./ghindex";
 import {
   deleteStaging,
-  listManifests,
   listStaleUploads,
   packageMetaEntry,
   readPackagesMeta,
   type StagingMeta,
   upgradePackagesMeta,
 } from "./storage";
+import { isUnreadableRepository, loadVersions } from "./versions";
 
 export type CronEnv = Pick<Env, "AUTH" | "R2_BUCKET" | "ECOSYSTEMS" | "PUBLIC_URL">;
 
@@ -250,10 +249,14 @@ export async function upgradePackageEntries(
   const upgrades = [];
   for (const { eco, name, updated } of old) {
     const adapter = ADAPTERS[eco];
-    // Keys are shared by packages whose names encode alike: only this package's manifests count.
-    const manifests = (await listManifests(env, eco, name, adapter.compareVersions)).filter((m) =>
-      ownsManifest(adapter, name, m),
-    );
+    let manifests: Manifest[];
+    try {
+      manifests = (await loadVersions(env, adapter, name, () => false)).map((v) => v.manifest);
+    } catch (err) {
+      // It keeps its entry until it is reindexed; the others must not wait for that.
+      if (!isUnreadableRepository(err)) throw err;
+      continue;
+    }
     if (manifests.length === 0) continue;
     upgrades.push({
       eco,

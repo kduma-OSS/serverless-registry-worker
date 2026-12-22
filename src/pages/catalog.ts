@@ -20,6 +20,10 @@ export const ECO_NAMES: Readonly<Record<Eco, string>> = {
   oci: "OCI",
 };
 
+/** Why another viewer may see a tag of an `oci` package on another version. */
+export const TAGS_HINT =
+  "Tags are shown as they resolve for you: the automatic ones (latest, 1, 1.4) name the highest version among those you may read, so they can differ for another credential.";
+
 /** `YYYY-MM-DD` of an RFC 3339 timestamp. */
 export function day(timestamp: string): string {
   return timestamp.slice(0, 10);

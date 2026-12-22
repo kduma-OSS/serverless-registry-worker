@@ -20,6 +20,7 @@ import {
   placeholderNote,
   plural,
   snippetList,
+  TAGS_HINT,
   versionHref,
 } from "./catalog";
 import { apiButton, apiPath, dangerZone } from "./admin";
@@ -151,8 +152,8 @@ function versionList(
   const items = view.versions.map(
     (v) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
-${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}
-<span class="version-meta"><time datetime="${v.published}">${day(v.published)}</time> · ${plural(v.files.length, "file")}</span>${manage ? versionActions(view, v, actions, home) : ""}
+${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}${(v.oci?.tags ?? []).map((tag) => markup`<span class="badge">${tag}</span>`)}
+<span class="version-meta"><time datetime="${v.published}">${day(v.published)}</time>${v.oci === undefined ? markup` · ${plural(v.files.length, "file")}` : v.oci.kind === "image" ? "" : ` · ${v.oci.kind}`}</span>${manage ? versionActions(view, v, actions, home) : ""}
 </li>`,
   );
   return markup`<section class="pkg-section" aria-labelledby="versions">
@@ -160,6 +161,7 @@ ${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}
 <ul class="version-list">
 ${items}
 </ul>
+${view.versions.some((v) => (v.oci?.tags.length ?? 0) > 0) ? markup`<p class="hint">${TAGS_HINT}</p>` : ""}
 </section>`;
 }
 
@@ -270,7 +272,7 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
   const latest =
     top === undefined
       ? ""
-      : markup` · latest <span class="version">${top.version}</span>${top.yanked ? markup` <span class="badge warn">yanked</span>` : ""}`;
+      : markup` · ${top.oci === undefined ? "latest" : "highest"} <span class="version">${top.version}</span>${top.yanked ? markup` <span class="badge warn">yanked</span>` : ""}`;
   const group =
     admin && data.groups !== undefined
       ? packageGroupSwitcher(data.groups.state, data.groups.key, data.groups.current)

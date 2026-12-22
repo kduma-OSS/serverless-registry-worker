@@ -332,3 +332,9 @@ export async function readGraph(
   }
   return { root: rootManifest, children, files: [...files.values()], mediaTypes };
 }
+
+/** The file entry of a root manifest, in the form {@link readGraph} requires of a publish. */
+export function rootFile(root: { readonly digest: string; readonly size: number }): ManifestFile {
+  const sha256 = root.digest.slice("sha256:".length);
+  return { name: `sha256-${sha256}`, size: root.size, sha256, role: "manifest" };
+}

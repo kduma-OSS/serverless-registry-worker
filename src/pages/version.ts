@@ -17,8 +17,10 @@ import {
   packageHref,
   plural,
   snippetList,
+  TAGS_HINT,
 } from "./catalog";
 import { formatBytes } from "./components";
+import type { OciVersion } from "../core/admin";
 import type { PackageGroups } from "../core/groups";
 import { markup, type SafeHtml } from "./html";
 import { homeHref, layout, type PageContext } from "./layout";
@@ -45,6 +47,8 @@ export interface VersionPageData {
   files: VersionFile[];
   /** Generic: the version's free-form `meta` (the manifest's `native`). */
   meta?: Record<string, unknown>;
+  /** Only for a version of an `oci` package; `tags` are those of the viewer. */
+  oci?: OciVersion & { platforms: string[] };
   /** `adapter.versionSnippets` for this version: how to get exactly it. */
   snippets?: Snippet[];
   /** The package groups and the group the package is in: the breadcrumb shows its path. */
@@ -93,12 +97,39 @@ ${snippetList(snippets, "pin")}
 </details>`;
 }
 
+/** What an `oci` version is; nothing for other ecosystems. */
+function imageSection({ oci }: VersionPageData): SafeHtml {
+  if (oci === undefined) return markup``;
+  const badges = (values: readonly string[]) =>
+    markup`<span class="file-labels">${values.map((v) => markup`<span class="badge">${v}</span>`)}</span>`;
+  const rows: [string, SafeHtml][] = [
+    ["Digest", markup`<code>${oci.digest}</code>`],
+    ["Media type", markup`<code>${oci.mediaType}</code>`],
+  ];
+  if (oci.kind !== "image") rows.push(["Kind", markup`${oci.kind}`]);
+  if (oci.platforms.length > 0) rows.push(["Platforms", badges(oci.platforms)]);
+  if (oci.tags.length > 0) rows.push(["Tags", badges(oci.tags)]);
+  return markup`<section class="pkg-section" aria-labelledby="image">
+<h2 id="image">Image</h2>
+<div class="files-wrap"><table class="meta-table">
+<tbody>
+${rows.map(([name, value]) => markup`<tr><th scope="row">${name}</th><td>${value}</td></tr>`)}
+</tbody>
+</table></div>
+${oci.tags.length > 0 ? markup`<p class="hint">${TAGS_HINT}</p>` : ""}
+</section>`;
+}
+
 /** The version page. */
 export function versionPage(ctx: PageContext, data: VersionPageData): string {
   const pkg = packageHref(data.eco, data.name);
   const admin = ctx.user?.roles.includes("admin") === true;
   const yanked = data.yanked
-    ? markup`<p class="hint"><span class="badge warn">yanked</span> This version is no longer offered to dependency resolution; existing lockfiles can still download it.</p>`
+    ? markup`<p class="hint"><span class="badge warn">yanked</span> ${
+        data.oci === undefined
+          ? "This version is no longer offered to dependency resolution; existing lockfiles can still download it."
+          : "This version is no longer found by its name or a tag; it can still be pulled by digest."
+      }</p>`
     : "";
   return layout(
     ctx,
@@ -116,6 +147,7 @@ ${ecoBadge(data.eco)}
 <p class="pkg-meta">Published <time datetime="${data.published}">${day(data.published)}</time> · ${plural(data.files.length, "file")}</p>
 ${yanked}
 </header>
+${imageSection(data)}
 <section class="pkg-section" aria-labelledby="files">
 <h2 id="files">Files</h2>
 <div class="files-wrap"><table class="files">

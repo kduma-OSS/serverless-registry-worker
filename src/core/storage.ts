@@ -166,7 +166,7 @@ export async function hasPackagesMeta(env: StorageEnv): Promise<boolean> {
 }
 
 /** Every object under a prefix, following list cursors. */
-async function listAll(env: StorageEnv, prefix: string): Promise<R2Object[]> {
+export async function listAll(env: StorageEnv, prefix: string): Promise<R2Object[]> {
   const objects: R2Object[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -610,7 +610,7 @@ export interface PackageMetaEntry {
 /**
  * `_meta/packages.json`: every package per ecosystem, keyed by the decoded name, e.g.
  * `{ "composer": { "acme/sdk": { "versions": 2, "updated": "2026-10-28T10:12:00Z" } },
- * "npm": {}, "cargo": {}, "generic": {}, "nuget": {}, "swift": {}, "maven": {}, "oci": {} }`. It is derived data: {@link rebuildPackagesMeta}
+ * "npm": {}, "cargo": {}, "generic": {}, "nuget": {}, "swift": {}, "maven": {}, "oci": {} }`. It is derived data: `rebuildPackagesMeta`
  * recreates it from the listing of manifests.
  */
 export type PackagesMeta = Record<Eco, Record<string, PackageMetaEntry>>;
@@ -806,7 +806,10 @@ async function ownName(env: StorageEnv, key: string, encoded: string, eco: Eco):
 }
 
 /** The entries of one ecosystem computed from the listing of its manifests. */
-async function scanPackages(env: StorageEnv, eco: Eco): Promise<Record<string, PackageMetaEntry>> {
+export async function scanPackages(
+  env: StorageEnv,
+  eco: Eco,
+): Promise<Record<string, PackageMetaEntry>> {
   const prefix = `${eco}/pkg/`;
   const found = new Map<string, { versions: number; updated: Date }>();
   for (const object of await listAll(env, prefix)) {
@@ -829,17 +832,13 @@ async function scanPackages(env: StorageEnv, eco: Eco): Promise<Record<string, P
   return out;
 }
 
-/**
- * Recomputes `_meta/packages.json` from the listing of manifests (version count per package and
- * the newest manifest upload as `updated`), for one ecosystem or for all of them.
- */
-export async function rebuildPackagesMeta(env: StorageEnv, eco?: Eco): Promise<PackagesMeta> {
-  const ecos = eco === undefined ? ECOS : [eco];
-  const scanned = await Promise.all(ecos.map((e) => scanPackages(env, e)));
+/** Replaces all entries of some ecosystems. */
+export function replacePackagesMeta(
+  env: StorageEnv,
+  entries: readonly (readonly [Eco, Record<string, PackageMetaEntry>])[],
+): Promise<PackagesMeta> {
   return updateMeta(env, (meta) => {
-    ecos.forEach((e, i) => {
-      meta[e] = scanned[i] ?? {};
-    });
+    for (const [eco, packages] of entries) meta[eco] = packages;
   });
 }
 

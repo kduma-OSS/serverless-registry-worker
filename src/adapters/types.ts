@@ -428,6 +428,10 @@ export interface RepositorySupport {
   resolveAutomatic(tag: string, versions: readonly string[]): string | null;
   /** Every automatic tag that {@link resolveAutomatic} resolves, with its version. */
   automaticTags(versions: readonly string[]): Record<string, string>;
+  /** The file entry of a root manifest, as `prepare` names it. */
+  rootFile(root: { readonly digest: string; readonly size: number }): ManifestFile;
+  /** The platforms a stored version has an image for, e.g. `linux/arm64/v8`; `[]` if unknown. */
+  platforms(m: Manifest): string[];
   /** Headers of a manifest or blob response that name its digest. */
   contentHeaders(digest: string): Record<string, string>;
   /**
@@ -437,6 +441,12 @@ export interface RepositorySupport {
   renderTags(route: RepositoryRoute & { view: "tags" }, names: readonly string[]): unknown;
   /** Body of a `referrers` route. No referrer can be published yet, so the list is empty. */
   renderReferrers(route: RepositoryRoute & { view: "referrers" }): unknown;
+}
+
+/** The content a version of a repository stands for, and whether its name still finds it. */
+export interface VersionPin {
+  digest: string;
+  yanked: boolean;
 }
 
 /** One ecosystem module (`src/adapters/<eco>/index.ts`). */
@@ -562,7 +572,7 @@ export interface Adapter {
   /**
    * Snippets that get exactly one version of a package (`name` as published), for the panel's
    * version page: an install command or a pinned dependency. They need no token; `anonymous`
-   * asks for the variant of the public entry point. Optional.
+   * asks for the variant of the public entry point; `pin` is there for a repository. Optional.
    */
   versionSnippets?(
     baseUrl: string,
@@ -570,6 +580,7 @@ export interface Adapter {
     version: string,
     anonymous?: boolean,
     publicPrefix?: string,
+    pin?: VersionPin,
   ): Snippet[];
   /** Whether a version satisfies a constraint in the ecosystem's syntax. */
   satisfies(version: string, constraint: string): boolean;

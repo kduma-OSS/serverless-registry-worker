@@ -76,8 +76,9 @@ export function repositoryIssueAction(repository: string, id: string): string {
 }
 
 /**
- * The URL an anonymous client of each ecosystem is configured with (docs/api.md 13.2); `null`
- * for `oci`, whose read protocol is not served yet.
+ * What an anonymous client of each ecosystem is configured with (docs/api.md 13.2): a URL, or
+ * for `oci` the host, because its clients know nothing else; so there is none (`null`) under
+ * `/public`.
  */
 export function publicEntryPoint(eco: Eco, base: string): string | null {
   switch (eco) {
@@ -95,8 +96,10 @@ export function publicEntryPoint(eco: Eco, base: string): string | null {
       return `${base}/maven`;
     case "generic":
       return `${base}/generic/`;
-    case "oci":
-      return null;
+    case "oci": {
+      const { host, pathname } = new URL(base);
+      return pathname === "/" ? host : null;
+    }
   }
 }
 

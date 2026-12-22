@@ -8,10 +8,11 @@
 import { placeholderAdapter } from "../placeholder";
 import type { Adapter } from "../types";
 import { finalizeResponse } from "./errors";
-import { MAX_FILES, MAX_MANIFESTS } from "./graph";
+import { MAX_FILES, MAX_MANIFESTS, rootFile } from "./graph";
 import { compileSubtreePattern } from "./name";
-import { checkTagName, preparePublish } from "./prepare";
+import { checkTagName, platforms, preparePublish } from "./prepare";
 import { buildListing, NATIVE_PREFIX, renderReferrers, renderTags, route } from "./routes";
+import { clientConfig, versionSnippets } from "./snippets";
 import { automaticTags, resolveAutomatic } from "./tags";
 import {
   comparePrecedence,
@@ -29,6 +30,8 @@ export const ociAdapter: Adapter = {
     checkTagName,
     resolveAutomatic,
     automaticTags,
+    rootFile,
+    platforms,
     contentHeaders: (digest) => ({ "docker-content-digest": digest }),
     renderTags,
     renderReferrers,
@@ -41,6 +44,8 @@ export const ociAdapter: Adapter = {
   fileUrl: (m, file, publicUrl) =>
     `${publicUrl}/v2/${m.name}/${file.role === "manifest" ? "manifests" : "blobs"}/sha256:${file.sha256}`,
   versionUrl: (m, publicUrl) => `${publicUrl}/v2/${m.name}/manifests/${String(m.native.digest)}`,
+  clientConfig,
+  versionSnippets,
   compileGrantPattern: compileSubtreePattern,
   validateVersion: isVersionName,
   compareVersions: compareVersionNames,

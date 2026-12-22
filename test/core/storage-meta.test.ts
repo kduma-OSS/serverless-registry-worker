@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Eco, Manifest, ManifestFile } from "../../src/adapters/types";
 import { ValidationError } from "../../src/core/errors";
+import { rebuildPackagesMeta } from "../../src/core/packagesMeta";
 import {
   PACKAGES_META_KEY,
   addPackageToMeta,
@@ -18,7 +19,6 @@ import {
   readPackagesMeta,
   readStagingMeta,
   readStagingResult,
-  rebuildPackagesMeta,
   removePackageFromMeta,
   stagingKey,
   stagingMetaKey,

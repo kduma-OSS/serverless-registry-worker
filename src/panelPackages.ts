@@ -20,7 +20,8 @@ import { allDependencies, getPackage, type PackageView } from "./core/packages";
 import { withPublicGrants } from "./core/public";
 import { presignRead } from "./core/presign";
 import { ownsManifest } from "./core/identity";
-import { fileKey, listManifests, readManifest } from "./core/storage";
+import { readManifest } from "./core/storage";
+import { loadVersion, loadVersions, objectKeyOf, tagReader } from "./core/versions";
 import type { Env } from "./env";
 import type { PackageDetails } from "./pages/package";
 import type { VersionFile, VersionPageData } from "./pages/version";
@@ -106,14 +107,13 @@ export async function visiblePackage(
   if (!hasRole(identity, "read")) return null;
   const access = await accessFor(env, await withPublicGrants(env, identity), adapter.eco, adapter);
   if (!access.listable(stored)) return null;
-  const manifests = await listManifests(env, adapter.eco, stored, adapter.compareVersions);
-  const visible = manifests.filter(
-    (m) => ownsManifest(adapter, stored, m) && access.allows(m.name, m.version),
+  const visible = (await loadVersions(env, adapter, stored, access.allows)).filter(
+    ({ manifest: m }) => access.allows(m.name, m.version),
   );
-  const highest = visible[visible.length - 1];
+  const highest = visible.at(-1)?.manifest;
   if (highest === undefined) return null;
   const shown = adapter.displayName?.(highest) ?? stored;
-  const versions = visible.map(toPackageVersion).reverse();
+  const versions = visible.map(({ manifest, oci }) => toPackageVersion(manifest, oci)).reverse();
   return {
     adapter,
     view: { eco: adapter.eco, name: shown, versions },
@@ -153,8 +153,10 @@ export async function visibleVersion(
   const stored = storedName(adapter, name);
   const reader = await withPublicGrants(env, identity);
   if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
-  const manifest = await readManifest(env, adapter.eco, stored, version);
-  if (manifest === null || !ownsManifest(adapter, stored, manifest, version)) return null;
+  const reads = await tagReader(env, reader, adapter);
+  const loaded = await loadVersion(env, adapter, stored, version, reads);
+  if (loaded === null) return null;
+  const { manifest, oci } = loaded;
   const files: VersionFile[] = manifest.files.map((file) => {
     const url = nativeUrl(adapter, manifest, file, publicUrl);
     return url === undefined ? { ...file } : { ...file, nativeUrl: url };
@@ -168,8 +170,18 @@ export async function visibleVersion(
     yanked: manifest.yanked,
     files,
     ...(manifest.eco === "generic" ? { meta: manifest.native } : {}),
+    ...(oci === undefined
+      ? {}
+      : { oci: { ...oci, platforms: adapter.repository?.platforms(manifest) ?? [] } }),
     snippets:
-      adapter.versionSnippets?.(publicUrl, shown, manifest.version, anonymous, publicPrefix) ?? [],
+      adapter.versionSnippets?.(
+        publicUrl,
+        shown,
+        manifest.version,
+        anonymous,
+        publicPrefix,
+        oci === undefined ? undefined : { digest: oci.digest, yanked: manifest.yanked },
+      ) ?? [],
   };
 }
 
@@ -181,7 +193,7 @@ function attachment(file: string): string {
 /**
  * A method-specific presigned URL (15 minutes) of one file of a version the identity may see; `null`
  * when the version or the file is not visible or does not exist. Works for every ecosystem:
- * the key comes from the storage layout, not the adapter.
+ * the key comes from the kernel, not the adapter.
  */
 export async function downloadUrl(
   env: Env,
@@ -198,14 +210,13 @@ export async function downloadUrl(
   const stored = storedName(adapter, name);
   const reader = await withPublicGrants(env, identity);
   if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
-  const manifest = await readManifest(env, adapter.eco, stored, version);
-  const entry = manifest?.files.find((f) => f.name === file);
-  if (manifest === null || entry === undefined) return null;
-  if (!ownsManifest(adapter, stored, manifest, version)) return null;
+  const loaded = await loadVersion(env, adapter, stored, version, () => false);
+  const entry = loaded?.manifest.files.find((f) => f.name === file);
+  if (loaded === null || entry === undefined) return null;
   const signed = await presignRead({
     method,
     ...presignConfig(env),
-    key: fileKey(adapter.eco, manifest.name, manifest.version, entry.name),
+    key: objectKeyOf(loaded, entry),
     responseContentDisposition: attachment(entry.name),
     now,
   });

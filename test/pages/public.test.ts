@@ -331,6 +331,8 @@ describe("publicEntryPoint", () => {
     expect(publicEntryPoint("swift", BASE)).toBe(`${BASE}/swift`);
     expect(publicEntryPoint("maven", BASE)).toBe(`${BASE}/maven`);
     expect(publicEntryPoint("generic", BASE)).toBe(`${BASE}/generic/`);
+    // OCI clients know only a host, so there is nothing for them under a path.
     expect(publicEntryPoint("oci", BASE)).toBeNull();
+    expect(publicEntryPoint("oci", "https://sdk.example.com")).toBe("sdk.example.com");
   });
 });
