@@ -443,9 +443,21 @@ describe("referrers", () => {
     }
   });
 
-  it("are refused for now under the names of cosign", async () => {
+  it("have the subject that a name of cosign encodes", async () => {
     for (const suffix of ["sig", "att", "sbom"]) {
-      expect(await refusal(initBody(SINGLE, `sha256-${HEX}.${suffix}`))).toContain("not supported");
+      const prepared = await prepare(initBody(SINGLE, `sha256-${HEX}.${suffix}`));
+      expect(prepared).toMatchObject({ kind: "referrer", subject: DIGEST });
+      // The manifest itself has none.
+      expect(prepared.manifest.native).not.toHaveProperty("subject");
+    }
+  });
+
+  it("must not contradict that name, nor contain what it names", async () => {
+    const of = await artifact({ subject: descriptor(ROOT) });
+    expect(await refusal(initBody(of, `sha256-${HEX}.sig`))).toContain("another `subject`");
+    const list = await index([descriptor(ROOT)], SINGLE.blobs);
+    for (const { root } of [list, SINGLE]) {
+      expect(await refusal(initBody(list, `sha256-${root.hex}.sig`))).toContain("its own subject");
     }
   });
 

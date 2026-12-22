@@ -35,14 +35,24 @@ function parseTags(value: unknown): string[] {
  * The kind of a version, and the digest a referrer refers to. Only the root counts: a platform
  * manifest with a `subject`, such as an attestation of Buildx, belongs to its index.
  */
-function classify(version: string, { root }: Graph): { kind: VersionKind; subject?: string } {
+function classify(
+  version: string,
+  { root, children }: Graph,
+): { kind: VersionKind; subject?: string } {
   const untagged = UNTAGGED_RE.exec(version)?.[1];
   if (untagged !== undefined && `sha256:${untagged}` !== root.digest) {
     invalid("An untagged version must be named after the digest of its root manifest.");
   }
   const cosign = COSIGN_VERSION_RE.exec(version)?.[1];
   if (cosign !== undefined) {
-    invalid("Artifacts of cosign under a name of its own are not supported by this registry yet.");
+    const subject = `sha256:${cosign}`;
+    if (root.subject !== undefined && root.subject !== subject) {
+      invalid(`The root manifest has another \`subject\` than its name ${version} says.`);
+    }
+    if ([root, ...children.map(({ manifest }) => manifest)].some((m) => m.digest === subject)) {
+      invalid(`The artifact ${version} contains its own subject.`);
+    }
+    return { kind: "referrer", subject };
   }
   if (root.subject !== undefined) {
     if (untagged === undefined) {
