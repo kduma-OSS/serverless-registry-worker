@@ -1,6 +1,7 @@
 /**
  * Composer adapter (see "Composer" in docs/spec.md): validates `composer.json` manifests,
- * builds Composer 2 metadata (`p2/<vendor>/<package>.json`, minified) and the credential-aware
+ * builds Composer 2 metadata (`p2/<vendor>/<package>.json`, minified, with each version's
+ * registry publication time as `time` and `published-time`) and the credential-aware
  * `packages.json`, filters metadata by grants and renders the client configuration snippets.
  */
 
@@ -9,6 +10,8 @@ import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
 import { isValidRange, satisfies } from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
+import { publicationTime, rfc3339Offset } from "../../core/time";
+import { listOf, uniqueSorted } from "../warning";
 import {
   archiveFileOf,
   basePath,
@@ -44,8 +47,19 @@ const VERSION_RE =
 /** The value Composer 2 minified metadata uses for a key removed since the previous entry. */
 const UNSET = "__unset";
 
-/** Fields of `composer.json` the Worker computes itself when building the index. */
-const COMPUTED_FIELDS = new Set(["version", "version_normalized", "dist", "source"]);
+/**
+ * Fields of `composer.json` the Worker computes itself when building the index. `time` and
+ * `published-time` are the registry's publication time, which Composer's cooldown policy
+ * measures; the publisher cannot choose them.
+ */
+const COMPUTED_FIELDS = new Set([
+  "version",
+  "version_normalized",
+  "time",
+  "published-time",
+  "dist",
+  "source",
+]);
 
 const JSON_TYPE = "application/json";
 
@@ -210,7 +224,14 @@ function p2Key(name: string, dev: boolean): string {
   return indexKey("composer", "p2", vendor, `${pkg}${dev ? "~dev" : ""}.json`);
 }
 
-/** One expanded metadata entry: `composer.json` plus the fields the registry computes. */
+/**
+ * One expanded metadata entry: `composer.json` plus the fields the registry computes (`name`,
+ * `version`, `version_normalized`, `time` and `published-time`, `dist`). `time` and
+ * `published-time` are both the version's publication time (`manifest.published`) in PHP's
+ * `DATE_RFC3339` form (`2026-10-28T10:12:00+00:00`), as Packagist writes them; Composer's
+ * cooldown policy reads `published-time`. Both are omitted when `published` is not a valid
+ * timestamp.
+ */
 function indexEntry(m: Manifest, publicUrl: string): Json {
   const entry: Json = {};
   for (const [key, value] of Object.entries(m.native)) {
@@ -219,6 +240,12 @@ function indexEntry(m: Manifest, publicUrl: string): Json {
   entry.name = m.name;
   entry.version = m.version;
   entry.version_normalized = normalizeComposerVersion(m.version);
+  const published = publicationTime(m.published);
+  if (published !== null) {
+    const time = rfc3339Offset(published);
+    entry.time = time;
+    entry["published-time"] = time;
+  }
   const archive = archiveFileOf(m.files);
   entry.dist = {
     type: "zip",
@@ -410,21 +437,22 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     {
       title: "Configure with Composer",
       description:
-        "Add the registry's public entry point to the project's composer.json; no token and no auth.json are needed.",
+        "Add the public entry point as a canonical repository, so Packagist never serves the names found here; no token and no auth.json are needed.",
       group,
       variant: "Command",
       filename: "terminal",
       language: "shell",
-      body: `composer config repositories.sreg-public composer ${url}\n`,
+      body: `composer config repositories.sreg-public '${JSON.stringify({ type: "composer", url, canonical: true })}'\n`,
     },
     {
       title: "composer.json",
-      description: "Or add the public entry point to the project's composer.json by hand.",
+      description:
+        "Or add the public entry point to the project's composer.json by hand; canonical keeps Packagist from serving the names found here.",
       group,
       variant: "Files",
       filename: "composer.json",
       language: "json",
-      body: json({ repositories: [{ type: "composer", url }] }),
+      body: json({ repositories: [{ type: "composer", url, canonical: true }] }),
     },
   ];
   if (packages.length > 0) {
@@ -437,6 +465,20 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     });
   }
   return snippets;
+}
+
+/** The Packagist warning for the vendors of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const vendors = uniqueSorted(packages.filter((n) => n.includes("/")).map((n) => splitName(n)[0]));
+  if (vendors.length === 0) vendors.push("acme");
+  const many = vendors.length > 1;
+  const list = listOf(vendors);
+  return (
+    `The repository is canonical, so Composer takes the packages of this registry only from it. ` +
+    `A project without this repository resolves ${list}/... on Packagist instead. ` +
+    `Reserve the vendor${many ? "s" : ""} ${list} on Packagist, for example by publishing a placeholder package ` +
+    `under ${many ? "each of them" : "it"}, so nobody else can publish there.`
+  );
 }
 
 function clientConfig(
@@ -454,11 +496,14 @@ function clientConfig(
   const withToken = new URL(`${base}/composer`);
   withToken.username = login;
   withToken.password = password;
-  const repository = (url: string) => ({ repositories: [{ type: "composer", url }] });
+  const repository = (url: string) => ({
+    repositories: [{ type: "composer", url, canonical: true }],
+  });
   const group = "Set up the registry";
   const composerJson = (variant: string): Snippet => ({
     title: "composer.json",
-    description: "Add the registry to the project's composer.json.",
+    description:
+      "Add the registry to the project's composer.json; canonical keeps Packagist from serving the names found here.",
     group,
     variant,
     filename: "composer.json",
@@ -469,13 +514,13 @@ function clientConfig(
     {
       title: "Configure with Composer",
       description:
-        "Add the registry to the project's composer.json and the token to its auth.json (Composer always writes http-basic credentials to auth.json; add --global to both commands for every project); keep auth.json out of version control.",
+        "Add the registry as a canonical repository, so Packagist never serves the names found here, and the token to auth.json (Composer always writes http-basic credentials to auth.json; add --global to both commands for every project); keep auth.json out of version control.",
       group,
       variant: "Command",
       filename: "terminal",
       language: "shell",
       body:
-        `composer config repositories.sreg composer ${base}/composer\n` +
+        `composer config repositories.sreg '${JSON.stringify({ type: "composer", url: `${base}/composer`, canonical: true })}'\n` +
         `composer config http-basic.${host} ${login} ${password}\n`,
     },
     composerJson("Bearer (auth.json)"),
@@ -503,7 +548,7 @@ function clientConfig(
     {
       title: "composer.json with the token in the URL (no auth.json needed)",
       description:
-        "Put the token into the repository URL in composer.json instead of using auth.json; only where composer.json is not shared.",
+        "Put the token into the canonical repository URL in composer.json instead of using auth.json; only where composer.json is not shared.",
       group,
       variant: "Token in the URL",
       filename: "composer.json",
@@ -562,6 +607,7 @@ export const composerAdapter: Adapter = {
   fileUrl: (m, _file, publicUrl) => distUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => distUrl(publicUrl, m.name, m.version),
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "composer"),
   validateRange: (constraint) => isValidRange(constraint, "composer"),

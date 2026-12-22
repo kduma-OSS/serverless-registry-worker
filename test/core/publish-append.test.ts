@@ -126,6 +126,29 @@ describe("append", () => {
     expect(JSON.parse(index?.body ?? "")).toEqual([["tool-linux.tar.gz", "tool-macos.tar.gz"]]);
   });
 
+  it("never moves published when files are appended at the end of the append window", async () => {
+    const a = await file("a.bin", "a");
+    const b = await file("b.bin", "b");
+    const c = await file("c.bin", "c");
+    await send("tool-p", [a], T0);
+    const before = await readManifest(env, "generic", "tool-p", "1.0.0");
+    expect(before?.published).toBe("2026-10-28T10:00:00Z");
+
+    // The latest moment the 24 hour append window allows, far from the original publish time.
+    const edge = new Date(T0.getTime() + 24 * 60 * 60 * 1000 - 1000);
+    await send("tool-p", [b], edge, true);
+    const after = await readManifest(env, "generic", "tool-p", "1.0.0");
+    expect(after?.files.map((f) => f.name)).toEqual(["a.bin", "b.bin"]);
+    expect(after?.published).toBe("2026-10-28T10:00:00Z");
+
+    // Past the window the append is refused and the manifest is left as it was.
+    const past = new Date(T0.getTime() + 24 * 60 * 60 * 1000 + 1000);
+    expect(await code(send("tool-p", [c], past, true))).toBe("version_closed");
+    const refused = await readManifest(env, "generic", "tool-p", "1.0.0");
+    expect(refused?.published).toBe("2026-10-28T10:00:00Z");
+    expect(refused?.files.map((f) => f.name)).toEqual(["a.bin", "b.bin"]);
+  });
+
   it("publishes a version that does not exist yet like a normal publish", async () => {
     const f = await file("a.bin", "a");
     const res = await send("tool-b", [f], T0, true);

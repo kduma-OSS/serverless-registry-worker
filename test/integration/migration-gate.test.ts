@@ -161,12 +161,12 @@ describe("while another isolate holds the migration lock", () => {
 
     await env.AUTH.delete(MIGRATE_LOCK_KEY);
     expect((await send("GET", "/composer/packages.json")).status).not.toBe(503);
-    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("5");
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
     expect(await env.AUTH.get("cred:old-02", "text")).toBe(before);
   });
 });
 
-describe("a bucket problem while the schema is below 5", () => {
+describe("a bucket problem while the schema is below the current version", () => {
   /** The installation used another bucket and still holds schema 4 data. */
   async function pendingWithBadBucket(): Promise<string> {
     const admin = await credential("root", "admin");
@@ -215,7 +215,7 @@ describe("a bucket problem while the schema is below 5", () => {
     // Now nothing is wrong with the bucket and the migration runs on the next request.
     const done = await call("GET", "/api/v1/whoami", { token: admin });
     expect(done.status).toBe(200);
-    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("5");
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
     // The migration writes no credential: the record is converted on read.
     expect(
       ((await env.AUTH.get("cred:old-00", "json")) as { grantSyntax?: number }).grantSyntax,
@@ -232,7 +232,7 @@ describe("a bucket problem while the schema is below 5", () => {
     expect(await res.json()).toEqual({ accepted: true });
 
     expect((await call("GET", "/api/v1/whoami", { token: admin })).status).toBe(200);
-    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("5");
+    expect(await env.AUTH.get(SCHEMA_VERSION_KEY)).toBe("6");
   });
 });
 

@@ -42,6 +42,7 @@ import {
   type RoleGrants,
 } from "./auth";
 import { ValidationError } from "./errors";
+import { parseGroupDisplay, type GroupDisplay } from "./groups";
 import { syncGhRepoIndex } from "./ghindex";
 import { validateGrants } from "./grants";
 import { planIssueAction, type IssueAction } from "./grantIssues";
@@ -675,11 +676,35 @@ function checkIncludePublicType(body: Record<string, unknown>): void {
   }
 }
 
-/** The record with `include_public` stored only when it is `true`. */
-function withIncludePublic(record: CredentialRecord, includePublic: boolean): CredentialRecord {
+/**
+ * `group_display` of a request body for a credential holding `roles` (docs/api.md 6.13, 6.15):
+ * `current` when absent; anything but `off` needs the `read` role, and a credential without it
+ * goes back to the default. Throws `400 invalid_request` for an unknown value.
+ */
+function parseCredentialDisplay(
+  roles: readonly Kind[],
+  body: Record<string, unknown>,
+  current: GroupDisplay = "full",
+): GroupDisplay {
+  const value = parseGroupDisplay(body, undefined);
+  if (roles.includes("read")) return value ?? current;
+  if (value !== undefined && value !== "off") invalid("`group_display` needs the read role.");
+  return "full";
+}
+
+/** What a credential with the `read` role can set about its reading. */
+interface ReadSettings {
+  includePublic: boolean;
+  groupDisplay: GroupDisplay;
+}
+
+/** The record with the settings stored only when they are not the default (`false`, `full`). */
+function withReadSettings(record: CredentialRecord, settings: ReadSettings): CredentialRecord {
   const next: CredentialRecord = { ...record };
-  if (includePublic) next.include_public = true;
+  if (settings.includePublic) next.include_public = true;
   else delete next.include_public;
+  if (settings.groupDisplay !== "full") next.group_display = settings.groupDisplay;
+  else delete next.group_display;
   return next;
 }
 
@@ -705,24 +730,24 @@ async function storeNewCredential(
   grants: RoleGrants,
   secretSpec: unknown,
   now: Date,
-  includePublic = false,
+  settings: ReadSettings = { includePublic: false, groupDisplay: "full" },
 ): Promise<{ credential: Credential; token?: string; login?: LoginReveal }> {
   if ((await getCredential(env, project, { fresh: true })) !== null)
     throw new ValidationError("credential_exists");
   // `null`: a credential without a secret yet; one is added later (6.17).
   if (secretSpec === null) {
     if (roles.includes("admin")) invalid("An admin credential needs a secret.");
-    const record = withIncludePublic(
+    const record = withReadSettings(
       { project, roles, auth: [], grants, migrationIssues: [] },
-      includePublic,
+      settings,
     );
     await writeCredential(env, null, record);
     return { credential: await toCredential(record) };
   }
   const { entry, secret, login } = await newAuthEntry(env, project, secretSpec, roles, [], now);
-  const record = withIncludePublic(
+  const record = withReadSettings(
     { project, roles, auth: [entry], grants, migrationIssues: [] },
-    includePublic,
+    settings,
   );
   await writeCredential(env, null, record);
   const credential = await toCredential(record);
@@ -749,7 +774,10 @@ export async function createCredential(
   const grants = parseRoleGrants(roles, body);
   // A new credential has no issues: the ids are checked for their type and ignored.
   parseResolveMigrationIssues(body);
-  const includePublic = parseIncludePublic(roles, body);
+  const settings: ReadSettings = {
+    includePublic: parseIncludePublic(roles, body),
+    groupDisplay: parseCredentialDisplay(roles, body),
+  };
   return storeNewCredential(
     env,
     project,
@@ -757,7 +785,7 @@ export async function createCredential(
     grants,
     secret === undefined ? { type: "key" } : secret,
     now,
-    includePublic,
+    settings,
   );
 }
 
@@ -781,16 +809,18 @@ export async function updateGrants(
     ...GRANT_ROLES.map((role) => `${role}_grants`),
     "roles",
     "include_public",
+    "group_display",
     "resolveMigrationIssues",
   ];
   if (!fields.some((field) => field in body)) {
     invalid(
-      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants`, `roles`, `include_public` or `resolveMigrationIssues` is required.",
+      "`grants`, `read_grants`, `publish_grants`, `yank_grants`, `delete_grants`, `roles`, `include_public`, `group_display` or `resolveMigrationIssues` is required.",
     );
   }
   const resolved = parseResolveMigrationIssues(body);
   // Before the checks that read other credentials: a malformed value is always `400`.
   checkIncludePublicType(body);
+  parseGroupDisplay(body, undefined);
   let roles = record.roles;
   if (body.roles !== undefined) {
     if (!isRoleSet(body.roles)) {
@@ -818,7 +848,10 @@ export async function updateGrants(
       invalid(`The active secret ${id} would be left without a role: expire it first.`);
     }
   }
-  const includePublic = parseIncludePublic(roles, body, record.include_public === true);
+  const settings: ReadSettings = {
+    includePublic: parseIncludePublic(roles, body, record.include_public === true),
+    groupDisplay: parseCredentialDisplay(roles, body, record.group_display),
+  };
   // A role the credential no longer holds lost its grants (`parseRoleGrants`), and its issues
   // go with them; an admin-only credential holds none of the four.
   const migrationIssues = reconcileMigrationIssues(
@@ -831,10 +864,7 @@ export async function updateGrants(
     ),
     resolved,
   );
-  const updated = withIncludePublic(
-    { ...record, roles, grants, auth, migrationIssues },
-    includePublic,
-  );
+  const updated = withReadSettings({ ...record, roles, grants, auth, migrationIssues }, settings);
   await writeCredential(env, record, updated);
   return toCredential(updated);
 }

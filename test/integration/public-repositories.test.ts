@@ -84,6 +84,7 @@ describe("the public repositories API", () => {
       name: "Scratch",
       hosts: ["scratch.example.com"],
       grants: [],
+      group_display: "off",
       migrationIssues: [],
     });
     const again = await call("POST", "/api/v2/public-repositories", {
@@ -190,7 +191,9 @@ describe("a public repository on its own host", () => {
     expect(html).not.toContain("acme/secret");
     expect(html).not.toContain("Sign in");
     const page = await (await site("/packages/composer/acme%2Fsdk")).text();
-    expect(page).toContain(`composer config repositories.sreg-public composer ${SITE}/composer`);
+    expect(page).toContain("composer config repositories.sreg-public");
+    expect(page).toContain(`${SITE}/composer`);
+    expect(page).toContain("canonical");
     expect((await site("/packages/composer/acme%2Fsecret")).status).toBe(404);
     const file = await site("/packages/composer/acme%2Fsdk/1.0.0/files/acme-sdk-1.0.0.zip");
     expect(file.status).toBe(302);

@@ -437,6 +437,29 @@ For the consumer's own CI, add a `gh` secret for its repository and use
 
 <!-- screenshot: the consumer view with packages and configuration snippets -->
 
+### Cooldowns
+
+Clients that hold back versions published less than some time ago (npm `min-release-age`,
+pnpm `minimumReleaseAge`, Composer `policy.cooldown`, Cargo `min-publish-age`, Renovate,
+Dependabot) read the publication time from the registry. The registry reports it in every
+ecosystem's native field, as the time the version was committed here, which a publisher cannot
+choose (the table is under [Publishing](spec.md#publishing) in the specification). Maven has no
+such field.
+
+- **Composer 2.11**: the cooldown works with this registry. To let your own packages through,
+  list them under `ignore` in the cooldown configuration, e.g.
+  `"ignore": { "acme/*": "Our own packages" }`; `--no-cooldown` skips it for one run. See
+  [Composer's documentation](https://getcomposer.org/doc/06-config.md#cooldown).
+- **Cargo**: index lines carry `pubtime`, so `registries.<name>.min-publish-age` applies to
+  this registry where your Cargo version supports it.
+
+An installation updated from an older release gets the fields through data migration 6: it
+queues every Composer and cargo package for the hourly repair, which rebuilds at most 50
+packages a run, so a large registry is up to date within some hours. Run **Reindex** on a
+package to update it sooner. Without `PUBLIC_URL` the migration queues nothing, and each
+package gains the fields on its next publish, yank or reindex. Until then a Composer client
+with the cooldown enabled fails on the packages not yet rebuilt.
+
 ### Public packages
 
 The registry is private until you open something. To let anyone install selected packages
@@ -1371,7 +1394,8 @@ and lists the error of each attempt. Set
   so this happens only while migrations 1 to 3 run on an installation upgraded from before
   0.5.0 (they rebuild the package list, the `gh-repo:` index and the dependency graphs), and
   for a moment when two isolates start together. It ends on its own (while the free-plan KV
-  write quota is used up, the answer is the `500` above). Only
+  write quota is used up, the answer is the `500` above). A release with data migration 6 (see
+  [Cooldowns](#cooldowns)) also answers it while it queues the Composer and cargo packages. Only
   `GET /api/v1/version`, `POST /logout`, the bucket repair, the sign-in and the bucket banner
   pages (both only while there is a bucket problem) and static files are answered meanwhile. While the R2 bucket has a problem (`bucket_mismatch`) no migration runs at all, and
   the routes that use the bucket answer `bucket_mismatch` first: confirm or fix the bucket,

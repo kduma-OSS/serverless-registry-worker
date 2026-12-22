@@ -119,7 +119,11 @@ describe("the PUT body", () => {
   it("requires grants, ignores dependencies and refuses other fields", () => {
     expect(
       parsePublicAccessBody({ grants: [{ eco: "npm", package: "x" }], dependencies: [{}] }),
-    ).toEqual([{ eco: "npm", package: "x", versions: "*", transitive: false }]);
+    ).toEqual({
+      grants: [{ eco: "npm", package: "x", versions: "*", transitive: false }],
+      group_display: undefined,
+    });
+    expect(parsePublicAccessBody({ grants: [], group_display: "full" }).group_display).toBe("full");
     expect(refused(() => parsePublicAccessBody({}))).toContain("required");
     expect(refused(() => parsePublicAccessBody({ grants: [], extra: 1 }))).toContain("extra");
   });
