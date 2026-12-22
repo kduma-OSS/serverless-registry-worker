@@ -31,6 +31,12 @@ export const DEFAULT_MAX_PUBLISH_SCOPES = 20;
 /** Highest accepted `MAX_PUBLISH_SCOPES`: the scopes travel inside the token, in a header. */
 export const MAX_PUBLISH_SCOPES_CEILING = 100;
 
+/** What the settings show while `OCI_UNTAGGED_RETENTION_DAYS` is unset. */
+export const NO_UNTAGGED_RETENTION = "off";
+
+/** Highest accepted `OCI_UNTAGGED_RETENTION_DAYS` (100 years). */
+const MAX_RETENTION_DAYS = 36500;
+
 /** Whether update checks run when `CHECK_UPDATES` is unset or blank. */
 export const DEFAULT_CHECK_UPDATES = true;
 
@@ -149,6 +155,20 @@ export function maxPublishScopes(env: Pick<Env, "MAX_PUBLISH_SCOPES">): number {
   return value >= 1 && value <= MAX_PUBLISH_SCOPES_CEILING ? value : DEFAULT_MAX_PUBLISH_SCOPES;
 }
 
+/**
+ * `OCI_UNTAGGED_RETENTION_DAYS` as a number: the age in days at which the cron prunes untagged
+ * versions. `null` turns that off: when unset, and also for anything but a whole number from 1
+ * to 36500, because a mistake must not delete anything.
+ */
+export function untaggedRetentionDays(
+  env: Pick<Env, "OCI_UNTAGGED_RETENTION_DAYS">,
+): number | null {
+  const raw = env.OCI_UNTAGGED_RETENTION_DAYS?.trim() ?? "";
+  if (!/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return value >= 1 && value <= MAX_RETENTION_DAYS ? value : null;
+}
+
 /** `TOKEN_PREFIX`, or the default (no prefix) when the variable is unset. */
 export function tokenPrefix(env: Pick<Env, "TOKEN_PREFIX">): string {
   return env.TOKEN_PREFIX ?? DEFAULT_TOKEN_PREFIX;
@@ -185,6 +205,7 @@ export type SetupName =
   | "ECOSYSTEMS"
   | "MAX_UPLOAD_BYTES"
   | "APPEND_WINDOW_HOURS"
+  | "OCI_UNTAGGED_RETENTION_DAYS"
   | "TOKEN_PREFIX"
   | "LOGIN_TOKEN_EXTENDED_TTL_HOURS"
   | "MAX_PUBLISH_SCOPES"
@@ -283,6 +304,15 @@ const SETUP_ROWS: readonly SetupRow[] = [
     default: String(DEFAULT_APPEND_WINDOW_HOURS),
     purpose: "How long after publishing files may still be appended to a generic version.",
     howTo: "Unset: 24 hours.",
+    docsAnchor: "optional-variables",
+  },
+  {
+    name: "OCI_UNTAGGED_RETENTION_DAYS",
+    level: "optional",
+    secret: false,
+    default: NO_UNTAGGED_RETENTION,
+    purpose: "The age in days at which the hourly cleanup deletes untagged OCI versions.",
+    howTo: "Unset: off, untagged versions are kept until they are deleted or pruned by hand.",
     docsAnchor: "optional-variables",
   },
   {

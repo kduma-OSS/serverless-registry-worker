@@ -154,7 +154,7 @@ the contract allows:
 | `MAX_UPLOAD_BYTES`            | `536870912` (512 MiB)                          | largest `size` of each file in `init`                                                                                                                                                                                                                                                                                                                     |
 | `APPEND_WINDOW_HOURS`         | `24`                                           | how long after `published` files may still be appended to a version (6.4.1)                                                                                                                                                                                                                                                                               |
 | `MAX_PUBLISH_SCOPES`          | `20`                                           | most `scopes` a publish login (2.6, 6.20) can name; 1 to 100, anything else means the default                                                                                                                                                                                                                                                             |
-| `OCI_UNTAGGED_RETENTION_DAYS` | unset (off)                                    | not implemented yet (section 14); when set, the hourly cron prunes untagged `oci` versions older than this many days, and it is the default `olderThanDays` of `prune` (6.34)                                                                                                                                                                             |
+| `OCI_UNTAGGED_RETENTION_DAYS` | unset (off)                                    | a whole number from 1 to 36500, anything else means off; when set, the hourly cron prunes untagged `oci` versions at least this many days old, and it is the default `olderThanDays` of `prune` (6.34)                                                                                                                                                    |
 | `TOKEN_PREFIX`                | empty                                          | optional token prefix (2.1)                                                                                                                                                                                                                                                                                                                               |
 | `SESSION_SECRET`              | none (a secret)                                | HMAC key of the panel session cookie (2.3); while it is unset, a panel login answers `500 internal_error` naming the setting; rotating it invalidates every session                                                                                                                                                                                       |
 
@@ -1373,7 +1373,7 @@ a `GET` response can be sent back after editing its grants, like `dependencies`.
 Rows 6.12 to 6.16 and 6.24 to 6.30 are `/api/v2` paths: the same method and path under
 `/api/v1` answers `410 gone` (1.1), except the `PATCH` of 6.25.2, which is new in `/api/v2`
 (`404`). Every other row is `/api/v1`. Rows 6.31 to 6.34 exist only for the `oci` ecosystem
-and are not released yet; 6.34 is not implemented (section 14).
+and are not released yet (section 14).
 
 ### 6.1 Auth entry identifiers
 
@@ -3202,22 +3202,22 @@ clients repeat the call with it, and with the same `dryRun`, until it is `null`.
 
 ### 6.34 `POST /api/v1/packages/oci/<name>/prune`
 
-**Not implemented yet** (section 14): the path answers `404 not_found`.
-
-`oci` only. Role `delete`, with a `delete` grant for the repository that covers the versions
-to prune (their names are opaque, 5.1.5, so in practice a grant with `versions: *`), or
-`admin`; `403 forbidden` otherwise. Deletes, as 6.9 does, the versions of the repository that
-are of kind `untagged`, that no manual tag points at, that were published more than
-`olderThanDays` days ago and that are not referrers of an existing image. Named versions are
-never pruned, and a referrer whose subject still has an owner is never pruned.
+`oci` only. Role `delete`, with a `delete` grant for all versions of the repository
+(`versions: *`: the names of untagged versions are opaque, 5.1.5), or `admin`; `403 forbidden`
+otherwise, and for every login token that is limited to operations (2.6): none of them stands
+for a prune. Deletes, as 6.9 does, the versions of the repository that are of kind `untagged`,
+that no manual tag points at and that were published at least `olderThanDays` days ago. Named
+versions are never pruned. Neither are referrers: they go with the last owner of their subject,
+as in 6.9, so the signatures and SBOMs of every version that stays are kept. A version that gets
+a manual tag while the request runs is kept.
 
 Request (the body is optional):
 
-| Field           | Type    | Required | Description                                                                                                                            |
-| --------------- | ------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `olderThanDays` | integer | no       | the retention period in days, at least 0; default `OCI_UNTAGGED_RETENTION_DAYS` (1.5), and `400 invalid_request` when neither is given |
-| `dryRun`        | boolean | no       | default `false`; `true` reports the versions that would be deleted and deletes nothing                                                 |
-| `cursor`        | string  | no       | continue where the previous response stopped                                                                                           |
+| Field           | Type    | Required | Description                                                                                                                                                 |
+| --------------- | ------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `olderThanDays` | integer | no       | the retention period in days, at least 0; `0` takes every age; default `OCI_UNTAGGED_RETENTION_DAYS` (1.5), and `400 invalid_request` when neither is given |
+| `dryRun`        | boolean | no       | default `false`; `true` reports the versions that would be deleted and deletes nothing                                                                      |
+| `cursor`        | string  | no       | continue where the previous response stopped (opaque, from `cursor`)                                                                                        |
 
 Response `200`:
 
@@ -3234,10 +3234,23 @@ Response `200`:
 }
 ```
 
-`deletedVersions` lists the versions this step deleted (with `dryRun`: would delete). `cursor`
-works as in 6.33. Errors: `400 invalid_request`, `403 forbidden`, `404 not_found`,
-`426 client_too_old`. With `OCI_UNTAGGED_RETENTION_DAYS` set, the hourly cron prunes every
-repository the same way, within a budget.
+`deletedVersions` lists the versions this step deleted (with `dryRun`: would delete) by name,
+without the referrers that go with them. It can be empty although there are more. A step deletes
+at most 20 versions, each with a write of the state document, or names at most 1000 with
+`dryRun`. `cursor` works as in 6.33: repeat the call with it, and with the same other fields,
+until it is `null`. An error after the first delete of a step ends the step with a `200`; if it
+lasts, the next step reports it.
+
+When the state document holds 10,000 candidates for garbage collection (6.33), a prune first lets
+collection catch up; if that is not possible yet, because the objects are within their grace
+period, it answers `429 rate_limited`. Errors: `400 invalid_request` (a field is malformed, or
+there is no period), `403 forbidden`, `404 not_found`, `426 client_too_old`, `429 rate_limited`
+(above, or the repository is being deleted or changed too often), `500 internal_error` (there are
+too many candidates, and a manifest that cannot be read stops collection, 6.33),
+`503 repository_unavailable`.
+
+With `OCI_UNTAGGED_RETENTION_DAYS` set, the hourly cron prunes every repository the same way,
+within a budget, while `oci` is enabled.
 
 ## 7. Client behaviour
 
@@ -4162,11 +4175,11 @@ through both would be two different packages.
 
 > **Status: implemented in the Worker, not released.** The Worker's code has the publish (6.4,
 > 6.5), the read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of
-> versions and packages, `reindex` (6.11), `gc` (6.33), referrers with the artifacts of older cosign
+> versions and packages, `reindex` (6.11), `gc` (6.33), `prune` (6.34) with
+> `OCI_UNTAGGED_RETENTION_DAYS`, referrers with the artifacts of older cosign
 > versions (6.4, 14.7) and the rules for old clients (section 3).
 > While the module is being completed, `oci` is not in the default of `ECOSYSTEMS` and has to be
-> enabled there. **Not implemented yet:** `prune` (6.34, which
-> answers `404`) with `OCI_UNTAGGED_RETENTION_DAYS`, and everything in `sreg` (the `sreg oci`
+> enabled there. **Not implemented yet:** everything in `sreg` (the `sreg oci`
 > commands, Helm charts included). This note is removed when the module ships.
 
 The read part of the OCI Distribution API, as used by docker, containerd (Kubernetes), podman,

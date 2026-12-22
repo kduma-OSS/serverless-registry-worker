@@ -72,6 +72,7 @@ import {
 import { commit, init } from "./core/publish";
 import {
   deleteTag,
+  pruneRepository,
   putTag,
   scanRepository,
   type RepositoryTarget,
@@ -601,6 +602,14 @@ const routes = new Router<ApiRoute>()
   .add("POST", "/api/v1/packages/:eco/:name/gc", {
     auth: ADMIN,
     handler: async (c) => ok(await scanRepository(c.env, repositoryTarget(c), c.body)),
+  })
+  .add("POST", "/api/v1/packages/:eco/:name/prune", {
+    auth: DELETERS,
+    // No login is approved for this, so a login token may not do it (`ops`).
+    handler: async (c) => {
+      requireMayModify(c, "delete", p(c, "eco"), p(c, "name"));
+      return ok(await pruneRepository(c.env, repositoryTarget(c), c.body));
+    },
   })
   .add("POST", "/api/v1/packages/:eco/:name/:version/backfill-digests", {
     auth: ADMIN,

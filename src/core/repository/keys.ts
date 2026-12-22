@@ -20,6 +20,8 @@ import { decodePackageName, encodePackageName, indexKey, packagePrefix } from ".
 
 /** Where the cron keeps the repository it continues with. */
 export const REPOSITORY_CURSOR_KEY = "_meta/repository-cursor.json";
+/** The same for retention. */
+export const RETENTION_CURSOR_KEY = "_meta/retention-cursor.json";
 
 const JSON_SUFFIX = ".json";
 

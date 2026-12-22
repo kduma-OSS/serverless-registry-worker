@@ -217,6 +217,7 @@ describe("cleanup: secrets", () => {
       upgradedPackages: 0,
       repairedPackages: 0,
       collectedObjects: 0,
+      prunedVersions: 0,
     });
   });
 });

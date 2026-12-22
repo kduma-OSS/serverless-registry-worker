@@ -9,6 +9,7 @@ import type { Env } from "../../env";
 import type { OciVersion } from "../admin";
 import type { Identity } from "../auth";
 import type { AccessIdentity } from "../closure";
+import { untaggedRetentionDays } from "../config";
 import { ValidationError } from "../errors";
 import { publishScope } from "../publishGrant";
 import { withPublicGrants } from "../public";
@@ -18,15 +19,22 @@ import { rfc3339 } from "../time";
 import { type LoadedVersion, loadVersion, loadVersions, tagReader } from "../versions";
 import { hasManifests, readAvailableState } from "./availability";
 import { repositoryContext } from "./context";
-import { collect } from "./gc";
+import { type Budget, collect, type CollectResult } from "./gc";
 import { isOwnKeyName } from "./keys";
 import { deleteVersion, removeTag, setTag, setYanked } from "./modify";
 import { settleRepositoryMeta } from "./meta";
 import { settleOrMark } from "./publish";
+import { DAY_MS, previewPrune, pruneStep, type PruneStep } from "./prune";
 import { beginPurge, continuePurge } from "./purge";
 import { type ReindexCursor, reindexStep } from "./reindex";
-import { SCAN_PHASES, type ScanCursor, scanStep } from "./scan";
-import { entryOf, readState, type RepoContext, type RepositoryState } from "./state";
+import { SCAN_PHASES, type ScanCursor, scanStep, unreadable } from "./scan";
+import {
+  checkNotPurging,
+  entryOf,
+  readState,
+  type RepoContext,
+  type RepositoryState,
+} from "./state";
 
 export type RepositoryEnv = Pick<Env, "R2_BUCKET" | "AUTH" | "ECOSYSTEMS">;
 
@@ -98,6 +106,34 @@ export async function yankRepositoryVersion(
 /** R2 operations after which a delete leaves the referrers of what it deleted to the cron. */
 export const CASCADE_BUDGET = 100;
 
+/** Of a version that was deleted without its manifest. */
+function logDamaged(c: RepoContext, version: string): void {
+  console.error(
+    `The manifest of ${c.adapter.eco}/${c.name} ${version} was missing or damaged: ` +
+      "only a full scan (gc) finds the objects of the version.",
+  );
+}
+
+/**
+ * Deletes the referrers that deletes have left without an owner, and garbage that is due. A
+ * failure is only logged: nobody can read them any more, and the cron goes on where this stopped.
+ */
+async function collectOrphans(
+  c: RepoContext,
+  budget: Budget,
+  what: string,
+): Promise<CollectResult | null> {
+  try {
+    return await collect(c, budget);
+  } catch (e) {
+    console.error(
+      `The referrers of ${what} were not all deleted:`,
+      e instanceof Error ? e.message : String(e),
+    );
+    return null;
+  }
+}
+
 /**
  * Deletes a version, for a caller who may do it. What it alone referred to is left to garbage
  * collection, which the cron runs; only if referrers may have lost their last owner a first,
@@ -111,23 +147,11 @@ export async function deleteRepositoryVersion(
   const counted = countingBucket(env.R2_BUCKET);
   const { c } = await open({ ...env, R2_BUCKET: counted.bucket }, target);
   const { damaged, cascade } = await deleteVersion(c, { version, allows: checked });
-  if (damaged) {
-    console.error(
-      `The manifest of ${target.adapter.eco}/${target.name} ${version} was missing or damaged: ` +
-        "only a full scan (gc) finds the objects of the version.",
-    );
-  }
+  if (damaged) logDamaged(c, version);
   if (cascade) {
     const limit = counted.count() + CASCADE_BUDGET;
-    try {
-      await collect(c, { exhausted: () => counted.count() >= limit });
-    } catch (e) {
-      // Nobody can read them any more, and the cron goes on where this stopped.
-      console.error(
-        `The referrers of ${target.adapter.eco}/${target.name} ${version} were not all deleted:`,
-        e instanceof Error ? e.message : String(e),
-      );
-    }
+    const what = `${target.adapter.eco}/${target.name} ${version}`;
+    await collectOrphans(c, { exhausted: () => counted.count() >= limit }, what);
   }
   await settleOrMark(env, c, { updated: rfc3339(target.now), touch: true }, target.publicUrl);
 }
@@ -197,7 +221,7 @@ function decodeCursor<T>(value: unknown, isValid: (cursor: Fields) => boolean): 
 
 type Fields = Record<string, unknown>;
 
-function encodeCursor(cursor: ReindexCursor | ScanCursor | null): string | null {
+function encodeCursor(cursor: ReindexCursor | ScanCursor | PruneCursor | null): string | null {
   return cursor === null ? null : encodeURIComponent(JSON.stringify(cursor));
 }
 
@@ -207,6 +231,8 @@ const isReindexCursor = ({ recovery, after, manifests }: Fields) =>
 const isScanCursor = ({ phase, after }: Fields) =>
   (SCAN_PHASES as readonly unknown[]).includes(phase) &&
   (after === null || typeof after === "string");
+
+const isPruneCursor = ({ after }: Fields) => after === null || typeof after === "string";
 
 /** What a step of a reindex answers. */
 export interface ReindexResponse {
@@ -282,6 +308,120 @@ export async function scanRepository(
   if ((await readAvailableState(c)) === null) notFound();
   const { next, ...counts } = await scanStep(c, cursor, { dryRun, budget });
   return { eco: adapter.eco, name, dryRun, ...counts, cursor: encodeCursor(next) };
+}
+
+/** Where the next step of a prune goes on. */
+interface PruneCursor {
+  readonly after: string | null;
+}
+
+/**
+ * Versions a request prunes at most. Each is a write of the state document, of which R2 accepts
+ * about one per second, and a client does not wait for ever.
+ */
+export const PRUNE_PAGE = 20;
+/** Versions a dry run names at most. */
+export const PREVIEW_PAGE = 1000;
+
+/**
+ * Prunes some versions, and collects once if that is needed: for the referrers of what was
+ * deleted, or because there are too many candidates to go on. `collected` is `null` when there was
+ * no collection, or a failed one. The package list follows if anything was deleted.
+ */
+export async function pruneVersions(
+  env: Pick<RepositoryEnv, "R2_BUCKET">,
+  c: RepoContext,
+  options: { days: number; after: string | null; limit: number; budget: Budget },
+  collection: () => Budget,
+  publicUrl: string,
+): Promise<{ step: PruneStep; collected: CollectResult | null }> {
+  const { days, ...rest } = options;
+  const step = await pruneStep(c, { ...rest, before: c.now.getTime() - days * DAY_MS });
+  for (const version of step.damaged) logDamaged(c, version);
+  const collected =
+    step.cascade || step.full
+      ? await collectOrphans(c, collection(), `pruned versions of ${c.adapter.eco}/${c.name}`)
+      : null;
+  if (step.deleted.length > 0) {
+    await settleOrMark(env, c, { updated: rfc3339(c.now), touch: true }, publicUrl);
+  }
+  return { step, collected };
+}
+
+/** `POST /api/v1/packages/oci/<name>/prune`, one step, for a caller who may delete all of it. */
+export async function pruneRepository(
+  env: RepositoryEnv & Pick<Env, "OCI_UNTAGGED_RETENTION_DAYS">,
+  target: RepositoryTarget,
+  body: Fields,
+  limits: { versions?: number; preview?: number } = {},
+): Promise<{
+  eco: Eco;
+  name: string;
+  dryRun: boolean;
+  olderThanDays: number;
+  deletedVersions: readonly string[];
+  cursor: string | null;
+}> {
+  const { adapter, name, now } = target;
+  supportOf(adapter);
+  const { dryRun = false, olderThanDays: days = untaggedRetentionDays(env) } = body;
+  if (typeof dryRun !== "boolean") {
+    throw new ValidationError("invalid_request", "`dryRun` must be a boolean.");
+  }
+  if (days === null) {
+    throw new ValidationError(
+      "invalid_request",
+      "`olderThanDays` is required: this registry has no OCI_UNTAGGED_RETENTION_DAYS.",
+    );
+  }
+  if (typeof days !== "number" || !Number.isSafeInteger(days) || days < 0) {
+    throw new ValidationError(
+      "invalid_request",
+      "`olderThanDays` must be a non-negative whole number.",
+    );
+  }
+  const after = decodeCursor<PruneCursor>(body.cursor, isPruneCursor)?.after ?? null;
+  const counted = countingBucket(env.R2_BUCKET);
+  const { c, state } = await open({ ...env, R2_BUCKET: counted.bucket }, target);
+  checkNotPurging(state);
+  const answer = (step: Pick<PruneStep, "deleted" | "more" | "after">) => ({
+    eco: adapter.eco,
+    name,
+    dryRun,
+    olderThanDays: days,
+    deletedVersions: step.deleted,
+    cursor: step.more ? encodeCursor({ after: step.after }) : null,
+  });
+  if (dryRun) {
+    const before = now.getTime() - days * DAY_MS;
+    return answer(await previewPrune(c, { before, after, limit: limits.preview ?? PREVIEW_PAGE }));
+  }
+
+  const { step, collected } = await pruneVersions(
+    env,
+    c,
+    {
+      days,
+      after,
+      limit: limits.versions ?? PRUNE_PAGE,
+      budget: { exhausted: () => counted.count() >= STEP_BUDGET },
+    },
+    () => {
+      const limit = counted.count() + CASCADE_BUDGET;
+      return { exhausted: () => counted.count() >= limit };
+    },
+    target.publicUrl,
+  );
+  // The next step would find the same: a client that follows the cursor must not run in circles.
+  const isStuck = collected?.outcome !== "more" && (collected?.deleted ?? 0) === 0;
+  if (step.full && step.deleted.length === 0 && isStuck) {
+    if (collected?.outcome === "unreadable") unreadable();
+    throw new ValidationError(
+      "rate_limited",
+      "Too many objects of this repository wait for garbage collection; continue in some hours.",
+    );
+  }
+  return answer(step);
 }
 
 /** `404` unless the repository has the version, for operations that have nothing to do. */

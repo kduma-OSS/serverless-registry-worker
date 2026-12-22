@@ -20,6 +20,7 @@ import {
   setupStatus,
   showVersion,
   tokenPrefix,
+  untaggedRetentionDays,
   type PresignEnv,
 } from "../../src/core/config";
 import { ValidationError } from "../../src/core/errors";
@@ -203,6 +204,21 @@ describe("defaults of unset settings", () => {
   });
 });
 
+describe("untaggedRetentionDays", () => {
+  it("is off when unset, and for anything that is not a number of days", () => {
+    for (const value of [undefined, "", " ", "0", "-1", "1.5", "30d", "off", "true", "36501"]) {
+      const env = value === undefined ? {} : { OCI_UNTAGGED_RETENTION_DAYS: value };
+      expect(untaggedRetentionDays(env), String(value)).toBeNull();
+    }
+  });
+
+  it("is a number of days", () => {
+    expect(untaggedRetentionDays({ OCI_UNTAGGED_RETENTION_DAYS: "1" })).toBe(1);
+    expect(untaggedRetentionDays({ OCI_UNTAGGED_RETENTION_DAYS: " 30 " })).toBe(30);
+    expect(untaggedRetentionDays({ OCI_UNTAGGED_RETENTION_DAYS: "36500" })).toBe(36500);
+  });
+});
+
 describe("tokenPrefix", () => {
   it("returns the configured prefix", () => {
     expect(tokenPrefix({ TOKEN_PREFIX: "srg_" })).toBe("srg_");
@@ -252,6 +268,7 @@ describe("setupStatus", () => {
       "ECOSYSTEMS",
       "MAX_UPLOAD_BYTES",
       "APPEND_WINDOW_HOURS",
+      "OCI_UNTAGGED_RETENTION_DAYS",
       "TOKEN_PREFIX",
       "LOGIN_TOKEN_EXTENDED_TTL_HOURS",
       "MAX_PUBLISH_SCOPES",

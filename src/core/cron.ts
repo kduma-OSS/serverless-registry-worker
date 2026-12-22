@@ -4,20 +4,29 @@
  * credential record is never deleted, even when its last entry expires. For the repositories of
  * the OCI module it also hands over what a stale upload left behind to garbage collection, and
  * runs that within a budget. Both also happen while the ecosystem is disabled: disabling it
- * must not turn blobs into garbage nobody knows of.
+ * must not turn blobs into garbage nobody knows of. Only when a retention period is set does it
+ * delete published versions: untagged ones that are older.
  */
 
 import { ADAPTERS } from "../adapters/index";
 import { type Adapter, ECOS, type Manifest } from "../adapters/types";
 import type { Env } from "../env";
 import { getCredential, listCredentials, putCredential, type AuthRecordEntry } from "./auth";
-import { configuredPublicUrl } from "./config";
+import { configuredPublicUrl, enabledEcosystems, untaggedRetentionDays } from "./config";
 import { repositoryContext } from "./repository/context";
 import { type Budget, collect } from "./repository/gc";
-import { REPOSITORY_CURSOR_KEY, repositoryOfStateKey, statePrefix } from "./repository/keys";
+import {
+  REPOSITORY_CURSOR_KEY,
+  repositoryOfStateKey,
+  RETENTION_CURSOR_KEY,
+  statePrefix,
+} from "./repository/keys";
+import { pruneVersions } from "./repository/operations";
+import { DAY_MS, prunable } from "./repository/prune";
 import { settleOrMark } from "./repository/publish";
 import { continuePurge } from "./repository/purge";
 import { recoverUpload } from "./repository/recover";
+import { readState } from "./repository/state";
 import { countingBucket, repairPackages } from "./settle";
 import { syncGhRepoIndex } from "./ghindex";
 import {
@@ -31,7 +40,10 @@ import {
 import { rfc3339 } from "./time";
 import { isUnreadableRepository, loadVersions } from "./versions";
 
-export type CronEnv = Pick<Env, "AUTH" | "R2_BUCKET" | "ECOSYSTEMS" | "PUBLIC_URL">;
+export type CronEnv = Pick<
+  Env,
+  "AUTH" | "R2_BUCKET" | "ECOSYSTEMS" | "PUBLIC_URL" | "OCI_UNTAGGED_RETENTION_DAYS"
+>;
 
 /** Age after which a staging upload (committed or not) is removed. */
 export const STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -51,10 +63,13 @@ export interface CleanupResult {
   repairedPackages: number;
   /** Objects of repositories deleted by garbage collection, or because the repository was. */
   collectedObjects: number;
+  /** Untagged versions deleted because they were older than the retention period. */
+  prunedVersions: number;
 }
 
-/** Soft limits of R2 operations per run for the recovery of uploads and for collection. */
+/** Soft limits of R2 operations per run for the recovery of uploads, retention and collection. */
 export const RECOVERY_BUDGET = 300;
+export const RETENTION_BUDGET = 300;
 export const COLLECTION_BUDGET = 300;
 
 /**
@@ -127,8 +142,8 @@ async function cleanupStaging(
 }
 
 /** The state document the last run stopped at; `undefined` when it reached the end. */
-async function readRepositoryCursor(bucket: R2Bucket): Promise<string | undefined> {
-  const object = await bucket.get(REPOSITORY_CURSOR_KEY);
+async function readCursor(bucket: R2Bucket, cursorKey: string): Promise<string | undefined> {
+  const object = await bucket.get(cursorKey);
   if (object === null) return undefined;
   try {
     const value = await object.json<{ after?: unknown } | null>();
@@ -139,29 +154,40 @@ async function readRepositoryCursor(bucket: R2Bucket): Promise<string | undefine
   }
 }
 
+/** A repository that {@link visitRepositories} has come to. */
+interface Visit {
+  adapter: Adapter;
+  name: string;
+  /**
+   * Called before the first expensive step: should that end the invocation, the next run goes on
+   * with another repository.
+   */
+  begin(): Promise<void>;
+}
+
 /**
- * Collects garbage in the repositories that have work, and goes on deleting those whose delete
- * was interrupted; which ones, the custom metadata `work` of their state documents tells.
- * A run starts no further repository once `limit` R2 operations were used; the next one
- * continues after the last repository handled, so that a large one, or one that fails every
- * time, does not keep the others waiting. Returns the objects deleted.
+ * Walks the repositories that `wants` accepts by the listed state document, and starts none once
+ * the budget was used up. Where it stopped is stored under `cursorKey`; the next run continues
+ * there, so that a large repository, or one that fails every time, does not keep the others
+ * waiting. A visit handles its own errors.
  */
-export async function collectRepositories(
-  env: Pick<CronEnv, "R2_BUCKET" | "PUBLIC_URL">,
-  now: Date,
-  limit: number = COLLECTION_BUDGET,
-): Promise<number> {
-  const { bucket, budget } = budgeted(env.R2_BUCKET, limit);
+async function visitRepositories(
+  bucket: R2Bucket,
+  budget: Budget,
+  cursorKey: string,
+  wants: (stateObject: R2Object) => boolean,
+  visit: (repository: Visit) => Promise<void>,
+): Promise<void> {
   const adapters = Object.values(ADAPTERS).filter((a) => a.repository !== undefined);
-  const start = await readRepositoryCursor(bucket);
+  const start = await readCursor(bucket, cursorKey);
   let stored = start;
   const store = async (after: string | undefined) => {
     if (after === stored) return;
     // Best effort: without the cursor the next run only begins somewhere else.
     try {
-      if (after === undefined) await bucket.delete(REPOSITORY_CURSOR_KEY);
+      if (after === undefined) await bucket.delete(cursorKey);
       else {
-        await bucket.put(REPOSITORY_CURSOR_KEY, JSON.stringify({ after }), {
+        await bucket.put(cursorKey, JSON.stringify({ after }), {
           httpMetadata: { contentType: "application/json" },
         });
       }
@@ -171,8 +197,7 @@ export async function collectRepositories(
     }
   };
 
-  let deleted = 0;
-  let handled = false;
+  let last: string | undefined;
   for (const adapter of adapters.sort((a, b) => (a.eco < b.eco ? -1 : 1))) {
     const prefix = statePrefix(adapter.eco);
     if (start !== undefined && start > prefix && !start.startsWith(prefix)) continue;
@@ -187,34 +212,106 @@ export async function collectRepositories(
             ? { startAfter: start }
             : {}),
       });
-      for (const { key, customMetadata } of page.objects) {
+      for (const object of page.objects) {
+        const { key } = object;
         const name = repositoryOfStateKey(adapter.eco, key);
-        if (customMetadata?.work !== "1" || name === null) continue;
-        if (handled && budget.exhausted()) return deleted;
-        // Before the work: a repository that ends the invocation is not the next one again.
-        await store(key);
-        handled = true;
-        const what = `Garbage collection of ${adapter.eco}/${name}`;
-        try {
-          const c = repositoryContext(bucket, adapter, name, now);
-          const result = await collect(c, budget);
-          deleted += result.deleted;
-          if (result.outcome === "purge") deleted += (await continuePurge(c, budget)).deleted;
-          // The request behind this work may have ended before it changed the package list.
-          const updated = { updated: rfc3339(now), touch: false };
-          await settleOrMark(env, c, updated, configuredPublicUrl(env) ?? "");
-          if (result.outcome === "unreadable") {
-            logFailure(what, "stopped, the manifest of a live version cannot be read");
-          }
-        } catch (e) {
-          logFailure(what, e);
-        }
+        if (name === null || !wants(object)) continue;
+        if (last !== undefined && budget.exhausted()) return store(last);
+        last = key;
+        await visit({ adapter, name, begin: () => store(key) });
       }
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor !== undefined);
   }
   await store(undefined);
+}
+
+/**
+ * Collects garbage in the repositories that have work, and goes on deleting those whose delete
+ * was interrupted; which ones, the custom metadata `work` of their state documents tells.
+ * `limit` is the budget of R2 operations. Returns the objects deleted.
+ */
+export async function collectRepositories(
+  env: Pick<CronEnv, "R2_BUCKET" | "PUBLIC_URL">,
+  now: Date,
+  limit: number = COLLECTION_BUDGET,
+): Promise<number> {
+  const { bucket, budget } = budgeted(env.R2_BUCKET, limit);
+  const hasWork = ({ customMetadata }: R2Object) => customMetadata?.work === "1";
+  let deleted = 0;
+  await visitRepositories(
+    bucket,
+    budget,
+    REPOSITORY_CURSOR_KEY,
+    hasWork,
+    async ({ adapter, name, begin }) => {
+      await begin();
+      const what = `Garbage collection of ${adapter.eco}/${name}`;
+      try {
+        const c = repositoryContext(bucket, adapter, name, now);
+        const result = await collect(c, budget);
+        deleted += result.deleted;
+        if (result.outcome === "purge") deleted += (await continuePurge(c, budget)).deleted;
+        // The request behind this work may have ended before it changed the package list.
+        const updated = { updated: rfc3339(now), touch: false };
+        await settleOrMark(env, c, updated, configuredPublicUrl(env) ?? "");
+        if (result.outcome === "unreadable") {
+          logFailure(what, "stopped, the manifest of a live version cannot be read");
+        }
+      } catch (e) {
+        logFailure(what, e);
+      }
+    },
+  );
   return deleted;
+}
+
+/**
+ * Prunes the untagged versions that are older than `OCI_UNTAGGED_RETENTION_DAYS`; nothing while
+ * that is unset or the ecosystem is disabled. Every repository costs a read of its state
+ * document, those with old versions the deletes. Returns the versions deleted, without the
+ * referrers that went with them.
+ */
+export async function pruneRepositories(
+  env: Pick<CronEnv, "R2_BUCKET" | "PUBLIC_URL" | "ECOSYSTEMS" | "OCI_UNTAGGED_RETENTION_DAYS">,
+  now: Date,
+  limit: number = RETENTION_BUDGET,
+): Promise<number> {
+  const days = untaggedRetentionDays(env);
+  const enabled = new Set(enabledEcosystems(env));
+  if (days === null || !Object.values(ADAPTERS).some((a) => a.repository && enabled.has(a.eco))) {
+    return 0;
+  }
+  const { bucket, budget } = budgeted(env.R2_BUCKET, limit);
+  let pruned = 0;
+  await visitRepositories(
+    bucket,
+    budget,
+    RETENTION_CURSOR_KEY,
+    () => true,
+    async ({ adapter, name, begin }) => {
+      if (!enabled.has(adapter.eco)) return;
+      try {
+        const c = repositoryContext(bucket, adapter, name, now);
+        const { state } = await readState(c);
+        if (state === null || state.purge !== undefined) return;
+        if (prunable(state, now.getTime() - days * DAY_MS).length === 0) return;
+        await begin();
+        const { step } = await pruneVersions(
+          env,
+          c,
+          { days, after: null, limit: Infinity, budget },
+          // The collection of this run follows, with a budget of its own.
+          () => budget,
+          configuredPublicUrl(env) ?? "",
+        );
+        pruned += step.deleted.length;
+      } catch (e) {
+        logFailure(`Retention of ${adapter.eco}/${name}`, e);
+      }
+    },
+  );
+  return pruned;
 }
 
 async function cleanupSecrets(
@@ -281,16 +378,25 @@ export async function upgradePackageEntries(
 /** Runs the hourly cleanup at `now`. */
 export async function cleanup(env: CronEnv, now: Date = new Date()): Promise<CleanupResult> {
   const recovered = cleanupStaging(env, now);
-  const [staging, auth, upgraded, repaired, collected] = await Promise.all([
+  // One after the other: each leaves work for the next, and they write the same documents.
+  const pruned = recovered
+    .then(() => pruneRepositories(env, now))
+    .catch((e: unknown) => {
+      logFailure("Retention of untagged versions", e);
+      return 0;
+    });
+  const [staging, auth, upgraded, repaired, prunedVersions, collected] = await Promise.all([
     recovered,
     cleanupSecrets(env, now),
     upgradePackageEntries(env),
     repairPackages(env, now),
-    recovered.then(() => collectRepositories(env, now)),
+    pruned,
+    pruned.then(() => collectRepositories(env, now)),
   ]);
   return {
     upgradedPackages: upgraded,
     repairedPackages: repaired,
+    prunedVersions,
     collectedObjects: collected,
     staleUploads: staging.uploads,
     stagingObjects: staging.objects,

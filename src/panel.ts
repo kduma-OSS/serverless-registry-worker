@@ -62,6 +62,7 @@ import {
   setupStatus,
   showVersion,
   tokenPrefix,
+  NO_UNTAGGED_RETENTION,
 } from "./core/config";
 import { ValidationError } from "./core/errors";
 import { WWW_AUTHENTICATE } from "./core/http";
@@ -304,6 +305,7 @@ function settingsVars(r: PanelRequest): Setting[] {
     CHECK_UPDATES: String(DEFAULT_CHECK_UPDATES),
     SHOW_VERSION: String(DEFAULT_SHOW_VERSION),
     APPEND_WINDOW_HOURS: String(DEFAULT_APPEND_WINDOW_HOURS),
+    OCI_UNTAGGED_RETENTION_DAYS: NO_UNTAGGED_RETENTION,
     R2_BUCKET_NAME: DEFAULT_BUCKET_NAME,
     PUBLIC_URL: new URL(r.request.url).origin,
   } as const;

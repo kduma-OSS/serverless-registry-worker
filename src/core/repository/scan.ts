@@ -123,7 +123,8 @@ export async function scanStep(
   return { scanned: found.scanned, ...result, next };
 }
 
-function unreadable(version?: string): never {
+/** Collection stops at a manifest that cannot be read; only deleting the version helps. */
+export function unreadable(version?: string): never {
   const which = version === undefined ? "a version" : version;
   throw new ValidationError(
     "internal_error",

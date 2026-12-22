@@ -279,8 +279,4 @@ describe("the other maintenance operations", () => {
       "404 not_found",
     );
   });
-
-  it("prune does not exist yet", async () => {
-    expect(outcome(await send("POST", `${BASE}/prune`, admin))).toBe("404 not_found");
-  });
 });

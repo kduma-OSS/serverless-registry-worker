@@ -171,16 +171,24 @@ function cascades(state: RepositoryState): boolean {
  * Deletes a version with the tags that point at it. Its blobs become candidates for garbage
  * collection, and its manifest is condemned, in the write that removes it; the manifest and the
  * index entries are then deleted right away if possible, else by the next collection.
+ *
+ * `check` is for a caller that has chosen the version by the state: it runs on every fresh one,
+ * and what it throws stops the delete.
  */
 export async function deleteVersion(
   c: RepoContext,
-  input: { version: string; allows: VersionPredicate },
+  input: {
+    version: string;
+    allows: VersionPredicate;
+    check?: (state: RepositoryState) => void;
+  },
 ): Promise<DeletedVersion> {
-  const { version, allows } = input;
+  const { version, allows, check } = input;
   /** The version the last plan would delete; `generation` is `null` when it is damaged. */
   const last: { target?: { live: LiveVersion; generation: StoredGeneration | null } } = {};
   const plan = async (current: RepositoryState | null): Promise<Plan<DeletedVersion>> => {
     const { state, live } = requireVersion(current, version, allows);
+    check?.(state);
     let generation = last.target?.live.gen === live.gen ? last.target.generation : undefined;
     if (generation === undefined) {
       const read = await readGeneration(c, version, live.gen);
