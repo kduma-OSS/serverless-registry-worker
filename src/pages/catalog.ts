@@ -17,6 +17,7 @@ export const ECO_NAMES: Readonly<Record<Eco, string>> = {
   nuget: "NuGet",
   swift: "Swift",
   maven: "Maven",
+  oci: "OCI",
 };
 
 /** `YYYY-MM-DD` of an RFC 3339 timestamp. */

@@ -86,8 +86,20 @@ describe("keys", () => {
     ["nuget", "a___b", false],
     ["swift", "a__b__c", false],
     ["maven", "a___b", false],
+    ["oci", "acme__team__api", false],
   ])("mayShareKeys(%s, %j) is %s", (eco, encoded, expected) => {
     expect(mayShareKeys(eco, encoded)).toBe(expected);
+  });
+
+  it.each([
+    ["api", "api"],
+    ["acme/api", "acme__api"],
+    ["acme/team/api", "acme__team__api"],
+    ["a/b/c/d/e", "a__b__c__d__e"],
+    ["my_org/my-app.web/v2_x", "my_org__my-app.web__v2_x"],
+  ])("round-trips the oci repository %s", (name, encoded) => {
+    expect(encodePackageName(name)).toBe(encoded);
+    expect(decodePackageName(encoded, "oci")).toBe(name);
   });
 
   it("leaves `.` and `:` of swift and maven names alone", () => {

@@ -138,6 +138,22 @@ describe("matchesPackage", () => {
     ["acme.sdk", "Acme.Sdk", "nuget", true],
     ["Acme.*", "other.sdk", "nuget", false],
     ["acme-tool", "Acme-tool", "generic", false],
+    ["*", "acme/team/api", "oci", true],
+    ["acme/*", "acme/api", "oci", true],
+    ["acme/*", "acme/team/api", "oci", false],
+    ["acme/api", "acme/api", "oci", true],
+    ["acme/api", "acme/api/web", "oci", false],
+    ["Acme/api", "acme/api", "oci", false],
+    ["acme/**", "acme/api", "oci", true],
+    ["acme/**", "acme/team/api", "oci", true],
+    ["acme/**", "acme/a/b/c/d", "oci", true],
+    ["acme/**", "acme", "oci", false],
+    ["acme/**", "acmex/api", "oci", false],
+    ["acme/**", "other/acme/api", "oci", false],
+    ["acme/team/**", "acme/team/api", "oci", true],
+    ["acme/team/**", "acme/team", "oci", false],
+    ["acme/team/**", "acme/api", "oci", false],
+    ["acme/**", "acme/api", "generic", false],
   ] as [string, string, Eco | undefined, boolean][])(
     "%j matches %j (%s) → %s",
     (pattern, name, eco, expected) => {
@@ -328,6 +344,22 @@ describe("isPackageAllowed / allowedPackages", () => {
 });
 
 describe("isValidPackagePattern", () => {
+  it("allows `<prefix>/**` for oci only, within the shared length limit", () => {
+    for (const eco of Object.keys(ADAPTERS) as Eco[]) {
+      expect(isValidPackagePattern("acme/**", eco), eco).toBe(eco === "oci");
+    }
+    expect(isValidPackagePattern("acme/**")).toBe(false);
+    expect(isValidPackagePattern("a".repeat(211) + "/**", "oci")).toBe(true);
+    expect(isValidPackagePattern("a".repeat(212) + "/**", "oci")).toBe(false);
+  });
+
+  it.each(["**", "/**", "acme**", "acme/**/api", "acme/*/**", "ac*/**", "acme/***", "Acme/**"])(
+    "rejects %j for oci",
+    (pattern) => {
+      expect(isValidPackagePattern(pattern, "oci")).toBe(false);
+    },
+  );
+
   it("only allows a subgroup wildcard in Maven grants, within the shared length limit", () => {
     const pattern = "com.acme.*:*";
     expect(isValidPackagePattern(pattern)).toBe(false);
@@ -406,6 +438,10 @@ describe("parseGrantShorthand", () => {
     [
       "maven:com.acme:sdk",
       { eco: "maven", package: "com.acme:sdk", versions: "*", transitive: true },
+    ],
+    [
+      "oci:acme/**:1.* || =main",
+      { eco: "oci", package: "acme/**", versions: "1.* || =main", transitive: true },
     ],
     [
       "maven:com.acme:*:*:false",

@@ -75,8 +75,11 @@ export function repositoryIssueAction(repository: string, id: string): string {
   return `${repositoryHref(repository)}/grant-issues/${encodeURIComponent(id)}`;
 }
 
-/** The URL an anonymous client of each ecosystem is configured with (docs/api.md 13.2). */
-export function publicEntryPoint(eco: Eco, base: string): string {
+/**
+ * The URL an anonymous client of each ecosystem is configured with (docs/api.md 13.2); `null`
+ * for `oci`, whose read protocol is not served yet.
+ */
+export function publicEntryPoint(eco: Eco, base: string): string | null {
   switch (eco) {
     case "composer":
       return `${base}/composer`;
@@ -92,6 +95,8 @@ export function publicEntryPoint(eco: Eco, base: string): string {
       return `${base}/maven`;
     case "generic":
       return `${base}/generic/`;
+    case "oci":
+      return null;
   }
 }
 
@@ -265,10 +270,12 @@ ${issueForms("read", stored)}`;
  */
 /** The entry point of each ecosystem on one base, as a table (also on the public pages). */
 export function entryPointsTable(ecosystems: readonly Eco[], base: string): SafeHtml {
-  const rows = ecosystems.map(
-    (eco) =>
-      markup`<tr><th>${ECO_NAMES[eco]}</th><td><code>${publicEntryPoint(eco, base)}</code></td></tr>`,
-  );
+  const rows = ecosystems.flatMap((eco) => {
+    const url = publicEntryPoint(eco, base);
+    return url === null
+      ? []
+      : [markup`<tr><th>${ECO_NAMES[eco]}</th><td><code>${url}</code></td></tr>`];
+  });
   return markup`<table class="kv"><tbody>${rows}</tbody></table>`;
 }
 

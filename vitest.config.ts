@@ -15,7 +15,7 @@ export default defineConfig({
           CHECK_UPDATES: "true",
           TOKEN_PREFIX: "",
           R2_BUCKET_NAME: "serverless-registry",
-          ECOSYSTEMS: "composer,npm,cargo,generic,nuget,swift,maven",
+          ECOSYSTEMS: "composer,npm,cargo,generic,nuget,swift,maven,oci",
           APPEND_WINDOW_HOURS: "24",
           // Dummy presigning settings: tests only inspect the signed URLs, nothing calls R2's S3 API.
           S3_ENDPOINT: "https://test-account.r2.cloudflarestorage.com",

@@ -21,7 +21,7 @@
   // S3_SECRET_ACCESS_KEY (an R2 API token for this bucket only), and SESSION_SECRET, a long random
   // string (e.g. `openssl rand -base64 48`) that signs panel session cookies. Add the credentials
   // and SESSION_SECRET as secrets; PUBLIC_URL and S3_ENDPOINT may be plain variables.
-  // Optional overrides, with their defaults in src/core/config.ts: ECOSYSTEMS (all seven),
+  // Optional overrides, with their defaults in src/core/config.ts: ECOSYSTEMS (all but oci),
   // MAX_UPLOAD_BYTES (536870912), APPEND_WINDOW_HOURS (24), TOKEN_PREFIX (empty), MAX_PUBLISH_SCOPES
   // (20), LOGIN_TOKEN_EXTENDED_TTL_HOURS (24), CHECK_UPDATES (true), SHOW_VERSION (true) and
   // R2_BUCKET_NAME (serverless-registry, must equal `bucket_name` above: presigned URLs address

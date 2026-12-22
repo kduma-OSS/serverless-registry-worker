@@ -331,5 +331,6 @@ describe("publicEntryPoint", () => {
     expect(publicEntryPoint("swift", BASE)).toBe(`${BASE}/swift`);
     expect(publicEntryPoint("maven", BASE)).toBe(`${BASE}/maven`);
     expect(publicEntryPoint("generic", BASE)).toBe(`${BASE}/generic/`);
+    expect(publicEntryPoint("oci", BASE)).toBeNull();
   });
 });

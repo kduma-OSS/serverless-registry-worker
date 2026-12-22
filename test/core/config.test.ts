@@ -120,10 +120,21 @@ describe("maxUploadBytes", () => {
 });
 
 describe("enabledEcosystems", () => {
-  it("enables every ecosystem by default", () => {
+  it("enables every ecosystem but oci by default", () => {
     const all = ["composer", "npm", "cargo", "generic", "nuget", "swift", "maven"];
-    expect(enabledEcosystems(env)).toEqual(all);
+    expect(enabledEcosystems({})).toEqual(all);
     expect(enabledEcosystems({ ECOSYSTEMS: " " })).toEqual(all);
+  });
+
+  it("enables oci only when it is named", () => {
+    expect(enabledEcosystems({ ECOSYSTEMS: "" })).not.toContain("oci");
+    expect(enabledEcosystems({ ECOSYSTEMS: "OCI" })).toEqual(["oci"]);
+    expect(enabledEcosystems({ ECOSYSTEMS: "oci,npm" })).toEqual(["npm", "oci"]);
+  });
+
+  it("names the default list in the settings", () => {
+    const setting = setupStatus({}).find((item) => item.name === "ECOSYSTEMS");
+    expect(setting?.default).toBe("composer,npm,cargo,generic,nuget,swift,maven");
   });
 
   it("parses a list, ignoring unknown names, case and duplicates", () => {

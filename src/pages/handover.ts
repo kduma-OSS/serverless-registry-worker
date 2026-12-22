@@ -10,7 +10,7 @@
 
 import type { Adapter, Eco, Snippet } from "../adapters/types";
 import { KINDS, type GrantRole, type Kind } from "../core/auth";
-import { isTransitive, type Grant } from "../core/grants";
+import { opensDependencies, type Grant } from "../core/grants";
 import { encodeQr } from "../core/qr";
 import { ECO_NAMES, day } from "./catalog";
 import { markup, SafeHtml, type HtmlValue } from "./html";
@@ -57,6 +57,8 @@ function describeGrant(grant: Grant): string {
     what = `all artifacts in subgroups of ${name.slice(0, -4)} at any depth`;
   else if (grant.eco === "maven" && name.endsWith(":*"))
     what = `all artifacts in the group ${name.slice(0, -2)}`;
+  else if (grant.eco === "oci" && name.endsWith("/**"))
+    what = `every repository below ${name.slice(0, -2)} at any depth`;
   else if (name.endsWith("*")) what = `every package whose name starts with ${name.slice(0, -1)}`;
   else what = name;
   // A full expression reads as its clauses: `versions 1.* or 2.0.0-beta.*`.
@@ -151,7 +153,7 @@ export function handoverBlocks(input: HandoverInput): Block[] {
           { t: "p", text: "You can install these packages from the registry:" },
           { t: "list", items: grants.read.map(describeGrant) },
         );
-        if (grants.read.some(isTransitive)) {
+        if (grants.read.some(opensDependencies)) {
           blocks.push({
             t: "note",
             text: "The packages they depend on in this registry are available too.",
@@ -254,10 +256,10 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
     for (const eco of ecosystemsOf(grants.read)) {
       const adapter = input.adapterOf(eco);
       if (adapter === null) continue;
+      const snippets = adapter.clientConfig(server, secret.token, exactNames(grants.read, eco));
+      if (snippets.length === 0) continue;
       out.push({ t: "h", text: `Using ${ECO_NAMES[eco]} packages` });
-      for (const snippet of firstAlternatives(
-        adapter.clientConfig(server, secret.token, exactNames(grants.read, eco)),
-      )) {
+      for (const snippet of firstAlternatives(snippets)) {
         if (snippet.description !== undefined) out.push({ t: "p", text: snippet.description });
         out.push({ t: "code", title: snippet.title, text: snippet.body.replace(/\n+$/, "") });
       }

@@ -12,7 +12,7 @@
  */
 
 import { getAdapter } from "./adapters/index";
-import { ECOS, isReadMethod, type Eco } from "./adapters/types";
+import { DEFAULT_ECOS, isReadMethod, type Eco } from "./adapters/types";
 import {
   addSecret,
   updateSecret,
@@ -296,7 +296,7 @@ export function loginAuthorization(form: URLSearchParams): string | null {
  */
 function settingsVars(r: PanelRequest): Setting[] {
   const defaults = {
-    ECOSYSTEMS: ECOS.join(","),
+    ECOSYSTEMS: DEFAULT_ECOS.join(","),
     MAX_UPLOAD_BYTES: String(DEFAULT_MAX_UPLOAD_BYTES),
     TOKEN_PREFIX: DEFAULT_TOKEN_PREFIX,
     LOGIN_TOKEN_EXTENDED_TTL_HOURS: String(DEFAULT_LOGIN_TOKEN_EXTENDED_TTL_HOURS),

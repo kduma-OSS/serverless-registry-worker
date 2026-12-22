@@ -22,6 +22,13 @@ describe("translateLegacyGrant", () => {
     }
   });
 
+  it("opens nothing for an oci grant, which 0.5.0 did not have", () => {
+    expect(translateLegacyGrant(grant("oci", "1.*"), ADAPTERS.oci)).toMatchObject({
+      status: "unsupported",
+      grant: null,
+    });
+  });
+
   it("translates a native constraint and keeps the other fields", () => {
     const g = grant("npm", "^1.0 || ^3.0", {
       package: "@acme/*",
@@ -273,7 +280,7 @@ describe("migrateLegacyGrants", () => {
     const { grants, issues } = migrateLegacyGrants({
       read: (Object.keys(ADAPTERS) as Eco[]).map((eco) => grant(eco, "*")),
     });
-    expect(grants.read).toHaveLength(7);
+    expect(grants.read).toHaveLength(Object.keys(ADAPTERS).length);
     expect(issues).toEqual([]);
   });
 });

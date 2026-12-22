@@ -6,7 +6,7 @@
  * re-applied on every deploy and overwrite the one set in the dashboard.
  */
 
-import { ECOS, type Eco } from "../adapters/types";
+import { DEFAULT_ECOS, ECOS, type Eco } from "../adapters/types";
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
 
@@ -107,11 +107,12 @@ export function maxUploadBytes(env: Pick<Env, "MAX_UPLOAD_BYTES">): number {
 
 /**
  * The ecosystems enabled by `ECOSYSTEMS` (comma-separated, case-insensitive, unknown names
- * ignored), in the canonical order; every ecosystem when the variable is missing or blank.
+ * ignored), in the canonical order; {@link DEFAULT_ECOS} (every ecosystem but `oci`) when the
+ * variable is missing or blank.
  */
 export function enabledEcosystems(env: Pick<Env, "ECOSYSTEMS">): Eco[] {
   const raw = env.ECOSYSTEMS?.trim() ?? "";
-  if (raw === "") return [...ECOS];
+  if (raw === "") return [...DEFAULT_ECOS];
   const named = new Set(raw.split(",").map((part) => part.trim().toLowerCase()));
   return ECOS.filter((eco) => named.has(eco));
 }
@@ -261,7 +262,7 @@ const SETUP_ROWS: readonly SetupRow[] = [
     name: "ECOSYSTEMS",
     level: "optional",
     secret: false,
-    default: ECOS.join(","),
+    default: DEFAULT_ECOS.join(","),
     purpose: "The enabled ecosystems.",
     howTo: "Unset: every ecosystem is enabled.",
     docsAnchor: "optional-variables",

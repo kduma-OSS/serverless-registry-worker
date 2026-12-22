@@ -4,7 +4,7 @@
  */
 
 /** Supported ecosystems. */
-export type Eco = "composer" | "npm" | "cargo" | "generic" | "nuget" | "swift" | "maven";
+export type Eco = "composer" | "npm" | "cargo" | "generic" | "nuget" | "swift" | "maven" | "oci";
 
 /** All ecosystems, in a stable order. */
 export const ECOS: readonly Eco[] = [
@@ -15,7 +15,14 @@ export const ECOS: readonly Eco[] = [
   "nuget",
   "swift",
   "maven",
+  "oci",
 ];
+
+/**
+ * The ecosystems an installation without an `ECOSYSTEMS` list serves: all but `oci`, which has
+ * to be named.
+ */
+export const DEFAULT_ECOS: readonly Eco[] = ECOS.filter((eco) => eco !== "oci");
 
 /** Narrows an arbitrary value to {@link Eco}. */
 export function isEco(value: unknown): value is Eco {

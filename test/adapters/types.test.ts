@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ECOS, isEco, isManifestFile, rebaseUrl } from "../../src/adapters/types";
+import { DEFAULT_ECOS, ECOS, isEco, isManifestFile, rebaseUrl } from "../../src/adapters/types";
 
 describe("isEco", () => {
-  it("accepts the five ecosystems", () => {
+  it("accepts every ecosystem", () => {
     for (const eco of ECOS) expect(isEco(eco)).toBe(true);
-    expect(ECOS).toEqual(["composer", "npm", "cargo", "generic", "nuget", "swift", "maven"]);
+    const defaults = ["composer", "npm", "cargo", "generic", "nuget", "swift", "maven"];
+    expect(ECOS).toEqual([...defaults, "oci"]);
+    expect(DEFAULT_ECOS).toEqual(defaults);
   });
 
   it("rejects anything else", () => {

@@ -5,8 +5,15 @@ import { firstAlternatives } from "../../src/pages/handover";
 
 const BASE = "https://packages.example.com";
 
+/** The ecosystems with a client configuration (`oci` has no read protocol yet). */
+type ClientEco = Exclude<Eco, "oci">;
+
+const CLIENT_ADAPTERS = (Object.keys(ADAPTERS) as Eco[])
+  .filter((eco) => eco !== "oci")
+  .map((eco) => [eco, ADAPTERS[eco]] as const);
+
 /** One package name per ecosystem, in its own syntax. */
-const NAMES: Readonly<Record<Eco, string>> = {
+const NAMES: Readonly<Record<ClientEco, string>> = {
   composer: "acme/sdk",
   npm: "@acme/sdk",
   cargo: "acme-core",
@@ -17,7 +24,7 @@ const NAMES: Readonly<Record<Eco, string>> = {
 };
 
 /** The groups of alternatives and their variants, in order, per ecosystem. */
-const GROUPS: Readonly<Record<Eco, Record<string, string[]>>> = {
+const GROUPS: Readonly<Record<ClientEco, Record<string, string[]>>> = {
   composer: {
     "Set up the registry": [
       "Command",
@@ -64,7 +71,7 @@ function groupsOf(snippets: { group?: string; variant?: string }[]): Record<stri
 }
 
 describe("client configuration snippets", () => {
-  for (const [eco, adapter] of Object.entries(ADAPTERS) as [Eco, (typeof ADAPTERS)[Eco]][]) {
+  for (const [eco, adapter] of CLIENT_ADAPTERS) {
     it(`${eco}: describe every snippet and group the alternatives`, () => {
       const snippets = adapter.clientConfig(BASE, "shop:secret", [NAMES[eco]]);
       expect(snippets.length).toBeGreaterThan(0);
@@ -93,7 +100,7 @@ describe("client configuration snippets", () => {
 describe("version snippets", () => {
   const VERSION = "1.2.3";
   /** A line each ecosystem's snippets for version 1.2.3 must contain. */
-  const PINNED: Readonly<Record<Eco, string[]>> = {
+  const PINNED: Readonly<Record<ClientEco, string[]>> = {
     composer: ["composer require acme/sdk:1.2.3\n"],
     npm: ["npm install --save-exact @acme/sdk@1.2.3\n"],
     cargo: ["cargo add acme-core@=1.2.3 --registry sreg\n"],
@@ -110,7 +117,7 @@ describe("version snippets", () => {
     ],
   };
 
-  for (const [eco, adapter] of Object.entries(ADAPTERS) as [Eco, (typeof ADAPTERS)[Eco]][]) {
+  for (const [eco, adapter] of CLIENT_ADAPTERS) {
     it(`${eco}: pin the version, with a description`, () => {
       const snippets = adapter.versionSnippets?.(`${BASE}/`, NAMES[eco], VERSION) ?? [];
       expect(snippets.length).toBeGreaterThan(0);
@@ -133,23 +140,26 @@ describe("version snippets", () => {
 describe("anonymous snippets of the public package pages", () => {
   const TOKEN = "shop:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e";
 
-  it.each(Object.keys(NAMES) as Eco[])("%s points at /public and carries no credential", (eco) => {
-    const snippets = ADAPTERS[eco].clientConfig(BASE, null, [NAMES[eco]]);
-    expect(snippets.length).toBeGreaterThan(0);
-    const text = snippets.map((s) => s.body).join("\n");
-    expect(text).toContain(`${BASE}/public`);
-    // Every registry URL of a client configuration is the public entry point.
-    for (const match of text.matchAll(/https:\/\/packages\.example\.com(\/[^\s"'<)]*)?/g)) {
-      const path = match[1] ?? "";
-      if (path === "") continue; // sreg's REGISTRY_URL is the registry itself.
-      expect(path.startsWith("/public/"), `${eco}: ${match[0]}`).toBe(true);
-    }
-    expect(text).not.toMatch(
-      /token|_auth|password|credentials|Authorization|http-basic|bearer|login/i,
-    );
-    const withToken = ADAPTERS[eco].clientConfig(BASE, TOKEN, [NAMES[eco]]);
-    expect(withToken.map((s) => s.body).join("\n")).not.toContain(`${BASE}/public`);
-  });
+  it.each(Object.keys(NAMES) as ClientEco[])(
+    "%s points at /public and carries no credential",
+    (eco) => {
+      const snippets = ADAPTERS[eco].clientConfig(BASE, null, [NAMES[eco]]);
+      expect(snippets.length).toBeGreaterThan(0);
+      const text = snippets.map((s) => s.body).join("\n");
+      expect(text).toContain(`${BASE}/public`);
+      // Every registry URL of a client configuration is the public entry point.
+      for (const match of text.matchAll(/https:\/\/packages\.example\.com(\/[^\s"'<)]*)?/g)) {
+        const path = match[1] ?? "";
+        if (path === "") continue; // sreg's REGISTRY_URL is the registry itself.
+        expect(path.startsWith("/public/"), `${eco}: ${match[0]}`).toBe(true);
+      }
+      expect(text).not.toMatch(
+        /token|_auth|password|credentials|Authorization|http-basic|bearer|login/i,
+      );
+      const withToken = ADAPTERS[eco].clientConfig(BASE, TOKEN, [NAMES[eco]]);
+      expect(withToken.map((s) => s.body).join("\n")).not.toContain(`${BASE}/public`);
+    },
+  );
 
   it("gives generic version snippets for the public feed without a token", () => {
     const [snippet] = ADAPTERS.generic.versionSnippets?.(BASE, "tools/cli", "1.0.0", true) ?? [];
@@ -160,7 +170,7 @@ describe("anonymous snippets of the public package pages", () => {
 });
 
 describe("confusion warnings", () => {
-  const NAMED: Record<Exclude<Eco, "generic">, string> = {
+  const NAMED: Record<Exclude<ClientEco, "generic">, string> = {
     composer: "acme",
     npm: "@acme",
     cargo: "acme-core",
@@ -169,7 +179,7 @@ describe("confusion warnings", () => {
     maven: "com.acme",
   };
 
-  it.each(Object.keys(NAMED) as Exclude<Eco, "generic">[])(
+  it.each(Object.keys(NAMED) as Exclude<ClientEco, "generic">[])(
     "%s: names what to reserve, with and without packages",
     (eco) => {
       const warning = ADAPTERS[eco].confusionWarning?.([NAMES[eco], NAMES[eco]]);
@@ -194,7 +204,7 @@ describe("confusion warnings", () => {
 
 describe("dependency confusion pinning", () => {
   /** The snippet sets a client sees: private, public and the first alternatives of each. */
-  function views(eco: Eco): [string, Snippet[], string][] {
+  function views(eco: ClientEco): [string, Snippet[], string][] {
     const adapter = ADAPTERS[eco];
     const privateSnippets = adapter.clientConfig(BASE, "shop:secret", [NAMES[eco]]);
     const publicSnippets = adapter.clientConfig(BASE, null, [NAMES[eco]]);

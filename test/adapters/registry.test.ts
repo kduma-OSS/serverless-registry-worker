@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ADAPTERS, enabledAdapters, getAdapter, validateRange } from "../../src/adapters/index";
 import { placeholderAdapter } from "../../src/adapters/placeholder";
-import { ECOS, type Eco, type PublishInit } from "../../src/adapters/types";
+import { DEFAULT_ECOS, ECOS, type Eco, type PublishInit } from "../../src/adapters/types";
 import { ValidationError } from "../../src/core/errors";
 
 describe("ADAPTERS", () => {
@@ -68,6 +68,7 @@ describe("native read methods", () => {
     maven: mavenFiles.flatMap((file) =>
       ["", ".sha1", ".md5", ".sha256", ".sha512"].map((ext) => `/com/acme/sdk${file}${ext}`),
     ),
+    oci: [], // no native route yet
   };
 
   it.each(ECOS)("%s routes HEAD exactly like GET and rejects writes", (eco) => {
@@ -93,8 +94,11 @@ describe("getAdapter", () => {
     expect(getAdapter(env, "")).toBeNull();
   });
 
-  it("enables every ecosystem when ECOSYSTEMS is blank", () => {
-    for (const eco of ECOS) expect(getAdapter({ ECOSYSTEMS: "" }, eco)?.eco).toBe(eco);
+  it("enables every ecosystem but oci when ECOSYSTEMS is blank", () => {
+    for (const eco of DEFAULT_ECOS) expect(getAdapter({ ECOSYSTEMS: "" }, eco)?.eco).toBe(eco);
+    expect(getAdapter({ ECOSYSTEMS: "" }, "oci")).toBeNull();
+    expect(getAdapter({}, "oci")).toBeNull();
+    expect(getAdapter({ ECOSYSTEMS: "oci" }, "oci")?.eco).toBe("oci");
   });
 });
 

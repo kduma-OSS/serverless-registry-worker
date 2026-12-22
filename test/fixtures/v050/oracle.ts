@@ -10,7 +10,7 @@ import { isValidMavenRange, satisfiesMavenRange } from "./maven-version";
 import { isValidNuGetRange, satisfiesNuGetRange } from "./nuget-version";
 import { isValidRange, satisfies, type Dialect } from "./semver";
 
-const DIALECTS: Readonly<Record<Exclude<Eco, "nuget" | "maven">, Dialect>> = {
+const DIALECTS: Readonly<Record<Exclude<Eco, "nuget" | "maven" | "oci">, Dialect>> = {
   npm: "npm",
   generic: "npm",
   swift: "npm",
@@ -18,10 +18,15 @@ const DIALECTS: Readonly<Record<Exclude<Eco, "nuget" | "maven">, Dialect>> = {
   composer: "composer",
 };
 
+function noOci(): never {
+  throw new Error("Worker 0.5.0 had no oci ecosystem.");
+}
+
 /** Whether 0.5.0 accepted the constraint as a grant's `versions`. */
 export function v050ValidRange(eco: Eco, constraint: string): boolean {
   if (eco === "nuget") return isValidNuGetRange(constraint);
   if (eco === "maven") return isValidMavenRange(constraint);
+  if (eco === "oci") return noOci();
   return isValidRange(constraint, DIALECTS[eco]);
 }
 
@@ -31,5 +36,6 @@ export function v050Allows(eco: Eco, version: string, constraint: string): boole
   if (trimmed === "" || trimmed === "*") return true;
   if (eco === "nuget") return satisfiesNuGetRange(version, constraint);
   if (eco === "maven") return satisfiesMavenRange(version, constraint);
+  if (eco === "oci") return noOci();
   return satisfies(version, constraint, DIALECTS[eco]);
 }

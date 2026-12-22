@@ -51,19 +51,22 @@ const FLAT_NAMES: ReadonlySet<Eco> = new Set<Eco>(["cargo", "nuget", "swift", "m
  * ecosystems `/` becomes `__`, so `@a__b/c` and `@a/b__c` share keys. A key decodes in more
  * than one way only when `__` occurs at more than one position, overlapping runs counted
  * (`___`, or `__` twice: `@a__b__c`, `a___b`); with a single position the `/` must be there.
- * Flat ecosystems encode nothing.
+ * Flat ecosystems encode nothing, and an OCI repository name never contains `__`, so every
+ * `__` of its key is a `/`.
  */
 export function mayShareKeys(eco: Eco, encoded: string): boolean {
-  return !FLAT_NAMES.has(eco) && /___|__.*__/.test(encoded);
+  return eco !== "oci" && !FLAT_NAMES.has(eco) && /___|__.*__/.test(encoded);
 }
 
 /**
  * Reverses {@link encodePackageName}. Composer and npm names contain exactly one `/`, so only
- * the first `__` is turned back into `/`; cargo, NuGet, swift (`scope.name`) and maven
+ * the first `__` is turned back into `/`; OCI repository names have any number of segments and
+ * no `__` of their own, so every one is; cargo, NuGet, swift (`scope.name`) and maven
  * (`group:artifact`) names never contain `/` and are returned as they are (they may contain
  * `__`). `.` and `:` are never encoded.
  */
 export function decodePackageName(encoded: string, eco?: Eco): string {
+  if (eco === "oci") return encoded.replaceAll(NAME_SEPARATOR, "/");
   return eco !== undefined && FLAT_NAMES.has(eco) ? encoded : encoded.replace(NAME_SEPARATOR, "/");
 }
 
@@ -607,7 +610,7 @@ export interface PackageMetaEntry {
 /**
  * `_meta/packages.json`: every package per ecosystem, keyed by the decoded name, e.g.
  * `{ "composer": { "acme/sdk": { "versions": 2, "updated": "2026-10-28T10:12:00Z" } },
- * "npm": {}, "cargo": {}, "generic": {}, "nuget": {}, "swift": {}, "maven": {} }`. It is derived data: {@link rebuildPackagesMeta}
+ * "npm": {}, "cargo": {}, "generic": {}, "nuget": {}, "swift": {}, "maven": {}, "oci": {} }`. It is derived data: {@link rebuildPackagesMeta}
  * recreates it from the listing of manifests.
  */
 export type PackagesMeta = Record<Eco, Record<string, PackageMetaEntry>>;

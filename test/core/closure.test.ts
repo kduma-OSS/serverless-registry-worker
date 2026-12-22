@@ -11,6 +11,7 @@ import {
   closureCacheUrl,
   closureGrantsHash,
   computeClosure,
+  needsClosure,
   walkDependencies,
   type Closure,
   type ClosureCache,
@@ -218,6 +219,22 @@ describe("computeClosure", () => {
     });
     expect(plain(closure)[`${v}/b`]).toEqual(["1.1.0", "1.4.0"]);
     expect(read).toEqual([depsGraphKey("composer")]);
+  });
+});
+
+describe("needsClosure", () => {
+  const grant = (eco: Grant["eco"]): Grant => ({
+    eco,
+    package: "acme/*",
+    versions: "*",
+    transitive: true,
+  });
+
+  it("is false for oci, whose grants are never transitive", () => {
+    const who = identity("oci-reader", [grant("oci"), grant("generic")]);
+    expect(needsClosure(who, "oci")).toBe(false);
+    expect(needsClosure(who, "generic")).toBe(true);
+    expect(needsClosure(who, "npm")).toBe(false);
   });
 });
 

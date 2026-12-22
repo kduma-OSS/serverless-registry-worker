@@ -222,6 +222,7 @@ describe("packages meta", () => {
       nuget: {},
       swift: {},
       maven: {},
+      oci: {},
     };
     expect(await readPackagesMeta(env)).toEqual(empty);
     await env.R2_BUCKET.put(PACKAGES_META_KEY, "[]");
@@ -306,6 +307,7 @@ describe("packages meta", () => {
       nuget: {},
       swift: {},
       maven: {},
+      oci: {},
     });
   });
 

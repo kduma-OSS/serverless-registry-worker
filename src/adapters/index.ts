@@ -13,6 +13,7 @@ import { genericAdapter } from "./generic/index";
 import { mavenAdapter } from "./maven/index";
 import { npmAdapter } from "./npm/index";
 import { nugetAdapter } from "./nuget/index";
+import { ociAdapter } from "./oci/index";
 import { swiftAdapter } from "./swift/index";
 import { ECOS, isEco, type Adapter, type Eco } from "./types";
 
@@ -24,6 +25,7 @@ const FACTORIES: Readonly<Record<Eco, () => Adapter>> = {
   nuget: () => nugetAdapter,
   swift: () => swiftAdapter,
   maven: () => mavenAdapter,
+  oci: () => ociAdapter,
 };
 
 const created = new Map<Eco, Adapter>();

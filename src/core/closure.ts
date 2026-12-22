@@ -17,7 +17,7 @@ import {
   compileGrants,
   foldCase,
   isAllowed,
-  isTransitive,
+  opensDependencies,
   type CompiledGrants,
   type Grant,
 } from "./grants";
@@ -85,7 +85,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** The grants of an ecosystem that open dependencies. */
 function transitiveGrants(identity: AccessIdentity, eco: Eco): Grant[] {
-  return identity.grants.read.filter((g) => g.eco === eco && isTransitive(g));
+  return identity.grants.read.filter((g) => g.eco === eco && opensDependencies(g));
 }
 
 /** Whether a closure is ever computed for the identity in the ecosystem. */
