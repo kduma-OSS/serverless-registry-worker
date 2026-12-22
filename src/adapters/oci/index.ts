@@ -1,15 +1,18 @@
 /**
  * OCI adapter (see "OCI module" in docs/spec.md): the names, versions and grant rules of the
- * ecosystem, and the validation of a publish. The `/v2/` read protocol is not implemented yet: no
- * native path is handled, and what the kernel does not use for repositories comes from the
- * placeholder adapter. The ecosystem is off unless `ECOSYSTEMS` names it.
+ * ecosystem, the validation of a publish and the `/v2/` read protocol. What the kernel does not
+ * use for repositories comes from the placeholder adapter. The ecosystem is off unless
+ * `ECOSYSTEMS` names it.
  */
 
 import { placeholderAdapter } from "../placeholder";
 import type { Adapter } from "../types";
+import { finalizeResponse } from "./errors";
 import { MAX_FILES, MAX_MANIFESTS } from "./graph";
 import { compileSubtreePattern } from "./name";
-import { preparePublish } from "./prepare";
+import { checkTagName, preparePublish } from "./prepare";
+import { buildListing, NATIVE_PREFIX, renderReferrers, renderTags, route } from "./routes";
+import { automaticTags, resolveAutomatic } from "./tags";
 import {
   comparePrecedence,
   compareVersionNames,
@@ -23,7 +26,18 @@ export const ociAdapter: Adapter = {
   repository: {
     limits: { files: MAX_FILES, manifests: MAX_MANIFESTS },
     prepare: preparePublish,
+    checkTagName,
+    resolveAutomatic,
+    automaticTags,
+    contentHeaders: (digest) => ({ "docker-content-digest": digest }),
+    renderTags,
+    renderReferrers,
   },
+  nativePrefix: NATIVE_PREFIX,
+  challenge: "basic",
+  route,
+  buildListing,
+  finalizeResponse,
   fileUrl: (m, file, publicUrl) =>
     `${publicUrl}/v2/${m.name}/${file.role === "manifest" ? "manifests" : "blobs"}/sha256:${file.sha256}`,
   versionUrl: (m, publicUrl) => `${publicUrl}/v2/${m.name}/manifests/${String(m.native.digest)}`,

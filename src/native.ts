@@ -15,7 +15,7 @@
  * challenge.
  */
 
-import { getAdapter } from "./adapters/index";
+import { nativeAdapter } from "./adapters/index";
 import type {
   Adapter,
   ArchiveRoute,
@@ -26,6 +26,7 @@ import type {
   ListingRoute,
   Manifest,
   ManifestFile,
+  RepositoryRoute,
   StaticRoute,
 } from "./adapters/types";
 import { archiveFileOf, isReadMethod, PUBLIC_PREFIX, RawIndexBody } from "./adapters/types";
@@ -37,6 +38,9 @@ import { ValidationError } from "./core/errors";
 import type { Grant } from "./core/grants";
 import { errorResponse } from "./core/http";
 import { presignRead } from "./core/presign";
+import { repositoryContext } from "./core/repository/context";
+import { objectRefKey } from "./core/repository/keys";
+import { findBlob, findManifest, pullNames, readServedState, viewOf } from "./core/repository/read";
 import {
   publicIdentity,
   readPublicGrants,
@@ -99,6 +103,17 @@ export function publicEcoOf(path: string): string | null {
   return path.slice(PUBLIC_PREFIX.length + 1).split("/")[0] ?? "";
 }
 
+/**
+ * The enabled adapter that serves a path, under `/public` or not; `null` when it is no path of a
+ * native protocol. A protocol with a prefix of its own has clients that ask for it at the root of
+ * a host only, so it is not served under `/public` (docs/api.md 13.1).
+ */
+export function adapterOfPath(env: Pick<Env, "ECOSYSTEMS">, path: string): Adapter | null {
+  const publicEco = publicEcoOf(path);
+  const adapter = nativeAdapter(env, publicEco ?? path.split("/")[1] ?? "");
+  return publicEco !== null && adapter?.nativePrefix !== undefined ? null : adapter;
+}
+
 /** The {@link IndexContext} of per-request documents: the mode's base, and `public` under `/public`. */
 function contextOf(mode: NativeMode): IndexContext {
   return mode.anonymous === null
@@ -111,14 +126,19 @@ function contextOf(mode: NativeMode): IndexContext {
  * one with at least one version the anonymous identity may see, so that a public pattern
  * (`acme/*` with `^1`) does not reveal the names of packages outside its versions. An entry
  * written before `_meta/packages.json` described the versions (no `names`) is judged by name.
+ * For a repository it takes a version the caller may see on the private routes, too.
  */
 function listedIn(
   access: Access,
+  adapter: Adapter,
   mode: NativeMode,
   name: string,
   entry: PackageMetaEntry | undefined,
 ): boolean {
   if (!access.listable(name)) return false;
+  if (adapter.repository !== undefined) {
+    return entry?.names?.some((version) => access.allows(name, version)) === true;
+  }
   if (mode.anonymous === null || entry?.names === undefined) return true;
   return entry.names.some((version) => access.allows(name, version));
 }
@@ -162,6 +182,18 @@ async function jsonResponse(request: Request, value: unknown): Promise<Response>
   });
 }
 
+function rawResponse({ body, status, headers, contentType }: RawIndexBody): Response {
+  return new Response(body, {
+    status,
+    headers: { ...headers, "content-type": contentType, ...NATIVE_HEADERS },
+  });
+}
+
+/** A generated document: verbatim, or as JSON with an `ETag`. */
+function documentResponse(request: Request, body: unknown): Response | Promise<Response> {
+  return body instanceof RawIndexBody ? rawResponse(body) : jsonResponse(request, body);
+}
+
 /** The index file of a route filtered by {@link Adapter.filterIndex}, with its content type. */
 async function filteredIndex(
   env: Env,
@@ -197,12 +229,7 @@ async function serveIndex(
   mode: NativeMode,
 ): Promise<Response> {
   const { filtered, contentType } = await filteredIndex(env, access, adapter, route, mode);
-  if (filtered instanceof RawIndexBody) {
-    return new Response(filtered.body, {
-      status: filtered.status,
-      headers: { ...filtered.headers, "content-type": filtered.contentType, ...NATIVE_HEADERS },
-    });
-  }
+  if (filtered instanceof RawIndexBody) return rawResponse(filtered);
   if (typeof filtered === "string") {
     return new Response(filtered, {
       status: 200,
@@ -248,7 +275,7 @@ async function serveListing(
   const meta = await readPackagesMeta(env);
   const entries = meta[adapter.eco];
   const names = Object.keys(entries)
-    .filter((name) => listedIn(access, mode, name, entries[name]))
+    .filter((name) => listedIn(access, adapter, mode, name, entries[name]))
     .sort();
   const body: unknown = await adapter.buildListing(names, {
     ...contextOf(mode),
@@ -256,7 +283,7 @@ async function serveListing(
     allowed: access.allows,
     readIndex: (key) => readIndexJson(env, adapter, mode, key),
   });
-  return jsonResponse(request, body);
+  return documentResponse(request, body);
 }
 
 function selectFile(
@@ -333,6 +360,68 @@ async function serveFile(
   return new Response(null, { status: 302, headers: { ...headers, location: signed.url } });
 }
 
+/**
+ * Answers a {@link RepositoryRoute}. A manifest is served inline with the media type it was
+ * published with; of a blob only its size and digest are told here, its bytes come from R2.
+ */
+async function serveRepository(
+  env: Env,
+  request: Request,
+  access: Access,
+  adapter: Adapter,
+  route: RepositoryRoute,
+  now: Date,
+): Promise<Response> {
+  const { repository: support } = adapter;
+  if (support === undefined) throw notFound();
+  // The answer is the same whether or not the caller may read the subject, or it exists.
+  if (route.view === "referrers") return documentResponse(request, support.renderReferrers(route));
+
+  const { name } = route;
+  if (!access.listable(name)) throw notFound();
+  const c = repositoryContext(env.R2_BUCKET, adapter, name, now);
+  const state = await readServedState(c);
+  if (state === null) throw notFound();
+  const view = viewOf(c, support, state, (version) => access.allows(name, version));
+  if (route.view === "tags") {
+    const names = pullNames(view);
+    if (names === null) throw notFound();
+    return documentResponse(request, support.renderTags(route, names));
+  }
+
+  const holder =
+    route.view === "manifest"
+      ? await findManifest(view, route.reference)
+      : await findBlob(view, route.digest);
+  if (holder === null) throw notFound();
+  const key = objectRefKey(adapter.eco, name, holder.object);
+  const headers = { ...support.contentHeaders(holder.digest), ...NATIVE_HEADERS };
+  const head = request.method === "HEAD";
+  if (route.view === "manifest") {
+    const file = head ? null : await env.R2_BUCKET.get(key);
+    const object = head ? await env.R2_BUCKET.head(key) : file;
+    if (object === null) throw notFound();
+    return new Response(file?.body ?? null, {
+      headers: {
+        ...headers,
+        "content-type": holder.mediaType,
+        "content-length": String(object.size),
+      },
+    });
+  }
+  if (head) {
+    return new Response(null, {
+      headers: {
+        ...headers,
+        "content-type": "application/octet-stream",
+        "content-length": String(holder.size),
+      },
+    });
+  }
+  const signed = await presignRead({ ...presignConfig(env), method: "GET", key, now });
+  return new Response(null, { status: 302, headers: { ...headers, location: signed.url } });
+}
+
 /** A {@link StaticRoute}: JSON, or its string body verbatim when it names a content type. */
 function serveStatic(request: Request, route: StaticRoute): Promise<Response> | Response {
   if (route.contentType === undefined && route.status === undefined) {
@@ -406,6 +495,15 @@ async function dispatch(
         route,
         mode,
       );
+    case "repository":
+      return serveRepository(
+        env,
+        request,
+        await accessFor(env, identity, adapter.eco, adapter),
+        adapter,
+        route,
+        now,
+      );
     case "archive":
       if (!isReadMethod(request.method)) throw notFound();
       return serveFile(
@@ -434,7 +532,7 @@ export function publicError(err: unknown): unknown {
 }
 
 /**
- * Answers a request under `/<eco>/` for an enabled adapter; with a `mode`, a request of the
+ * Answers a request under the prefix of an enabled adapter; with a `mode`, a request of the
  * anonymous entry point whose path has had `/public` removed ({@link handlePublic}).
  */
 export async function handleNative(
@@ -453,14 +551,22 @@ export async function handleNative(
       console.error("Unhandled native error:", err instanceof Error ? err.message : String(err));
     }
     response = errorResponse(mode.anonymous === null ? err : publicError(err), NATIVE_HEADERS);
-    const challenge = EXTRA_CHALLENGES[adapter.eco];
-    if (response.status === 401 && challenge !== undefined) {
-      const bearer = response.headers.get("www-authenticate");
-      response.headers.set("www-authenticate", challenge);
-      if (bearer !== null) response.headers.append("www-authenticate", bearer);
-    }
   }
   return finalizeNative(request, adapter, response);
+}
+
+/** The challenges of a `401`, which leaves the kernel with the Bearer one. */
+function setChallenges(adapter: Adapter, response: Response): void {
+  if (response.status !== 401) return;
+  if (adapter.challenge === "basic") {
+    response.headers.set("www-authenticate", BASIC_CHALLENGE);
+    return;
+  }
+  const extra = EXTRA_CHALLENGES[adapter.eco];
+  if (extra === undefined) return;
+  const bearer = response.headers.get("www-authenticate");
+  response.headers.set("www-authenticate", extra);
+  if (bearer !== null) response.headers.append("www-authenticate", bearer);
 }
 
 /** Swift needs the error body to produce its problem details before HEAD drops the body. */
@@ -469,7 +575,8 @@ async function finalizeNative(
   adapter: Adapter | null,
   response: Response,
 ): Promise<Response> {
-  const result = adapter?.finalizeResponse ? await adapter.finalizeResponse(response) : response;
+  if (adapter !== null) setChallenges(adapter, response);
+  const result = (await adapter?.finalizeResponse?.(response, request)) ?? response;
   return request.method === "HEAD" && result.body !== null
     ? new Response(null, { status: result.status, headers: result.headers })
     : result;
@@ -497,7 +604,7 @@ export async function handlePublic(
   url: URL,
   now: Date = new Date(),
 ): Promise<Response> {
-  const adapter = getAdapter(env, publicEcoOf(url.pathname) ?? "");
+  const adapter = adapterOfPath(env, url.pathname);
   if (adapter === null) return nativeError(request, null, notFound());
   let grants: Grant[];
   try {
@@ -531,7 +638,7 @@ export async function handlePublicSite(
   now: Date = new Date(),
 ): Promise<Response | null> {
   const path = isPublicPath(url.pathname) ? url.pathname.slice(PUBLIC_PREFIX.length) : url.pathname;
-  const adapter = getAdapter(env, path.split("/")[1] ?? "");
+  const adapter = adapterOfPath(env, url.pathname);
   if (adapter === null) {
     return isPublicPath(url.pathname) ? nativeError(request, null, notFound()) : null;
   }

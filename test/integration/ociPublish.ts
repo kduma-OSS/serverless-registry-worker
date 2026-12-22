@@ -49,12 +49,12 @@ export async function init(
   image: OciImage,
   version: string,
   tags?: string[],
+  name = "acme/api",
 ): Promise<OciInit> {
-  const { status, body } = await post<OciInit>(
-    "publish/init",
-    token,
-    initBody(image, version, tags),
-  );
+  const { status, body } = await post<OciInit>("publish/init", token, {
+    ...initBody(image, version, tags),
+    name,
+  });
   if (status !== 200) throw new Error(`init answered ${status}: ${JSON.stringify(body)}`);
   return body;
 }
@@ -84,8 +84,9 @@ export async function publishImage(
   image: OciImage,
   version: string,
   tags?: string[],
+  name?: string,
 ): Promise<Answer & { uploadId: string; init: OciInit }> {
-  const started = await init(token, image, version, tags);
+  const started = await init(token, image, version, tags, name);
   await upload(started, image);
   return {
     ...(await commit(token, started.uploadId)),

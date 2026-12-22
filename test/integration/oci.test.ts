@@ -33,7 +33,7 @@ async function init(ecosystems: string | undefined, version: string, token: stri
   return { status: response.status, body: await response.json<Record<string, unknown>>() };
 }
 
-describe("the oci ecosystem before its read protocol exists", () => {
+describe("the oci ecosystem", () => {
   it("refuses an invalid publish, enabled or not, and leaves nothing behind", async () => {
     const token = await credential("oci-publisher", "publish", GRANTS);
     const invalid = { status: 400, body: { error: "invalid_request" } };
@@ -46,10 +46,20 @@ describe("the oci ecosystem before its read protocol exists", () => {
     expect((await env.R2_BUCKET.list({ prefix: "oci/" })).objects).toEqual([]);
   });
 
-  it("has no native route and does not disturb the package list", async () => {
+  it("is not served under its own name, nor at all while it is disabled", async () => {
     const token = await credential("oci-reader", "read", GRANTS);
-    for (const path of ["/v2/", "/oci/", "/oci/acme/api", "/oci/v2/"]) {
+    for (const path of ["/oci/", "/oci/acme/api", "/oci/v2/", "/oci/acme/api/tags/list"]) {
       expect((await call("GET", path, { token })).status, path).toBe(404);
+    }
+    for (const ecosystems of [undefined, "", "npm"]) {
+      const response = await worker.fetch(
+        new Request(`${ORIGIN}/v2/`, {
+          headers: { authorization: `Bearer ${token}` },
+        }) as Parameters<typeof worker.fetch>[0],
+        { ...env, ECOSYSTEMS: ecosystems } as unknown as Env,
+        createExecutionContext(),
+      );
+      expect(response.status, ecosystems).toBe(404);
     }
     const packages = await call("GET", "/api/v1/packages", { token });
     expect(packages.status).toBe(200);

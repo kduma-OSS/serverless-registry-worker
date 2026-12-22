@@ -568,11 +568,12 @@ describe("identifiers", () => {
 
 describe("responses", () => {
   it("adds Content-Version and turns errors into problem details", async () => {
+    const request = new Request("https://r.test/swift/acme/sdk");
     const error = new Response(JSON.stringify({ error: "not_found", message: "Not found." }), {
       status: 404,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "x" },
     });
-    const res = await adapter.finalizeResponse?.(error);
+    const res = await adapter.finalizeResponse?.(error, request);
     expect(res?.status).toBe(404);
     expect(res?.headers.get("content-version")).toBe("1");
     expect(res?.headers.get("content-type")).toBe("application/problem+json");
@@ -580,12 +581,14 @@ describe("responses", () => {
     expect(await res?.json()).toEqual({ status: 404, title: "Not Found", detail: "Not found." });
     const ok = await adapter.finalizeResponse?.(
       new Response("{}", { headers: { "content-type": "application/json; charset=utf-8" } }),
+      request,
     );
     expect(ok?.headers.get("content-type")).toBe("application/json");
     expect(ok?.headers.get("content-version")).toBe("1");
     expect(await ok?.text()).toBe("{}");
     const redirect = await adapter.finalizeResponse?.(
       new Response(null, { status: 302, headers: { location: "https://r2.test/x" } }),
+      request,
     );
     expect(redirect?.status).toBe(302);
     expect(redirect?.headers.get("location")).toBe("https://r2.test/x");

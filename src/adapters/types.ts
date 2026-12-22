@@ -299,6 +299,24 @@ export interface ConfigRoute {
   kind: "config";
 }
 
+/** Which part of a sorted list a request asks for: at most `n` entries, those after `last`. */
+export interface PageQuery {
+  n?: number;
+  last?: string;
+}
+
+/**
+ * A read of a repository ({@link RepositorySupport}), which the kernel resolves with the caller's
+ * grants. `reference` is a version, a tag or a digest; digests are `sha256:<hex>`, and any other
+ * value is one that nothing has.
+ */
+export type RepositoryRoute = { kind: "repository"; name: string } & (
+  | { view: "manifest"; reference: string }
+  | { view: "blob"; digest: string }
+  | { view: "tags"; page: PageQuery }
+  | { view: "referrers"; digest: string; artifactType?: string }
+);
+
 /** Every native read route accepts both methods and selects the same resource for each. */
 export function isReadMethod(method: string): method is "GET" | "HEAD" {
   return method === "GET" || method === "HEAD";
@@ -306,7 +324,13 @@ export function isReadMethod(method: string): method is "GET" | "HEAD" {
 
 /** Any route of a native read protocol. */
 export type NativeRoute =
-  IndexRoute | ArchiveRoute | ListingRoute | StaticRoute | WhoamiRoute | ConfigRoute;
+  | IndexRoute
+  | ArchiveRoute
+  | ListingRoute
+  | StaticRoute
+  | WhoamiRoute
+  | ConfigRoute
+  | RepositoryRoute;
 
 /** A ready-to-paste client configuration snippet for the home page. */
 export interface Snippet {
@@ -394,11 +418,37 @@ export interface RepositorySupport {
   limits: { files: number; manifests: number };
   /** Validates what the CLI sent in `init`; rejects with a `ValidationError`. */
   prepare(input: PublishInit): Promise<PreparedPublish>;
+  /** Refuses a name that cannot be a manual tag with `invalid_request`. */
+  checkTagName(tag: string): void;
+  /**
+   * The version an automatic tag stands for among `versions`, or `null` when the name is not one
+   * or no version qualifies. The kernel passes the versions of kind `image` that the caller may
+   * read and that are not yanked, in any order.
+   */
+  resolveAutomatic(tag: string, versions: readonly string[]): string | null;
+  /** Every automatic tag that {@link resolveAutomatic} resolves, with its version. */
+  automaticTags(versions: readonly string[]): Record<string, string>;
+  /** Headers of a manifest or blob response that name its digest. */
+  contentHeaders(digest: string): Record<string, string>;
+  /**
+   * Body of a `tags` route: `names` are the versions and tags the caller can pull by, in byte
+   * order. JSON, or a {@link RawIndexBody} for more headers.
+   */
+  renderTags(route: RepositoryRoute & { view: "tags" }, names: readonly string[]): unknown;
+  /** Body of a `referrers` route. No referrer can be published yet, so the list is empty. */
+  renderReferrers(route: RepositoryRoute & { view: "referrers" }): unknown;
 }
 
 /** One ecosystem module (`src/adapters/<eco>/index.ts`). */
 export interface Adapter {
   eco: Eco;
+  /**
+   * First path segment of the native protocol where it is not `eco`: clients that know only the
+   * host of a registry ask for a fixed path. Such a protocol is not served under `/public`.
+   */
+  nativePrefix?: string;
+  /** `basic`: a `401` asks for Basic credentials only, without the Bearer challenge. */
+  challenge?: "basic";
   /** Validates and normalises what the CLI sent in `init`; throws `ValidationError`. */
   parseManifest(input: PublishInit): Manifest;
   /** R2 key of one file of a version. */
@@ -441,7 +491,7 @@ export interface Adapter {
   /**
    * Body of a {@link ListingRoute} for the packages the caller may see (sorted names). Only
    * adapters that answer listing routes implement it. May throw `ValidationError` (e.g.
-   * `not_found`).
+   * `not_found`). A {@link RawIndexBody} is sent verbatim, anything else as JSON.
    */
   buildListing?(packages: string[], ctx: ListingContext): unknown;
   /** Body of a {@link ConfigRoute}. Only adapters that answer config routes implement it. */
@@ -456,7 +506,7 @@ export interface Adapter {
    * Adjusts every native response of the ecosystem, errors included, before it is sent (e.g.
    * Swift's `Content-Version` header and problem details instead of the error body).
    */
-  finalizeResponse?(response: Response): Response | Promise<Response>;
+  finalizeResponse?(response: Response, request: Request): Response | Promise<Response>;
   /**
    * Native download URL of one file of a version (e.g. in the `commit` response); `null` for a
    * file without a download endpoint (NuGet symbols).

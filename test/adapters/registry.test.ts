@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ADAPTERS, enabledAdapters, getAdapter, validateRange } from "../../src/adapters/index";
+import {
+  ADAPTERS,
+  enabledAdapters,
+  getAdapter,
+  nativeAdapter,
+  validateRange,
+} from "../../src/adapters/index";
 import { placeholderAdapter } from "../../src/adapters/placeholder";
 import { DEFAULT_ECOS, ECOS, type Eco, type PublishInit } from "../../src/adapters/types";
 import { ValidationError } from "../../src/core/errors";
@@ -68,18 +74,27 @@ describe("native read methods", () => {
     maven: mavenFiles.flatMap((file) =>
       ["", ".sha1", ".md5", ".sha256", ".sha512"].map((ext) => `/com/acme/sdk${file}${ext}`),
     ),
-    oci: [], // no native route yet
+    oci: [
+      "/",
+      "/_catalog",
+      "/acme/api/tags/list",
+      "/acme/api/manifests/1.4.2",
+      `/acme/api/blobs/sha256:${"0".repeat(64)}`,
+      `/acme/api/referrers/sha256:${"0".repeat(64)}`,
+    ],
   };
 
   it.each(ECOS)("%s routes HEAD exactly like GET and rejects writes", (eco) => {
     for (const path of paths[eco]) {
-      const url = new URL(`https://r.test/${eco}${path}`);
+      const url = new URL(`https://r.test/${ADAPTERS[eco].nativePrefix ?? eco}${path}`);
       const route = (method: string) => ADAPTERS[eco].route(new Request(url, { method }), url);
       const get = route("GET");
       expect(get, path).not.toBeNull();
       expect(route("HEAD"), path).toEqual(get);
-      expect(route("POST"), path).toBeNull();
-      expect(route("PUT"), path).toBeNull();
+      // The OCI registry answers a push with an error of its own (docs/api.md 14.9).
+      const refused = eco === "oci" ? expect.objectContaining({ status: 405 }) : null;
+      expect(route("POST"), path).toEqual(refused);
+      expect(route("PUT"), path).toEqual(refused);
     }
   });
 });
@@ -99,6 +114,17 @@ describe("getAdapter", () => {
     expect(getAdapter({ ECOSYSTEMS: "" }, "oci")).toBeNull();
     expect(getAdapter({}, "oci")).toBeNull();
     expect(getAdapter({ ECOSYSTEMS: "oci" }, "oci")?.eco).toBe("oci");
+  });
+});
+
+describe("nativeAdapter", () => {
+  it("goes by the prefix of the native protocol, for enabled ecosystems", () => {
+    const env = { ECOSYSTEMS: "npm,oci" };
+    expect(nativeAdapter(env, "npm")?.eco).toBe("npm");
+    expect(nativeAdapter(env, "v2")?.eco).toBe("oci");
+    expect(nativeAdapter(env, "oci")).toBeNull();
+    expect(nativeAdapter(env, "cargo")).toBeNull();
+    expect(nativeAdapter({ ECOSYSTEMS: "" }, "v2")).toBeNull();
   });
 });
 

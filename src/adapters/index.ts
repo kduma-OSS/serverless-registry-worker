@@ -54,6 +54,14 @@ export function getAdapter(env: Pick<Env, "ECOSYSTEMS">, eco: string): Adapter |
   return isEco(eco) && enabledEcosystems(env).includes(eco) ? ADAPTERS[eco] : null;
 }
 
+/**
+ * The enabled adapter whose native protocol is served under a first path segment, else `null`:
+ * its `nativePrefix`, or the name of the ecosystem when it has none.
+ */
+export function nativeAdapter(env: Pick<Env, "ECOSYSTEMS">, segment: string): Adapter | null {
+  return enabledAdapters(env).find((a) => (a.nativePrefix ?? a.eco) === segment) ?? null;
+}
+
 /** The adapters of the enabled ecosystems, in the canonical order. */
 export function enabledAdapters(env: Pick<Env, "ECOSYSTEMS">): Adapter[] {
   return enabledEcosystems(env).map((eco) => ADAPTERS[eco]);

@@ -207,6 +207,8 @@ export async function deleteGeneration(
 
 /** A live version that contains a digest, and how it does. */
 export interface DigestHolder {
+  /** `sha256:<hex>`. */
+  readonly digest: string;
   /** The blob that holds the content. */
   readonly object: ObjectRef;
   readonly via: { readonly version: string; readonly gen: string };
@@ -223,7 +225,21 @@ function holderOf(state: RepositoryState, hex: string, entry: R2Object): DigestH
   const ref = parseObjectRef(object);
   if (ref?.kind !== "blob" || ref.hex !== hex) return null;
   if (!isEntryRole(role) || mediaType === "" || !/^[0-9]+$/.test(size)) return null;
-  return { object, via, role, mediaType, size: Number(size) };
+  return { digest: `sha256:${hex}`, object, via, role, mediaType, size: Number(size) };
+}
+
+/** How one live version contains a digest; `null` when it does not. */
+export async function findInVersion(
+  c: RepoContext,
+  state: RepositoryState,
+  hex: string,
+  version: string,
+): Promise<DigestHolder | null> {
+  const live = entryOf(state.versions, version);
+  if (live === undefined) return null;
+  const key = digestEntryKey(c.adapter.eco, c.name, hex, version, live.gen);
+  const entry = await c.bucket.head(key);
+  return entry === null ? null : holderOf(state, hex, entry);
 }
 
 /**
@@ -235,7 +251,7 @@ export async function findDigest(
   c: RepoContext,
   state: RepositoryState,
   hex: string,
-  readable: (version: string) => boolean,
+  readable: (version: string, role: EntryRole) => boolean,
 ): Promise<{ readable: DigestHolder | null; other: DigestHolder | null }> {
   let other: DigestHolder | null = null;
   let cursor: string | undefined;
@@ -248,7 +264,7 @@ export async function findDigest(
     for (const entry of page.objects) {
       const holder = holderOf(state, hex, entry);
       if (holder === null) continue;
-      if (readable(holder.via.version)) return { readable: holder, other };
+      if (readable(holder.via.version, holder.role)) return { readable: holder, other };
       other ??= holder;
     }
     cursor = page.truncated ? page.cursor : undefined;

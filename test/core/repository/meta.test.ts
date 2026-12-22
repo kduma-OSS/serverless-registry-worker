@@ -166,6 +166,7 @@ describe("findDigest", () => {
     const both = await find((version) => version === "2.0.0");
     expect(both.other).toMatchObject({ via: { version: "1.0.0", gen: live.gen } });
     expect(both.readable).toEqual({
+      digest: `sha256:${LAYER.hex}`,
       object: `sha256/${LAYER.hex}/${uploadId("B")}`,
       via: { version: "2.0.0", gen: state.versions["2.0.0"]?.gen },
       role: "layer",

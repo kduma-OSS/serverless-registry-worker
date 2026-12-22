@@ -79,6 +79,17 @@ export function isVersionName(name: string): boolean {
   return isTagSyntax(name) && (!isReservedName(name) || INTERNAL_VERSION_RE.test(name));
 }
 
+/**
+ * The release line of a stable semver-like name, with or without a build part; `null` for a
+ * prerelease, a variant (`1.4.2-alpine`) and an opaque name.
+ */
+export function stableLine(name: string): { prefix: string; major: string; minor: string } | null {
+  const parsed = parseSemverLike(name);
+  if (parsed === null || parsed.prerelease.length > 0) return null;
+  const [major, minor] = parsed.release;
+  return { prefix: parsed.prefixed ? "v" : "", major, minor };
+}
+
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
