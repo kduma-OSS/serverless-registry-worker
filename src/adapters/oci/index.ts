@@ -18,6 +18,7 @@ import {
 
 export const ociAdapter: Adapter = {
   ...placeholderAdapter("oci"),
+  repository: { limits: { files: 512, manifests: 64 } },
   compileGrantPattern: compileSubtreePattern,
   validateVersion: isVersionName,
   compareVersions: compareVersionNames,

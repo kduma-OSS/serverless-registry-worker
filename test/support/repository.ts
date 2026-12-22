@@ -8,6 +8,7 @@ import {
   type FileSource,
 } from "../../src/core/repository/commit";
 import type { EntryRole, StoredGeneration } from "../../src/core/repository/entries";
+import { type Budget, collect } from "../../src/core/repository/gc";
 import {
   blobKey,
   blobRef,
@@ -19,7 +20,9 @@ import {
   parseObjectRef,
   uploadTime,
 } from "../../src/core/repository/keys";
+import { recoverUpload, type StaleUpload } from "../../src/core/repository/recover";
 import {
+  hasPendingWork,
   type LiveVersion,
   parseState,
   type RepoContext,
@@ -277,6 +280,52 @@ export async function invariant(
     }
   }
   return [...problems, ...(await untracked(bucket, finished))];
+}
+
+/** The cron's treatment of a stale upload: its record goes once the state knows its objects. */
+export async function recoverStaged(c: RepoContext, upload: StaleUpload): Promise<void> {
+  if (!(await recoverUpload(c, upload))) return;
+  await c.bucket.delete(`_staging/${upload.uploadId}/meta.json`);
+}
+
+export const UNLIMITED: Budget = { exhausted: () => false };
+
+/** Long after everything: past every grace period. */
+export const LATER = new Date(NOW.getTime() + 100 * HOUR);
+
+const SCRATCH_KEY = "oci/gc/acme__api.json";
+
+/**
+ * What remains after the cron has recovered the given uploads and collected, long afterwards,
+ * and should not: nothing may be stored but the state and what the live versions consist of.
+ */
+export async function leftovers(
+  bucket: R2Bucket,
+  uploads: readonly StaleUpload[],
+): Promise<string[]> {
+  const c = context(bucket, "z", LATER);
+  for (const upload of uploads) await recoverStaged(c, upload);
+  let { outcome } = await collect(c, UNLIMITED);
+  // The first run may finish the scan of an earlier one, which could not decide everything.
+  if (outcome === "more") ({ outcome } = await collect(c, UNLIMITED));
+  const problems = outcome === "done" ? await damage(bucket) : [`collection ended: ${outcome}`];
+  const state = await stateOf(bucket);
+  if (hasPendingWork(state)) problems.push("there is work left");
+  // One scratch file may stay behind: it is valid for ever, and the next scan removes it.
+  const wanted = new Set([STATE_KEY, SCRATCH_KEY]);
+  for (const [version, { gen }] of Object.entries(state.versions)) {
+    const key = `oci/pkg/acme__api/${version}/${gen}.json`;
+    wanted.add(key);
+    const generation = await (await bucket.get(key))?.json<StoredGeneration>();
+    for (const { name, sha256 } of generation?.files ?? []) {
+      wanted.add(`oci/blobs/acme__api/${generation?.objects[name]}`);
+      wanted.add(`oci/index/acme__api/digests/${sha256}/${version}/${gen}`);
+    }
+  }
+  for (const key of await keysOf(bucket)) {
+    if (!wanted.has(key)) problems.push(`left over: ${key}`);
+  }
+  return problems;
 }
 
 /** A bucket that logs its calls as `method key`; `before` runs ahead of each and may throw. */

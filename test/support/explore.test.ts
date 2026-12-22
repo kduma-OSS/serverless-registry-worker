@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { type Exploration, explore, replay, type Scenario } from "./explore";
+import { areIndependent, type Exploration, explore, replay, type Scenario } from "./explore";
 import { GatedActor, type Program } from "./gate";
 import { MemoryBucket } from "./memoryBucket";
 
@@ -94,6 +94,45 @@ describe("explore", () => {
       longest: 12,
       violations: 0,
     });
+  });
+
+  it("knows the result of independent calls in the other order without running it", async () => {
+    // Each actor also uses a key of its own and lists what the others write.
+    const mixed =
+      (name: string): Program =>
+      async (bucket) => {
+        await bucket.put(`own/${name}`, name);
+        await increment("counter", true)(bucket);
+        const { objects } = await bucket.list({ prefix: "own/" });
+        await bucket.delete(objects.map((o) => o.key));
+      };
+    const scenario: Scenario = {
+      setup: async (bucket) => void (await bucket.put("counter", "0")),
+      actors: { A: mixed("A"), B: mixed("B") },
+      crashable: ["B"],
+      check: async ({ bucket }) => ((await bucket.head("own/B")) === null ? [] : ["B is left"]),
+    };
+    const result = await explore(scenario);
+    expect(result.violations).toBeGreaterThan(0);
+    expect(result.pruned).toBeGreaterThan(50);
+    expect(await explore(scenario, { commute: false })).toEqual(result);
+  });
+
+  it.each<[string | null, string | null, boolean]>([
+    ["get a", "head a", true],
+    ["get a", "list a", true],
+    ["put a", "get b", true],
+    ["put a", "put a", false],
+    ["get a", "put a", false],
+    ["delete a b", "head b", false],
+    ["delete a b", "delete c d", true],
+    ["list x/", "put x/1", false],
+    ["delete y x/1", "list x/", false],
+    ["list x/", "put y", true],
+    [null, "put a", true],
+  ])("%s and %s: independent is %s", (a, b, expected) => {
+    expect(areIndependent(a, b)).toBe(expected);
+    expect(areIndependent(b, a)).toBe(expected);
   });
 
   it("merges the orders of independent calls", async () => {

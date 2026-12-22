@@ -1,22 +1,31 @@
 /**
  * The hourly `scheduled` cleanup (see "Publishing" in docs/spec.md): uncommitted uploads older
  * than 24 hours and auth entries whose `expires` has passed. Nothing else is touched; a
- * credential record is never deleted, even when its last entry expires.
+ * credential record is never deleted, even when its last entry expires. For the repositories of
+ * the OCI module it also hands over what a stale upload left behind to garbage collection, and
+ * runs that within a budget. Both also happen while the ecosystem is disabled: disabling it
+ * must not turn blobs into garbage nobody knows of.
  */
 
 import { ADAPTERS } from "../adapters/index";
-import { ECOS } from "../adapters/types";
+import { type Adapter, ECOS } from "../adapters/types";
 import type { Env } from "../env";
 import { getCredential, listCredentials, putCredential, type AuthRecordEntry } from "./auth";
 import { ownsManifest } from "./identity";
-import { repairPackages } from "./settle";
+import { newUploadId } from "./publish";
+import { type Budget, collect } from "./repository/gc";
+import { REPOSITORY_CURSOR_KEY, repositoryOfStateKey, statePrefix } from "./repository/keys";
+import { recoverUpload } from "./repository/recover";
+import type { RepoContext } from "./repository/state";
+import { countingBucket, repairPackages } from "./settle";
 import { syncGhRepoIndex } from "./ghindex";
 import {
   deleteStaging,
   listManifests,
-  listStaleStaging,
+  listStaleUploads,
   packageMetaEntry,
   readPackagesMeta,
+  type StagingMeta,
   upgradePackagesMeta,
 } from "./storage";
 
@@ -38,7 +47,16 @@ export interface CleanupResult {
   upgradedPackages: number;
   /** Packages whose rebuild had not settled and was repaired from a marker. */
   repairedPackages: number;
+  /** Objects of repositories deleted by garbage collection. */
+  collectedObjects: number;
 }
+
+/** Soft limits of R2 operations per run for the recovery of uploads and for collection. */
+export const RECOVERY_BUDGET = 300;
+export const COLLECTION_BUDGET = 300;
+
+/** Simultaneous R2 operations; a Worker invocation may have six connections open. */
+const REPOSITORY_CONCURRENCY = 6;
 
 /**
  * The packages given the description of their versions in one run. Each costs a listing and a
@@ -54,14 +72,156 @@ function isExpired(entry: AuthRecordEntry, now: number): boolean {
   return !Number.isNaN(expires) && expires <= now;
 }
 
+/** A bucket whose operations use up a budget. */
+function budgeted(bucket: R2Bucket, limit: number): { bucket: R2Bucket; budget: Budget } {
+  const counted = countingBucket(bucket);
+  return { bucket: counted.bucket, budget: { exhausted: () => counted.count() >= limit } };
+}
+
+function repoContext(bucket: R2Bucket, adapter: Adapter, name: string, now: Date): RepoContext {
+  return {
+    bucket,
+    adapter,
+    name,
+    now,
+    newId: () => newUploadId(now),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    concurrency: REPOSITORY_CONCURRENCY,
+  };
+}
+
+/** Only the message: nothing of a request is at hand here, and no secret. */
+function logFailure(what: string, reason: unknown): void {
+  console.error(`${what}:`, reason instanceof Error ? reason.message : String(reason));
+}
+
+/** Tells the state document about the objects of an upload; `false` keeps the staging record. */
+async function recover(
+  bucket: R2Bucket,
+  adapter: Adapter,
+  uploadId: string,
+  meta: StagingMeta,
+  now: Date,
+): Promise<boolean> {
+  const what = `Recovery of upload ${uploadId} to ${meta.eco}/${meta.name}`;
+  try {
+    const recovered = await recoverUpload(repoContext(bucket, adapter, meta.name, now), {
+      uploadId,
+      version: meta.version,
+      blobs: meta.files.map((file) => file.sha256),
+    });
+    if (!recovered) logFailure(what, "the state document of the repository is missing");
+    return recovered;
+  } catch (e) {
+    logFailure(what, e);
+    return false;
+  }
+}
+
 async function cleanupStaging(
   env: CronEnv,
   now: Date,
 ): Promise<{ uploads: number; objects: number }> {
-  const stale = await listStaleStaging(env, new Date(now.getTime() - STAGING_MAX_AGE_MS));
+  const stale = await listStaleUploads(env, new Date(now.getTime() - STAGING_MAX_AGE_MS));
+  const { bucket, budget } = budgeted(env.R2_BUCKET, RECOVERY_BUDGET);
+  let uploads = 0;
   let objects = 0;
-  for (const uploadId of stale) objects += await deleteStaging(env, uploadId);
-  return { uploads: stale.length, objects };
+  for (const { uploadId, meta } of stale) {
+    const adapter = meta === null ? null : ADAPTERS[meta.eco];
+    if (meta !== null && adapter?.repository !== undefined) {
+      // What is not recovered now keeps its record and is stale in the next run, too.
+      if (budget.exhausted()) continue;
+      if (!(await recover(bucket, adapter, uploadId, meta, now))) continue;
+    }
+    objects += await deleteStaging(env, uploadId);
+    uploads += 1;
+  }
+  return { uploads, objects };
+}
+
+/** The state document the last run stopped at; `undefined` when it reached the end. */
+async function readRepositoryCursor(bucket: R2Bucket): Promise<string | undefined> {
+  const object = await bucket.get(REPOSITORY_CURSOR_KEY);
+  if (object === null) return undefined;
+  try {
+    const value = await object.json<{ after?: unknown } | null>();
+    return typeof value?.after === "string" ? value.after : undefined;
+  } catch {
+    // Without a readable cursor the run starts at the beginning.
+    return undefined;
+  }
+}
+
+/**
+ * Collects garbage in the repositories that have work, which the custom metadata `work` of
+ * their state documents tells. A run starts no further repository once `limit` R2 operations
+ * were used; the next one continues after the last repository handled, so that a large one, or
+ * one that fails every time, does not keep the others waiting. Returns the objects deleted.
+ */
+export async function collectRepositories(
+  env: Pick<CronEnv, "R2_BUCKET">,
+  now: Date,
+  limit: number = COLLECTION_BUDGET,
+): Promise<number> {
+  const { bucket, budget } = budgeted(env.R2_BUCKET, limit);
+  const adapters = Object.values(ADAPTERS).filter((a) => a.repository !== undefined);
+  const start = await readRepositoryCursor(bucket);
+  let stored = start;
+  const store = async (after: string | undefined) => {
+    if (after === stored) return;
+    // Best effort: without the cursor the next run only begins somewhere else.
+    try {
+      if (after === undefined) await bucket.delete(REPOSITORY_CURSOR_KEY);
+      else {
+        await bucket.put(REPOSITORY_CURSOR_KEY, JSON.stringify({ after }), {
+          httpMetadata: { contentType: "application/json" },
+        });
+      }
+      stored = after;
+    } catch {
+      // Ignored.
+    }
+  };
+
+  let deleted = 0;
+  let handled = false;
+  for (const adapter of adapters.sort((a, b) => (a.eco < b.eco ? -1 : 1))) {
+    const prefix = statePrefix(adapter.eco);
+    if (start !== undefined && start > prefix && !start.startsWith(prefix)) continue;
+    let cursor: string | undefined;
+    do {
+      const page: R2Objects = await bucket.list({
+        prefix,
+        include: ["customMetadata"],
+        ...(cursor !== undefined
+          ? { cursor }
+          : start?.startsWith(prefix) === true
+            ? { startAfter: start }
+            : {}),
+      });
+      for (const { key, customMetadata } of page.objects) {
+        const name = repositoryOfStateKey(adapter.eco, key);
+        if (customMetadata?.work !== "1" || name === null) continue;
+        if (handled && budget.exhausted()) return deleted;
+        // Before the work: a repository that ends the invocation is not the next one again.
+        await store(key);
+        handled = true;
+        const what = `Garbage collection of ${adapter.eco}/${name}`;
+        try {
+          const result = await collect(repoContext(bucket, adapter, name, now), budget);
+          deleted += result.deleted;
+          if (result.outcome === "unreadable") {
+            logFailure(what, "stopped, the manifest of a live version cannot be read");
+          }
+        } catch (e) {
+          logFailure(what, e);
+        }
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor !== undefined);
+  }
+  await store(undefined);
+  return deleted;
 }
 
 async function cleanupSecrets(
@@ -123,15 +283,18 @@ export async function upgradePackageEntries(
 
 /** Runs the hourly cleanup at `now`. */
 export async function cleanup(env: CronEnv, now: Date = new Date()): Promise<CleanupResult> {
-  const [staging, auth, upgraded, repaired] = await Promise.all([
-    cleanupStaging(env, now),
+  const recovered = cleanupStaging(env, now);
+  const [staging, auth, upgraded, repaired, collected] = await Promise.all([
+    recovered,
     cleanupSecrets(env, now),
     upgradePackageEntries(env),
     repairPackages(env, now),
+    recovered.then(() => collectRepositories(env, now)),
   ]);
   return {
     upgradedPackages: upgraded,
     repairedPackages: repaired,
+    collectedObjects: collected,
     staleUploads: staging.uploads,
     stagingObjects: staging.objects,
     expiredSecrets: auth.secrets,

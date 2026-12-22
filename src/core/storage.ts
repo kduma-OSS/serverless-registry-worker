@@ -1293,13 +1293,24 @@ export async function deleteStaging(env: StorageEnv, uploadId: string): Promise<
   );
 }
 
+/** An upload whose staging area may be removed; `meta` is `null` when missing or malformed. */
+export interface StaleStaging {
+  uploadId: string;
+  meta: StagingMeta | null;
+}
+
+/** The upload ids of {@link listStaleUploads}. */
+export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promise<string[]> {
+  return (await listStaleUploads(env, olderThan)).map(({ uploadId }) => uploadId);
+}
+
 /**
- * Upload ids whose staging prefix is older than `olderThan`: by `createdAt` of `meta.json`, or,
- * when the meta is missing or not JSON, by the newest `uploaded` of the prefix's objects. An
- * upload whose meta body cannot be read is skipped in this run (it is not counted as stale), so
+ * The uploads whose staging prefix is older than `olderThan`, sorted by id: by `createdAt` of
+ * `meta.json`, or, when the meta is missing or not JSON, by the newest `uploaded` of the
+ * prefix's objects. An upload whose meta body cannot be read is skipped in this run (it is not counted as stale), so
  * that it cannot make the whole cleanup fail; the next run tries it again.
  */
-export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promise<string[]> {
+export async function listStaleUploads(env: StorageEnv, olderThan: Date): Promise<StaleStaging[]> {
   const groups = new Map<string, { newest: Date; hasMeta: boolean }>();
   for (const object of await listAll(env, STAGING_PREFIX)) {
     const rest = object.key.slice(STAGING_PREFIX.length);
@@ -1311,7 +1322,7 @@ export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promis
     if (object.key === stagingMetaKey(uploadId)) group.hasMeta = true;
     groups.set(uploadId, group);
   }
-  const stale: string[] = [];
+  const stale: StaleStaging[] = [];
   for (const [uploadId, group] of groups) {
     let meta: StagingMeta | null = null;
     if (group.hasMeta) {
@@ -1323,7 +1334,7 @@ export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promis
     }
     const created = meta === null ? NaN : Date.parse(meta.createdAt);
     const age = Number.isNaN(created) ? group.newest.getTime() : created;
-    if (age < olderThan.getTime()) stale.push(uploadId);
+    if (age < olderThan.getTime()) stale.push({ uploadId, meta });
   }
-  return stale.sort();
+  return stale.sort((a, b) => (a.uploadId < b.uploadId ? -1 : 1));
 }

@@ -351,7 +351,7 @@ export const REPAIR_BUDGET = 500;
  * members; the wrapper only forwards each call to the real bucket (bound to it, as the native
  * binding requires) so the type is unchanged.
  */
-function countingBucket(bucket: R2Bucket): { bucket: R2Bucket; count: () => number } {
+export function countingBucket(bucket: R2Bucket): { bucket: R2Bucket; count: () => number } {
   let count = 0;
   const proxy = new Proxy(bucket, {
     get(target, prop) {

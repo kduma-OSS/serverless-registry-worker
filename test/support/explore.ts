@@ -8,6 +8,10 @@
  * a function of the results it received. For that, actors must not share anything but the bucket
  * and must take ids, time and sleep from deterministic sources created inside the program. A
  * scenario that breaks this is reported when a repeated prefix leads to another state.
+ *
+ * Most of those repeated states need no run to be found: when two actors wait for calls that do
+ * not affect each other, performing them in either order gives the same state. Such a branch is
+ * counted as pruned without executing it, so the numbers are the same with and without this.
  */
 
 import { GatedActor, type Outcome, type Program } from "./gate";
@@ -61,6 +65,8 @@ export interface ExploreOptions {
   faults?: MemoryFaults;
   /** `false` follows every schedule, to check the pruning itself. */
   prune?: boolean;
+  /** `false` runs every branch that is pruned, to check the shortcut for independent calls. */
+  commute?: boolean;
   /** Ends the exploration at the first violation; the counts are then partial. */
   stopAtFirst?: boolean;
   /** Exceeding a limit is an error, never a silently incomplete result. */
@@ -126,6 +132,11 @@ class Execution {
     return [...waiting, ...waiting.filter((n) => crashable.has(n)).map((n) => CRASH + n)];
   }
 
+  /** The call a choice performs; `null` for a crash, which performs none. */
+  callOf(choice: Choice): string | null {
+    return choice.startsWith(CRASH) ? null : (this.actors.get(choice)?.waitingFor ?? null);
+  }
+
   async apply(choice: Choice): Promise<void> {
     if (!this.choices().includes(choice)) {
       throw new Error(`${choice} is not possible after [${this.schedule.join(" ")}].`);
@@ -167,6 +178,30 @@ class Execution {
   }
 }
 
+const actorOf = (choice: Choice) =>
+  choice.startsWith(CRASH) ? choice.slice(CRASH.length) : choice;
+
+/**
+ * Whether two calls, as `describeCall` words them, have the same results and the same effect in
+ * either order: both only read, or no key of one is within the reach of the other.
+ */
+export function areIndependent(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return true;
+  const [methodA = "", ...keysA] = a.split(" ");
+  const [methodB = "", ...keysB] = b.split(" ");
+  const writes = (method: string) => method === "put" || method === "delete";
+  if (!writes(methodA) && !writes(methodB)) return true;
+  const reaches = (method: string, x: string, y: string) =>
+    method === "list" ? y.startsWith(x) : x === y;
+  return !keysA.some((x) => keysB.some((y) => reaches(methodA, x, y) || reaches(methodB, y, x)));
+}
+
+/** What is known about a state: the call behind each choice, and the state it leads to. */
+interface Node {
+  calls: Map<Choice, string | null>;
+  next: Map<Choice, string>;
+}
+
 /** Runs one complete schedule on any bucket, e.g. Miniflare's R2, including setup and check. */
 export async function replay(
   scenario: Scenario,
@@ -184,7 +219,14 @@ export async function explore(
   scenario: Scenario,
   options: ExploreOptions = {},
 ): Promise<Exploration> {
-  const { faults, prune = true, stopAtFirst = false, maxSteps = 500, maxRuns = 200_000 } = options;
+  const {
+    faults,
+    prune = true,
+    commute = true,
+    stopAtFirst = false,
+    maxSteps = 500,
+    maxRuns = 200_000,
+  } = options;
   const base = new MemoryBucket({ faults });
   await scenario.setup?.(base);
 
@@ -198,7 +240,16 @@ export async function explore(
     first: null,
   };
   const interner = new Interner();
-  const seen = new Set<string>();
+  const seen = new Map<string, Node>();
+  // With aliased keys the names of two calls do not tell whether they touch the same object.
+  const shortcuts = prune && commute && faults?.mapKey === undefined;
+  /** Where `choice` leads from the state after `via`, if the two were tried the other way round. */
+  const commuted = (from: Node | undefined, via: Choice, choice: Choice): string | undefined => {
+    const other = from?.next.get(choice);
+    if (from === undefined || other === undefined || actorOf(via) === actorOf(choice)) return;
+    const independent = areIndependent(from.calls.get(choice) ?? null, from.calls.get(via) ?? null);
+    return independent ? seen.get(other)?.next.get(via) : undefined;
+  };
   /** Branches still to run; `parent` is the state in which the last choice is made. */
   const branches: { schedule: Choice[]; parent: string | null }[] = [
     { schedule: [], parent: null },
@@ -221,14 +272,30 @@ export async function explore(
     const last = branch.schedule.at(-1);
     if (last !== undefined) await execution.apply(last);
 
+    let from = branch.parent === null ? undefined : seen.get(branch.parent);
+    let via = last;
     for (;;) {
       const current = state();
+      if (via !== undefined) from?.next.set(via, current);
       if (prune && seen.has(current)) {
         result.pruned++;
         break;
       }
-      seen.add(current);
-      const [next, ...others] = execution.choices();
+      const possible = execution.choices();
+      const node: Node = {
+        calls: new Map(possible.map((choice) => [choice, execution.callOf(choice)])),
+        next: new Map(),
+      };
+      seen.set(current, node);
+      const open = possible.filter((choice) => {
+        const known = shortcuts && via !== undefined ? commuted(from, via, choice) : undefined;
+        if (known === undefined) return true;
+        node.next.set(choice, known);
+        result.pruned++;
+        return false;
+      });
+      const [next, ...others] = open;
+      if (next === undefined && possible.length > 0) break;
       if (next === undefined) {
         const run = await execution.end();
         const { length } = run.schedule;
@@ -251,6 +318,8 @@ export async function explore(
         branches.push({ schedule: [...execution.schedule, choice], parent: current });
       }
       await execution.apply(next);
+      from = node;
+      via = next;
     }
     if (stopAtFirst && result.first !== null) break;
   }

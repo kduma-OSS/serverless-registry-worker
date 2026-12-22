@@ -39,6 +39,9 @@ interface StoredObject {
   uploaded: Date;
 }
 
+/** The part of a fingerprint that describes an object, which is stored under one key only. */
+const descriptions = new WeakMap<StoredObject, string>();
+
 type PutValue = Parameters<R2Bucket["put"]>[1];
 
 const encoder = new TextEncoder();
@@ -182,14 +185,20 @@ export class MemoryBucket implements R2Bucket {
 
   /** A string that is equal for two buckets exactly when their observable contents are. */
   fingerprint(): string {
-    return JSON.stringify(
-      this.keys().map((key) => {
+    // A run changes one object at a time, so most descriptions are known already.
+    return this.keys()
+      .map((key) => {
         const o = this.objects.get(key) as StoredObject;
-        const custom = Object.entries(o.customMetadata).sort(([a], [b]) => (a < b ? -1 : 1));
-        const http = Object.entries(o.httpMetadata).sort(([a], [b]) => (a < b ? -1 : 1));
-        return [key, o.etag, o.sha256, custom, http, o.uploaded];
-      }),
-    );
+        let text = descriptions.get(o);
+        if (text === undefined) {
+          const custom = Object.entries(o.customMetadata).sort(([a], [b]) => (a < b ? -1 : 1));
+          const http = Object.entries(o.httpMetadata).sort(([a], [b]) => (a < b ? -1 : 1));
+          text = JSON.stringify([key, o.etag, o.sha256, custom, http, o.uploaded]);
+          descriptions.set(o, text);
+        }
+        return text;
+      })
+      .join("\n");
   }
 
   private keyOf(key: string): string {

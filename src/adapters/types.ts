@@ -364,6 +364,15 @@ export interface Dependency {
   constraint: string;
 }
 
+/**
+ * What an ecosystem whose versions share objects provides (docs/spec.md, "OCI module"). Its
+ * packages are repositories: the kernel stores them through `src/core/repository/`.
+ */
+export interface RepositorySupport {
+  /** How many files a version may have, and how many of them may be manifests. */
+  limits: { files: number; manifests: number };
+}
+
 /** One ecosystem module (`src/adapters/<eco>/index.ts`). */
 export interface Adapter {
   eco: Eco;
@@ -400,6 +409,8 @@ export interface Adapter {
    * `sha512`). The kernel computes them at `commit` and stores them as `files[].digests`.
    */
   digests?: readonly DigestAlgorithm[];
+  /** Present when the packages of the ecosystem are repositories. */
+  repository?: RepositorySupport;
   /** Rebuilds the index of one package from all its manifests (including yanked ones). */
   buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): IndexFile[];
   /** Read routing of the native protocol; `null` when the path is not handled. */
