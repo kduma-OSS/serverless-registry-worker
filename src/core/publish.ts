@@ -609,6 +609,7 @@ export async function commit(
   body: Record<string, unknown>,
   now: Date,
   publicUrl: string,
+  checkEco: (eco: Eco) => void = () => undefined,
 ): Promise<CommitResponse> {
   requireRole(identity, "publish");
   const { uploadId } = body;
@@ -619,6 +620,7 @@ export async function commit(
   const done = await readStagingResult(env, uploadId);
   if (done !== null) {
     if (done.publishedBy !== identity.project) throw unknown();
+    if (isEco(done.response.eco)) checkEco(done.response.eco);
     if (done.settled === false) {
       const { adapter, name, version } = checkResume(env, identity, done);
       // The digests only fill in what the manifest lacks: it may have been deleted and
@@ -640,6 +642,7 @@ export async function commit(
   }
   const meta = await readStagingMeta(env, uploadId);
   if (meta === null || meta.publishedBy !== identity.project) throw unknown();
+  checkEco(meta.eco);
   const adapter = getAdapter(env, meta.eco);
   if (adapter === null) throw unknown();
   if (adapter.repository !== undefined) {
