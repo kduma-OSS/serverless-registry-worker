@@ -24,7 +24,13 @@ import { type StagingMeta, writeStagingMeta, writeStagingResult } from "../stora
 import { rfc3339 } from "../time";
 import { newUploadId, UPLOAD_TTL_SECONDS } from "../upload";
 import { ensureState, readAvailableState } from "./availability";
-import { checkPublishable, commitGeneration, type ExistingObject, type FileSource } from "./commit";
+import {
+  checkPublishable,
+  commitGeneration,
+  type ExistingObject,
+  type FileSource,
+  verifyObject,
+} from "./commit";
 import { repositoryContext } from "./context";
 import { type DigestHolder, findDigest, mapLimit } from "./entries";
 import { blobKey } from "./keys";
@@ -96,7 +102,11 @@ export async function initRepository(
     const holder = found.readable ?? found.other;
     // With another size the declaration is wrong, and R2 will refuse the upload.
     if (holder === null || holder.size !== file.size) return unknown;
-    return { name: file.name, holder, present: found.readable !== null };
+    if (found.readable === null) return { name: file.name, holder, present: false };
+    // The commit refuses a damaged object, and then the caller has to have uploaded the file:
+    // told that it is present, it would start again from here for ever.
+    const intact = (await verifyObject(c, holder.object, file)) === "ok";
+    return intact ? { name: file.name, holder, present: true } : unknown;
   });
   const present = choices.filter((choice) => choice.present).map((choice) => choice.name);
 

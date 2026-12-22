@@ -153,11 +153,11 @@ function checkState(state: RepositoryState | null, input: CommitInput): void {
 }
 
 /** Compares a stored object with the declaration of a file. */
-async function verifyObject(
+export async function verifyObject(
   c: RepoContext,
   ref: ObjectRef,
-  file: ManifestFile,
-  hash: Hasher,
+  file: Pick<ManifestFile, "size" | "sha256">,
+  hash: Hasher = sha256Hex,
 ): Promise<"ok" | "missing" | "mismatch"> {
   const key = objectRefKey(c.adapter.eco, c.name, ref);
   const head = await c.bucket.head(key);

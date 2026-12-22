@@ -96,6 +96,18 @@ export function requireAdapter(env: Pick<Env, "ECOSYSTEMS">, eco: string): Adapt
 }
 
 /**
+ * Refuses an operation that works on version manifests, `501`. For a repository they are not the
+ * truth: its state document is, and an index or a package entry rebuilt from them would lose it.
+ */
+export function refuseRepository(adapter: Adapter): void {
+  if (adapter.repository === undefined) return;
+  throw new ValidationError(
+    "not_implemented",
+    `This operation is not implemented for ${adapter.eco} yet.`,
+  );
+}
+
+/**
  * The stored form of a version from a path (NuGet: normalised, docs/api.md 1.3); `404` for a
  * version the ecosystem cannot have.
  */
@@ -160,6 +172,7 @@ async function setYanked(
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
   const adapter = requireAdapter(env, eco);
+  refuseRepository(adapter);
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
   let changed = false;
@@ -225,6 +238,7 @@ export async function deleteVersion(
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string; version: string; deleted: true }> {
   const adapter = requireAdapter(env, eco);
+  refuseRepository(adapter);
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
   const manifest = await readManifest(env, adapter.eco, name, version);
@@ -266,6 +280,7 @@ export async function deletePackage(
   now: Date,
 ): Promise<{ eco: Eco; name: string; deletedVersions: string[] }> {
   const adapter = requireAdapter(env, eco);
+  refuseRepository(adapter);
   const name = storedName(adapter, rawName);
   // Another package may share the keys (`@a/b__c`, `@a__b/c`): only this package's own
   // manifests are deleted, and the other's versions and files stay. A pure alias owns none and
@@ -317,6 +332,7 @@ export async function reindex(
   publicUrl: string,
 ): Promise<{ eco: Eco; name: string; manifests: number }> {
   const adapter = requireAdapter(env, eco);
+  refuseRepository(adapter);
   const name = storedName(adapter, rawName);
   // settlePackage leaves out the manifests of another package under the same keys. A name that
   // owns none of them is not found, but the settle first hands the shared index files to the

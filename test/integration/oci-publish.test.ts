@@ -26,7 +26,7 @@ import {
   untracked,
   UNLIMITED,
 } from "../support/repository";
-import { credential } from "./helpers";
+import { call, credential } from "./helpers";
 import { commit, init, keyOf, type OciInit, post, publishImage, upload } from "./ociPublish";
 
 const all: Grant[] = [{ eco: "oci", package: "acme/*", versions: "*" }];
@@ -145,6 +145,40 @@ describe("init", () => {
     const started = await init(narrow, V2, "2.0.0");
     expect(started.present).toEqual([]);
     expect(started.uploads).toHaveLength(V2.blobs.length);
+  });
+
+  it("asks again for a file whose object in a live version is damaged", async () => {
+    await publishImage(token, V1, "1.0.0");
+    const [key = ""] = await objectsOf(SHARED);
+    const size = SHARED.bytes.byteLength;
+    const zeros = new Uint8Array(size);
+    const damages: [string, () => Promise<unknown>][] = [
+      ["missing", () => env.R2_BUCKET.delete(key)],
+      ["of another size", () => env.R2_BUCKET.put(key, "short")],
+      ["of another content", () => env.R2_BUCKET.put(key, zeros, { sha256: zerosHex })],
+      ["of another content, without a checksum", () => env.R2_BUCKET.put(key, zeros)],
+    ];
+    const digest = await crypto.subtle.digest("SHA-256", zeros);
+    const zerosHex = Array.from(new Uint8Array(digest), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+    for (const [i, [what, damageIt]] of damages.entries()) {
+      await damageIt();
+      const { status, init: started } = await publishImage(token, V2, `1.1.${i}`);
+      expect({ status, present: started.present.includes(nameOf(SHARED)) }, what).toEqual({
+        status: 201,
+        present: false,
+      });
+      // Only the version whose object it was is damaged.
+      expect(await damage(env.R2_BUCKET), what).toEqual(i < 2 ? ["1.0.0: layer is lost"] : []);
+      await deleteVersion(context(env.R2_BUCKET, "d"), {
+        version: `1.1.${i}`,
+        allows: () => true,
+      });
+    }
+    // An intact object that has lost its checksum is hashed.
+    await env.R2_BUCKET.put(key, SHARED.bytes);
+    expect((await init(token, V2, "1.2.0")).present).toEqual([nameOf(SHARED)]);
   });
 
   it("ignores index entries of versions that are not live", async () => {
@@ -672,5 +706,30 @@ describe("a repository whose state document is lost", () => {
     await commit(token, started.uploadId, { R2_BUCKET: bucket });
     expect(await keysOf(env.R2_BUCKET, "oci/pkg/")).toHaveLength(1);
     expect((await publishImage(token, V2, "1.1.0")).status).toBe(201);
+  });
+});
+
+describe("the operations that work on manifests", () => {
+  it("are refused for a repository and change nothing", async () => {
+    await publishImage(token, V1, "1.0.0", ["stable"]);
+    const admin = await credential("root", "admin");
+    const before = await stateOf(env.R2_BUCKET);
+    const keys = await keysOf(env.R2_BUCKET);
+    const base = "/api/v1/packages/oci/acme%2Fapi";
+    for (const [method, path] of [
+      ["POST", `${base}/1.0.0/yank`],
+      ["POST", `${base}/1.0.0/unyank`],
+      ["POST", `${base}/1.0.0/backfill-digests`],
+      ["POST", `${base}/reindex`],
+      ["DELETE", `${base}/1.0.0`],
+      ["DELETE", base],
+    ] as const) {
+      const response = await call(method, path, { token: admin });
+      expect(response.status, `${method} ${path}`).toBe(501);
+      expect(await response.json()).toMatchObject({ error: "not_implemented" });
+    }
+    expect(await stateOf(env.R2_BUCKET)).toEqual(before);
+    expect(await keysOf(env.R2_BUCKET)).toEqual(keys);
+    expect((await readPackagesMeta(env)).oci[NAME]?.names).toEqual(["1.0.0"]);
   });
 });

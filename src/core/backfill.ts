@@ -2,6 +2,7 @@
 import { getAdapter } from "../adapters/index";
 import type { Manifest } from "../adapters/types";
 import type { Env } from "../env";
+import { refuseRepository } from "./admin";
 import { ValidationError } from "./errors";
 import { ownsManifest } from "./identity";
 import { computeStoredDigests, isManifest, manifestKey, readManifest, updateJson } from "./storage";
@@ -34,6 +35,7 @@ export async function backfillDigests(
   if (adapter === null || !adapter.validateVersion(rawVersion)) {
     throw new ValidationError("not_found");
   }
+  refuseRepository(adapter);
   const name = adapter.storedName?.(rawName) ?? rawName;
   const version = adapter.storedVersion?.(rawVersion) ?? rawVersion;
   const original = await readManifest(env, adapter.eco, name, version);

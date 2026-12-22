@@ -24,6 +24,7 @@ export type ErrorCode =
   | "bucket_mismatch"
   | "migration_in_progress"
   | "repository_unavailable"
+  | "not_implemented"
   | "gone";
 
 /** HTTP status of every error code. */
@@ -52,6 +53,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   bucket_mismatch: 503,
   migration_in_progress: 503,
   repository_unavailable: 503,
+  not_implemented: 501,
   gone: 410,
 };
 
@@ -81,6 +83,7 @@ const DEFAULT_MESSAGES: Readonly<Record<ErrorCode, string>> = {
   migration_in_progress: "The registry is migrating its data; try again in a moment.",
   repository_unavailable:
     "The state document of this repository is missing; an administrator has to reindex it.",
+  not_implemented: "This operation is not implemented yet.",
   gone: "This operation has moved to a newer API version.",
 };
 
