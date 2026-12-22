@@ -229,18 +229,18 @@ setting as _Set_, _Missing_ or _Default_ (never the value of a secret), shows th
 as set in the dashboard and, for one that is not set, the default the Worker uses, marked
 "(default)".
 
-| Variable                         | Default                                            | Effect                                                                                                                                                                                            |
-| -------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `R2_BUCKET_NAME`                 | `serverless-registry`                              | bucket name in presigned URLs; must equal `bucket_name` of the `R2_BUCKET` binding                                                                                                                |
-| `ECOSYSTEMS`                     | `composer,npm,cargo,generic,nuget,swift,maven,oci` | enabled ecosystems; a disabled one answers `404` everywhere and disappears from listings and the panel (`oci`: see [Docker and OCI images](#docker-and-oci-images))                               |
-| `MAX_UPLOAD_BYTES`               | `536870912` (512 MiB)                              | largest accepted file of a version                                                                                                                                                                |
-| `APPEND_WINDOW_HOURS`            | `24`                                               | how long after publishing files may still be appended to a generic version                                                                                                                        |
-| `OCI_UNTAGGED_RETENTION_DAYS`    | unset (off)                                        | when set to a number of days, the hourly cron deletes untagged OCI versions older than that (see [Docker and OCI images](#docker-and-oci-images)); named versions are never removed automatically |
-| `TOKEN_PREFIX`                   | empty                                              | a fixed prefix such as `srg_` in front of every issued token, so leaked tokens can be found with grep; existing tokens keep working                                                               |
-| `LOGIN_TOKEN_EXTENDED_TTL_HOURS` | `24`                                               | how long a pull token lasts when it is approved with "extended validity" (1 to 720); otherwise a pull token lasts one hour                                                                        |
-| `MAX_PUBLISH_SCOPES`             | `20`                                               | most package versions one publish login token can approve (1 to 100); the approval link carries them too, so it is also capped at 8000 characters                                                 |
-| `CHECK_UPDATES`                  | `true`                                             | the Settings page compares the running version with the latest release on GitHub (once a day)                                                                                                     |
-| `SHOW_VERSION`                   | `true`                                             | `false` hides the version in the page footer from visitors who are not signed in (see below)                                                                                                      |
+| Variable                         | Default                                        | Effect                                                                                                                                                                                                                 |
+| -------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `R2_BUCKET_NAME`                 | `serverless-registry`                          | bucket name in presigned URLs; must equal `bucket_name` of the `R2_BUCKET` binding                                                                                                                                     |
+| `ECOSYSTEMS`                     | `composer,npm,cargo,generic,nuget,swift,maven` | enabled ecosystems; a disabled one answers `404` everywhere and disappears from listings and the panel (`oci`: see [Docker and OCI images](#docker-and-oci-images))                                                    |
+| `MAX_UPLOAD_BYTES`               | `536870912` (512 MiB)                          | largest accepted file of a version                                                                                                                                                                                     |
+| `APPEND_WINDOW_HOURS`            | `24`                                           | how long after publishing files may still be appended to a generic version                                                                                                                                             |
+| `OCI_UNTAGGED_RETENTION_DAYS`    | unset (off)                                    | not implemented yet: when set to a number of days, the hourly cron deletes untagged OCI versions older than that (see [Docker and OCI images](#docker-and-oci-images)); named versions are never removed automatically |
+| `TOKEN_PREFIX`                   | empty                                          | a fixed prefix such as `srg_` in front of every issued token, so leaked tokens can be found with grep; existing tokens keep working                                                                                    |
+| `LOGIN_TOKEN_EXTENDED_TTL_HOURS` | `24`                                           | how long a pull token lasts when it is approved with "extended validity" (1 to 720); otherwise a pull token lasts one hour                                                                                             |
+| `MAX_PUBLISH_SCOPES`             | `20`                                           | most package versions one publish login token can approve (1 to 100); the approval link carries them too, so it is also capped at 8000 characters                                                                      |
+| `CHECK_UPDATES`                  | `true`                                         | the Settings page compares the running version with the latest release on GitHub (once a day)                                                                                                                          |
+| `SHOW_VERSION`                   | `true`                                         | `false` hides the version in the page footer from visitors who are not signed in (see below)                                                                                                                           |
 
 A value set in the dashboard stays in place across deploys and updates. Do not add a `vars`
 block to `wrangler.jsonc` for this: Wrangler re-applies every value in `vars` on each deploy,
@@ -584,11 +584,13 @@ it, in the consumer view.
 
 ### Docker and OCI images
 
-> **Status: specified, not implemented.** This subsection and the other OCI notes in this
-> guide describe the approved design of the OCI module (Docker images, Helm OCI charts, OCI
-> artifacts). No released Worker or `sreg` contains it yet. This note is removed when the
-> module ships. The design is in the [specification](spec.md) ("OCI module"), the protocol in
-> the [API contract](api.md#14-oci-registry-v2).
+> **Status: implemented in the Worker, not released.** The Worker's code can publish, serve,
+> tag, yank, delete, reindex and collect images, but there is no `sreg` with the `sreg oci`
+> commands yet, and signatures, SBOMs and other referrers (cosign included), Helm charts through
+> `sreg` and the pruning of untagged versions are not implemented. What this subsection says
+> about them describes the approved design. This note is removed when the module ships. The
+> design is in the [specification](spec.md) ("OCI module"), the protocol in the
+> [API contract](api.md#14-oci-registry-v2).
 
 The OCI module turns the registry into a private registry for container images, Helm charts
 stored as OCI artifacts and other OCI artifacts, with their signatures, SBOMs and
@@ -602,8 +604,8 @@ clients** (docker, containerd and Kubernetes, podman, Helm, ORAS, cosign) from
 > installation that enables `oci` ([section 8](#8-cloudflare-free-plan-limits)).
 
 **Enabling it.** Ecosystems are enabled with the `ECOSYSTEMS` variable
-([Optional variables](#optional-variables)). Once the module ships, `oci` is part of the
-default list, so an installation that never set `ECOSYSTEMS` has it enabled after the update.
+([Optional variables](#optional-variables)). Until the module is released, `oci` has to be added
+to the list by hand. Once the module ships, `oci` is part of the default list, so an installation that never set `ECOSYSTEMS` has it enabled after the update.
 An installation that set `ECOSYSTEMS` itself must add `oci` to its list; to keep the module
 off, set `ECOSYSTEMS` to a list without it. While `oci` is disabled, `/v2/` answers `404` and
 nothing in the panel mentions images. OCI clients talk to the root of the host (`/v2/`), so
@@ -707,10 +709,14 @@ most 512 blobs and 64 manifests.
 **Storage and cleanup.** The layers of a repository are shared by its versions and are never
 shared across repositories. Deleting a version does not delete its layers at once: the hourly
 cron collects the objects that no version references any more, not earlier than 24 hours after
-their upload, and it also collects what interrupted or abandoned uploads left behind and
-finishes or rolls back a commit that was interrupted. Each run works within a budget, so a
+their upload, and it also collects what interrupted or abandoned uploads and commits left behind.
+An upload has to be committed within 23 hours. Deleting a whole repository takes effect at once;
+its objects are removed by the request and, when there are many, by the following cron runs, and
+until then nothing can be published under the name (`429`). Each run works within a budget, so a
 large cleanup is spread over several hours; nothing is forgotten in between. An admin can scan
-one repository completely with `sreg oci gc` (`--dry-run` to see what it would do).
+one repository completely with `sreg oci gc` (`--dry-run` to see what it would do), which is
+`POST /api/v1/packages/oci/<name>/gc`; it is needed only after a version with a damaged manifest
+was deleted, or after a repository was recovered ([Backups](#9-backups)).
 
 **Retention of untagged versions.** Publishing only a manual tag (`sreg oci publish image.tar
 acme/api:edge`), and every signature or SBOM, creates an untagged version. They are kept until
@@ -1109,25 +1115,37 @@ durable data contract** – future releases may change index formats, but they w
 the manifests.
 
 **The OCI module stores durable data outside `pkg/`.** An OCI version under `oci/pkg/` is only
-its `manifest.json`; the image content is shared by the versions of a repository and lives
+its manifest (`oci/pkg/<repository>/<version>/<id>.json`); the image content is shared by the versions of a repository and lives
 elsewhere:
 
-| Prefix       | Contents                                                                            | Back up                                           |
-| ------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `oci/pkg/`   | the version manifests                                                               | yes                                               |
-| `oci/blobs/` | every image manifest, config and layer, one object per upload                       | **yes – a `pkg`-only backup loses every image**   |
-| `oci/state/` | one state document per repository: the manual tags and the garbage-collection lists | **yes – it cannot be rebuilt from the manifests** |
-| `oci/index/` | the index of each repository                                                        | no, rebuilt by **Reindex**                        |
+| Prefix       | Contents                                                                                                     | Back up                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `oci/pkg/`   | the version manifests                                                                                        | yes                                                          |
+| `oci/blobs/` | every image manifest, config and layer, one object per upload                                                | **yes – a `pkg`-only backup loses every image**              |
+| `oci/state/` | one state document per repository: which versions exist, yanks, manual tags and the garbage-collection lists | **yes – it cannot be rebuilt completely from the manifests** |
+| `oci/index/` | the index of each repository                                                                                 | no, rebuilt by **Reindex**                                   |
+| `oci/gc/`    | progress of a running garbage collection                                                                     | **no – never restore it**                                    |
 
-Without `oci/state/` a restored repository has lost its manual tags (`stable`, `prod`, …);
-versions and automatic tags (`latest`, `1`, `1.4`) come back with a reindex.
+> **Warning: a repository without its state document is unavailable.** When `oci/state/` is not
+> restored, every pull and publish of the repository answers `503` (`repository_unavailable`)
+> until an admin runs **Reindex** for it. The reindex rebuilds the document from the manifests,
+> but a part of it is lost for good:
+>
+> - all **manual tags** (`stable`, `prod`, …) are gone and have to be set again;
+> - all **yanks** are gone: a version that was withdrawn is offered again, and `latest`, `1` and
+>   `1.4` may point at it. Yank it again before you let consumers back in;
+> - a publish that was interrupted may appear as a version, and a version whose delete was
+>   interrupted may come back.
+>
+> Versions whose manifest or layers are missing from the backup are reported (`damaged`) and
+> left out.
 
 - **Back up the bucket**, at least the `*/pkg/` prefixes and, with the OCI module, `oci/blobs/`
   and `oci/state/`, with any S3 tool and a read-only R2
   API token for the bucket, e.g. with [rclone](https://rclone.org/s3/#cloudflare-r2):
 
   ```sh
-  rclone sync r2:serverless-registry ./registry-backup --exclude "_staging/**"
+  rclone sync r2:serverless-registry ./registry-backup --exclude "_staging/**" --exclude "oci/gc/**"
   ```
 
   Deleting a version or a package in the panel is permanent; R2 keeps no previous versions.
@@ -1179,7 +1197,17 @@ versions and automatic tags (`latest`, `1`, `1.4`) come back with a reindex.
   missing `_meta/packages.json` is rebuilt by the migrations as above.
 
 - **Restore OCI repositories** by copying `oci/pkg/`, `oci/blobs/` and `oci/state/` back
-  together, then running **Reindex** for each repository. Two rules:
+  together, then running **Reindex** for each repository. Rules:
+  - **Copy the state documents with the rest, and from the same backup.** A state document that
+    is newer than the manifests and blobs names versions that are not there; one that is older
+    does not know the versions published since. In the second case, and only then, you can delete
+    `oci/state/<repository>.json` before the reindex to recover all versions, at the price
+    described in the warning above. While you copy, publish and delete nothing. When the backup is
+    made while images are published, copy `oci/state/` first: a version published
+    during the backup is then only unknown to it, not incomplete. (A version deleted during the
+    backup has to be deleted again after the restore.)
+  - **Do not restore `oci/gc/`**, and delete what is there when you restore into a bucket that
+    was in use.
   - **Keep the objects byte-identical and under the same keys.** A version manifest records
     the exact object of every blob (`oci/blobs/<repository>/sha256/<hex>/<upload id>`), and
     clients verify every blob against its digest. Do not let the tool recompress, transform
@@ -1381,6 +1409,9 @@ and lists the error of each attempt. Set
   about one commit or tag change per second, and a commit can lose a race with garbage
   collection. `sreg` retries both on its own; spread parallel jobs that publish to the same
   repository if it happens often.
+- `503 repository_unavailable`: the state document of an OCI repository is missing, usually after
+  a restore without `oci/state/`. Restore it, or run **Reindex** and read the warning in
+  [Backups](#9-backups).
 - `409 version_exists`: versions are immutable. Publish a new version, or pass
   `--skip-existing` (the action's default) to make re-runs succeed.
 - `500` "Data migration failed; try again later.": a migration threw (usually a temporary KV

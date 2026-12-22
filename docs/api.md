@@ -10,8 +10,8 @@ registry (`/v2/…`, section 14) are not part of `/api/v1`, but the CLI and the 
 clients depend on their exact shape, so they are specified here. Section 12 records details of
 the npm and cargo read protocols that the spec leaves open, and section 13 the anonymous public
 entry point `/public/…` of every read protocol. The OCI parts (6.31 to 6.34, section 14 and the
-`oci` rules of 6.4 and 6.5) are specified ahead of their implementation; see the note at the
-top of section 14.
+`oci` rules of 6.4 and 6.5) are not released yet and partly not implemented; see the note at
+the top of section 14.
 
 Changes to this document must be backwards compatible (new optional request fields, new
 response fields, new endpoints, new error codes) or must introduce `/api/v2`. When a new path
@@ -68,8 +68,9 @@ to `/api/v2` in Worker 0.6.0 answer `410 gone` on `/api/v1` immediately (1.1).
   endpoints whose body is optional) may omit the header and the body entirely; an empty body
   is equivalent to `{}`.
 - Request bodies are limited to 4 MiB; larger bodies are rejected with
-  `413 payload_too_large`. An upload (`init`) declares a limited number of files, 64 for every
-  ecosystem except `oci` (the table in 6.4); more are rejected with `400 invalid_request`.
+  `413 payload_too_large`. An upload (`init`) declares a limited number of files (the
+  table in 6.4). More than the limit of `oci` are rejected with `400 invalid_request`; for the
+  other ecosystems clients must keep to 64, which the Worker does not check yet.
 - Every response carries `Content-Type: application/json; charset=utf-8` and
   `Cache-Control: no-store`.
 - Unknown fields in request bodies are ignored by the Worker, unless an endpoint says
@@ -146,16 +147,16 @@ On `/api/v2` the body is parsed before authentication, as on every other route.
 These Worker variables (see the spec, "Deployment, configuration and updates") change what
 the contract allows:
 
-| Variable                      | Default                                                  | Effect                                                                                                                                                                                                                                                                                  |
-| ----------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PUBLIC_URL`                  | the request's origin                                     | base of every URL in responses (`url` fields, `aud` of `gh` tokens)                                                                                                                                                                                                                     |
-| `ECOSYSTEMS`                  | `composer,npm,cargo,generic,nuget,swift,maven,oci` (all) | enabled ecosystems; a disabled one is treated as unknown: `<eco>` paths answer `404 not_found`, `eco` in `init` is `400 invalid_request`, listings omit it and every path of its read protocol (e.g. `/generic/…`, `/nuget/…`, `/swift/…`, `/maven/…`, `/v2/…`) answers `404 not_found` |
-| `MAX_UPLOAD_BYTES`            | `536870912` (512 MiB)                                    | largest `size` of each file in `init`                                                                                                                                                                                                                                                   |
-| `APPEND_WINDOW_HOURS`         | `24`                                                     | how long after `published` files may still be appended to a version (6.4.1)                                                                                                                                                                                                             |
-| `MAX_PUBLISH_SCOPES`          | `20`                                                     | most `scopes` a publish login (2.6, 6.20) can name; 1 to 100, anything else means the default                                                                                                                                                                                           |
-| `OCI_UNTAGGED_RETENTION_DAYS` | unset (off)                                              | when set, the hourly cron prunes untagged `oci` versions older than this many days, and it is the default `olderThanDays` of `prune` (6.34)                                                                                                                                             |
-| `TOKEN_PREFIX`                | empty                                                    | optional token prefix (2.1)                                                                                                                                                                                                                                                             |
-| `SESSION_SECRET`              | none (a secret)                                          | HMAC key of the panel session cookie (2.3); while it is unset, a panel login answers `500 internal_error` naming the setting; rotating it invalidates every session                                                                                                                     |
+| Variable                      | Default                                        | Effect                                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL`                  | the request's origin                           | base of every URL in responses (`url` fields, `aud` of `gh` tokens)                                                                                                                                                                                                                                                                                       |
+| `ECOSYSTEMS`                  | `composer,npm,cargo,generic,nuget,swift,maven` | enabled ecosystems (`oci` joins the default when the module is released, section 14); a disabled one is treated as unknown: `<eco>` paths answer `404 not_found`, `eco` in `init` is `400 invalid_request`, listings omit it and every path of its read protocol (e.g. `/generic/…`, `/nuget/…`, `/swift/…`, `/maven/…`, `/v2/…`) answers `404 not_found` |
+| `MAX_UPLOAD_BYTES`            | `536870912` (512 MiB)                          | largest `size` of each file in `init`                                                                                                                                                                                                                                                                                                                     |
+| `APPEND_WINDOW_HOURS`         | `24`                                           | how long after `published` files may still be appended to a version (6.4.1)                                                                                                                                                                                                                                                                               |
+| `MAX_PUBLISH_SCOPES`          | `20`                                           | most `scopes` a publish login (2.6, 6.20) can name; 1 to 100, anything else means the default                                                                                                                                                                                                                                                             |
+| `OCI_UNTAGGED_RETENTION_DAYS` | unset (off)                                    | not implemented yet (section 14); when set, the hourly cron prunes untagged `oci` versions older than this many days, and it is the default `olderThanDays` of `prune` (6.34)                                                                                                                                                                             |
+| `TOKEN_PREFIX`                | empty                                          | optional token prefix (2.1)                                                                                                                                                                                                                                                                                                                               |
+| `SESSION_SECRET`              | none (a secret)                                | HMAC key of the panel session cookie (2.3); while it is unset, a panel login answers `500 internal_error` naming the setting; rotating it invalidates every session                                                                                                                                                                                       |
 
 ## 2. Authentication
 
@@ -541,32 +542,33 @@ and `bucket_mismatch` (`reason`) keep them flat, next to `error` and `message`, 
 `gone` and `invalid_request` for an invalid grant nest theirs under one `details` object
 (1.1, and below). Clients ignore fields they do not know.
 
-| Code                    | Status | Meaning                                                                                                                                                                                                                                                                                                    |
-| ----------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_request`       | 400    | Malformed JSON, missing or invalid field, malformed header, grant `versions` that cannot be parsed (5.1.4), and similar.                                                                                                                                                                                   |
-| `upload_incomplete`     | 400    | On `commit`: at least one declared file is missing from staging (its `PUT` never completed).                                                                                                                                                                                                               |
-| `unauthorized`          | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                                                                                                                                                                                                  |
-| `forbidden`             | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.                                                                                                                                                                                           |
-| `not_found`             | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`.                                                                                                                                                                               |
-| `tag_conflict`          | 409    | `oci`: a manual tag cannot be assigned, because its name is the name of a version of the repository or `digest` is not the root digest of the target version (6.31); or a version cannot be published, because its name is a manual tag of the repository (6.4, 6.5).                                      |
-| `upload_stale`          | 409    | `oci`, on `commit`: an object the upload references was removed, or marked for removal, by garbage collection while the commit ran. Nothing is published; retryable: start again from `init` (6.5, 7.3).                                                                                                   |
-| `referrer_limit`        | 409    | `oci`: the subject of the referrer being published already has the maximum number of referrers (16); the message names the limit (6.4, 6.5).                                                                                                                                                               |
-| `version_exists`        | 409    | The version is already published (on `init` without `append`, and on `commit`).                                                                                                                                                                                                                            |
-| `version_closed`        | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                                                                                                                                                                                                           |
-| `file_exists`           | 409    | `append` with a file name that already exists in the version.                                                                                                                                                                                                                                              |
-| `upload_mismatch`       | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                                                                                                                                                                                                     |
-| `artifact_mismatch`     | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                                                                                                                                                                                                         |
-| `version_changed`       | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                                                                                                                                                                                                   |
-| `credential_exists`     | 409    | `POST /api/v2/credentials` for a project that already exists.                                                                                                                                                                                                                                              |
-| `ambiguous`             | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.                                                                                                                                                                                |
-| `gone`                  | 410    | The operation moved to `/api/v2` (1.1). `details.replacement` is the path to use; the message names the moved operation (the default is "This operation has moved to a newer API version."). Not related to yanked Swift releases (10).                                                                    |
-| `payload_too_large`     | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                                                                                                                                                                                                       |
-| `client_too_old`        | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`, or lower than the first release with OCI support on an OCI-specific endpoint (section 3).                                                                                                                                                         |
-| `rate_limited`          | 429    | Emitted only for `oci`: the state document of the repository is being written too often (R2 accepts about one write per second to a key), on `commit` (6.5) and on the tag endpoints (6.31, 6.32). Not emitted elsewhere in `v1`. Wait for `Retry-After` seconds (default 10) and repeat the same request. |
-| `internal_error`        | 500    | Unexpected failure in the Worker.                                                                                                                                                                                                                                                                          |
-| `provider_unavailable`  | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                                                                                                                                                                                                        |
-| `bucket_mismatch`       | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.                                                                                                                                                                                         |
-| `migration_in_progress` | 503    | A data migration is running or another isolate holds the migration lock (since 0.6.0 only migrations 1 to 3 of an installation from before 0.5.0, and migration 6, take time). Has `Retry-After: 5`; retry later. Default message: "The registry is migrating its data; try again in a moment."            |
+| Code                     | Status | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_request`        | 400    | Malformed JSON, missing or invalid field, malformed header, grant `versions` that cannot be parsed (5.1.4), and similar.                                                                                                                                                                                                                                                                                                                                  |
+| `upload_incomplete`      | 400    | On `commit`: at least one declared file is missing from staging, or for `oci` from the repository (its `PUT` never completed).                                                                                                                                                                                                                                                                                                                            |
+| `unauthorized`           | 401    | No credential, or the credential could not be verified (unknown project, wrong secret, expired, bad JWT).                                                                                                                                                                                                                                                                                                                                                 |
+| `forbidden`              | 403    | Valid credential, but without the role, no matching grant, missing `X-Requested-With`, or a protected operation.                                                                                                                                                                                                                                                                                                                                          |
+| `not_found`              | 404    | Unknown path or method, unknown or disabled ecosystem, unknown package, version, file, credential, auth entry or `uploadId`.                                                                                                                                                                                                                                                                                                                              |
+| `tag_conflict`           | 409    | `oci`: a manual tag cannot be assigned, because its name is the name of a version of the repository or `digest` is not the root digest of the target version (6.31); or a version cannot be published, because its name is a manual tag of the repository (6.4, 6.5).                                                                                                                                                                                     |
+| `upload_stale`           | 409    | `oci`, on `commit`: an object the upload references was removed, or marked for removal, by garbage collection, `init` was more than 23 hours ago, or the repository was deleted or recovered since. Nothing is published; retryable: start again from `init` (6.5, 7.3).                                                                                                                                                                                  |
+| `referrer_limit`         | 409    | `oci`: the subject of the referrer being published already has the maximum number of referrers (16); the message names the limit (6.4, 6.5).                                                                                                                                                                                                                                                                                                              |
+| `version_exists`         | 409    | The version is already published (on `init` without `append`, and on `commit`).                                                                                                                                                                                                                                                                                                                                                                           |
+| `version_closed`         | 409    | `append` to a version whose append window (`APPEND_WINDOW_HOURS`) has passed, or that is yanked.                                                                                                                                                                                                                                                                                                                                                          |
+| `file_exists`            | 409    | `append` with a file name that already exists in the version.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `upload_mismatch`        | 409    | On `commit`: the size or SHA-256 of a staged file differs from the `init` declaration.                                                                                                                                                                                                                                                                                                                                                                    |
+| `artifact_mismatch`      | 409    | On digest backfill: the stored artifact differs from its declared size or SHA-256.                                                                                                                                                                                                                                                                                                                                                                        |
+| `version_changed`        | 409    | The publication or file declaration changed while backfill was computing digests; retry.                                                                                                                                                                                                                                                                                                                                                                  |
+| `credential_exists`      | 409    | `POST /api/v2/credentials` for a project that already exists.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ambiguous`              | 409    | Generic label-selected download (8.7): more than one file matches; the body also lists `version` and the candidate `files`.                                                                                                                                                                                                                                                                                                                               |
+| `gone`                   | 410    | The operation moved to `/api/v2` (1.1). `details.replacement` is the path to use; the message names the moved operation (the default is "This operation has moved to a newer API version."). Not related to yanked Swift releases (10).                                                                                                                                                                                                                   |
+| `payload_too_large`      | 413    | Request body over 4 MiB, or the `size` of a file in `init` above `MAX_UPLOAD_BYTES`.                                                                                                                                                                                                                                                                                                                                                                      |
+| `client_too_old`         | 426    | `X-Client-Version` is lower than `X-Min-Client-Version`, or lower than the first release with OCI support on an OCI-specific endpoint (section 3).                                                                                                                                                                                                                                                                                                        |
+| `rate_limited`           | 429    | Emitted only for `oci`: the state document of the repository is being written too often (R2 accepts about one write per second to a key), on `commit` (6.5) and on every other change of a repository (6.8 to 6.10, 6.31 to 6.33); or the repository is being deleted, which blocks `init` and every change until its objects are removed (6.10). Not emitted elsewhere in `v1`. Wait for `Retry-After` seconds (default 10) and repeat the same request. |
+| `internal_error`         | 500    | Unexpected failure in the Worker.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `provider_unavailable`   | 503    | The external credential provider of the token's source did not answer. Never falls back to no auth.                                                                                                                                                                                                                                                                                                                                                       |
+| `repository_unavailable` | 503    | `oci`: the repository has version manifests but its state document is missing, for example after a restore from an incomplete backup. Nothing of it is served or changed until an administrator runs `reindex` (6.11).                                                                                                                                                                                                                                    |
+| `bucket_mismatch`        | 503    | The R2 bucket is not the one this installation used before (6.23). The body also has `reason`: `empty` or `other`.                                                                                                                                                                                                                                                                                                                                        |
+| `migration_in_progress`  | 503    | A data migration is running or another isolate holds the migration lock (since 0.6.0 only migrations 1 to 3 of an installation from before 0.5.0, and migration 6, take time). Has `Retry-After: 5`; retry later. Default message: "The registry is migrating its data; try again in a moment."                                                                                                                                                           |
 
 To avoid leaking the existence of packages, a `read` credential asking for a package it has
 no grant for receives `404 not_found`, not `403`.
@@ -716,7 +718,7 @@ interface PackageVersion {
   version: string;
   published: string; // RFC 3339, the first publish of the version (appends do not change it)
   yanked: boolean;
-  files: PackageFile[]; // in upload order; appended files come last
+  files: PackageFile[]; // in upload order; appended files come last. oci: in a list only the root manifest (6.6)
   oci?: OciVersion; // oci only, always present there (6.6)
 }
 
@@ -727,7 +729,8 @@ interface OciVersion {
   tags: string[]; // the automatic and manual tags that resolve to this version for the caller, sorted
 }
 
-// Stored at <eco>/pkg/<name>/<version>/manifest.json; no endpoint returns it as a whole.
+// Stored at <eco>/pkg/<name>/<version>/manifest.json (oci: <version>/<generation>.json, with the
+// object of every file; spec, "OCI module"); no endpoint returns it as a whole.
 interface Manifest {
   eco: Eco;
   name: string; // decoded, e.g. "@acme/sdk"; nuget and swift: lower case (the casing as published is kept too)
@@ -1370,7 +1373,7 @@ a `GET` response can be sent back after editing its grants, like `dependencies`.
 Rows 6.12 to 6.16 and 6.24 to 6.30 are `/api/v2` paths: the same method and path under
 `/api/v1` answers `410 gone` (1.1), except the `PATCH` of 6.25.2, which is new in `/api/v2`
 (`404`). Every other row is `/api/v1`. Rows 6.31 to 6.34 exist only for the `oci` ecosystem
-and are specified ahead of their implementation (section 14).
+and are not released yet; 6.34 is not implemented (section 14).
 
 ### 6.1 Auth entry identifiers
 
@@ -1471,8 +1474,8 @@ Limits of one upload. The request body is at most 4 MiB for every ecosystem (1.2
 | `composer`, `npm`, `cargo`, `generic`, `nuget`, `swift`, `maven` | 1 to 64          | the rules per ecosystem below                                                                                  |
 | `oci`                                                            | 1 to 512         | at most 64 entries in `manifest.manifests`; `sha256` digests only; a graph of at most two levels (rules below) |
 
-More files or manifests than the limit is `400 invalid_request`, and the message names the
-limit. `size` is limited per file by `MAX_UPLOAD_BYTES` in every ecosystem.
+More files or manifests than the limit of `oci` is `400 invalid_request`, and the message names
+the limit; the limit of the other ecosystems binds clients, but the Worker does not check it yet. `size` is limited per file by `MAX_UPLOAD_BYTES` in every ecosystem.
 
 Each entry of `files`:
 
@@ -1876,12 +1879,14 @@ Errors: `400 invalid_request` (validation, name or version mismatch with `manife
 for an ecosystem other than generic; a name whose storage keys already hold another package's
 manifests, 1.3, without naming the other package), `403 forbidden` (no `publish` grant covering
 the name and version), `409 version_exists`, `409 version_closed`, `409 file_exists`,
-`413 payload_too_large`. For `oci` also `409 tag_conflict`, `409 referrer_limit` and
-`426 client_too_old` (section 3).
+`413 payload_too_large`. For `oci` also `409 tag_conflict`, `409 referrer_limit`,
+`426 client_too_old` (section 3), `429 rate_limited` (the repository is being deleted, or its
+state document is written too often) and `503 repository_unavailable`.
 
 A pending `init` reserves neither the version nor the file names: two uploads of the same
 version may coexist, and `commit` checks the rules again (6.5). Uncommitted uploads are deleted
-by the hourly cron after 24 hours. `--dry-run` stops after this call.
+by the hourly cron after 24 hours. An `oci` upload has to be committed within 23 hours. The first
+`init` of an `oci` repository creates its state document. `--dry-run` stops after this call.
 
 #### 6.4.1 Appending files to an existing version
 
@@ -2043,12 +2048,15 @@ against garbage collection through the state document of the repository (spec, "
    and SHA-256; an object for which R2 has no stored SHA-256 is hashed by the Worker). It
    checks immutability, the tags, the owners of a referrer's subject and the referrer limit
    again.
-2. It writes the version manifest, which is not served yet.
-3. It writes the state document conditionally, with the manual tags of this publish. On a
-   conflict it reads the state again and checks every referenced object again: when all are
-   still there it retries; otherwise it deletes the manifest and answers `409 upload_stale`.
-4. It updates the index of the repository; from then on the version, its tags and its blobs
-   are served.
+2. It writes the version manifest and its index entries under keys of this commit attempt.
+   Neither is served yet.
+3. It writes the state document conditionally, with the version and the manual tags of this
+   publish. This one write publishes: from then on the version, its tags and its blobs are
+   served. On a conflict it reads the state again, repeats the checks, and looks again at every
+   referenced object if garbage collection has removed any since; when one is gone or marked for
+   removal it withdraws what step 2 wrote and answers `409 upload_stale`.
+4. It brings `_meta/packages.json` up to date. A failure there does not fail the commit; the
+   hourly cron repairs it.
 
 The `201` body has the shape above. `url` is the manifest URL by root digest (table below);
 `files` lists every file of the version, also those that were `present`, each with its URL
@@ -2056,17 +2064,21 @@ under `/v2/`: `…/manifests/sha256:<hex>` for a `manifest` file and `…/blobs/
 `config` or `layer` file. Additional errors:
 
 - `409 upload_stale`: retryable. An object the commit references was removed or marked for
-  removal by garbage collection in the meantime. Nothing is published; start again from `init`,
+  removal by garbage collection in the meantime, the `init` was more than 23 hours ago (the cron
+  recovers an upload after 24), or the repository was deleted (6.10) or recovered (6.11) after
+  the `init`, even if it was created again since. Nothing is published; start again from `init`,
   which reports the current `present` list.
-- `429 rate_limited`: the state document of the repository is being written too often. Nothing
-  is lost: wait for `Retry-After` and repeat the same `commit`.
+- `429 rate_limited`: the state document of the repository is being written too often, or the
+  repository is being deleted. Nothing is lost: wait for `Retry-After` and repeat the same
+  `commit`.
+- `503 repository_unavailable`: the state document is missing (section 4).
 - `409 tag_conflict`, `409 referrer_limit`, `403 forbidden` (the tags or the owners of the
   subject are no longer within the `publish` grants or scopes): the rules of 6.4, checked
   again at commit time.
 
 A repeated `commit` with the same `uploadId` returns the same `201` body, as for every
-ecosystem. A commit that stopped between steps 2 and 3 is finished or rolled back by the hourly
-cron.
+ecosystem. A commit that stopped before step 3 can
+be repeated; otherwise the hourly cron removes what it left, and never finishes it.
 
 ### 6.6 `GET /api/v1/packages`
 
@@ -2095,7 +2107,10 @@ version) and `tags`, the automatic and manual tags that resolve to this version 
 caller**, by the rules of 14.2. Automatic tags are computed from the caller's `read` grants
 alone (`admin`: from all versions), so `tags` is `[]` for a caller that has only `yank` or
 `delete`. Versions of an `oci` package are sorted with the semver-like names first, highest
-first (5.2), followed by the other names in byte order. `oci` entries never have
+first (5.2), followed by the other names in byte order. `files` of an `oci` version has only its
+root manifest, because the list of a repository is served from its state document alone; the
+yank and unyank responses (6.8) carry all files, and the version page of the panel shows them.
+`oci` entries never have
 `dependencies` entries of their own (`[]` for `read`).
 
 Response `200`:
@@ -2169,7 +2184,7 @@ is the stored (lower-case) name.
 ### 6.7 `GET /api/v1/packages/<eco>/<name>`
 
 Role `read`, `yank`, `delete` or `admin`. Response `200`: one `Package` object (same filtering and
-`dependencies` as 6.6), e.g.
+`dependencies` as 6.6, for `oci` also `files` with the root manifest only), e.g.
 `GET /api/v1/packages/npm/%40acme%2Fsdk`:
 
 ```json
@@ -2257,12 +2272,14 @@ No body. Deletes the manifest and all files of the version and rebuilds the
 index; consumers' lockfiles that point at it stop working, and the version can be published
 again. Dist-tags move as for yank.
 
-For `oci` the blobs are shared, so a delete removes the manifest and not the objects: the
-objects the version used are recorded as garbage-collection candidates in the state document
-before the manifest is removed, and one collection run follows (objects that another version
-still references are kept; the others are deleted once their grace period of 24 hours after
-upload has passed). The manual tags that point at the version are removed for good. A referrer
-is removed with the version only when the version was the last owner of its subject.
+For `oci` the blobs are shared, so a delete removes the version and not the blobs. One
+conditional write of the state document deletes the version with the manual tags that point at
+it and records its blobs as garbage-collection candidates; its manifest and index entries are
+then removed. The request runs no collection: the hourly cron (or 6.33) deletes the blobs that no
+other version references, not earlier than 24 hours after their upload. A version whose manifest
+is missing or damaged can be deleted too; only 6.33 then finds its blobs. A referrer is removed
+with the version only when the version was the last owner of its subject. Additional errors of
+`oci`: `429 rate_limited`, `503 repository_unavailable`.
 
 Response `200`:
 
@@ -2283,10 +2300,15 @@ Role `delete` (with a `delete` grant for the package that covers all versions, `
 indexes and its entry in `_meta/packages.json`. When another package's manifests share the
 storage keys (1.3), only this package's versions are deleted and the shared index files go to
 another package under the keys. Confirmation (typing the name) is the client's responsibility.
-For `oci` the Worker first reads every manifest of the repository completely (a manifest that
-cannot be read and validated stops the delete with `500 internal_error`, and nothing is
-removed), then marks the state document as deleted, which makes concurrent commits and tag
-changes fail, and then removes the manifests, the blobs, the index and the state document.
+For `oci` the Worker first reads the manifest of every version (one that cannot be read and
+validated stops the delete with `500 internal_error`, and nothing is removed: delete that version
+first, 6.9), then marks the state document as being deleted. From that write on nothing of the
+repository is served and `init` and every change answer `429 rate_limited`. Then the index, the
+blobs and the manifests are removed, and last the state document is reset to an empty one; it is
+never removed, and uploads begun before cannot be committed any more (`409 upload_stale`). The
+request answers `200` once the mark is set: what it cannot remove within its budget the hourly
+cron removes, and repeating the request continues the work, too. A repository whose state
+document is missing is `503 repository_unavailable`.
 
 Response `200`:
 
@@ -2313,20 +2335,40 @@ Response `200`:
 `manifests` is the number of version manifests the index was built from. Errors:
 `404 not_found` when the package has no manifests or they belong to another package (1.3).
 
-For `oci`, `reindex` is the full rebuild of the repository's index, which publishing, tag
-changes, yank and delete otherwise only update incrementally. It reads every manifest and the
-state document and restores versions, tags (manual tag assignments are kept), referrers and
-the OCI metadata. It works in steps: the optional body `{ "cursor": "<opaque>" }` continues a
-rebuild, and the response adds `"cursor"`, a string while more steps remain and `null` when
-the rebuild is complete; `manifests` then counts the manifests read so far. Clients repeat the
-call with the returned cursor until it is `null`.
+For `oci`, the publish and the delete of a version write and remove its index entries
+themselves, and `reindex` writes the entries of all live versions again from their manifests. It
+only adds; entries that belong to no version are found by 6.33. The state document (versions,
+yanks, manual tags) is not changed. Referrers are included once they are implemented. The
+optional body `{ "cursor": "<opaque>" }` continues a reindex, which works in steps:
+
+```json
+{ "eco": "oci", "name": "acme/api", "manifests": 40, "damaged": [], "cursor": "…" }
+```
+
+- `cursor` is a string while more steps remain and `null` when the reindex is complete. Clients
+  repeat the call with the returned cursor until it is `null`.
+- `manifests` counts the manifests read so far.
+- `damaged` lists the versions this step could not index, because their manifest is missing or
+  damaged. They can only be deleted (6.9).
+
+**Recovery.** When the state document is missing but version manifests exist
+(`503 repository_unavailable` everywhere else), `reindex` rebuilds it: of every version it adopts
+the newest manifest whose blobs are all there, and after the last step the repository is
+available again. **All yanks and manual tags are lost**, and a publish or delete that had been
+interrupted may turn out as completed or undone. The responses have two more fields,
+`"recovered": true` and a `message` that says so, and `damaged` lists the versions that could not
+be adopted. Nothing is deleted; 6.33 finds what was not adopted.
+
+Additional errors of `oci`: `400 invalid_request` (a `cursor` that is malformed or cannot be
+continued any more: start again without one), `429 rate_limited`.
 
 ### 6.11.1 `POST /api/v1/packages/<eco>/<name>/<version>/backfill-digests`
 
 Role `admin`. No body. Reads each file missing an adapter-declared digest from R2 and
 computes the missing digests while streaming. It verifies the stored size and SHA-256
 against the manifest before persisting any change. Existing digests, publication metadata,
-yank state and archive bytes are preserved. An adapter without extra digests is a no-op.
+yank state and archive bytes are preserved. An adapter without extra digests is a no-op; for `oci`
+the endpoint only checks that the version exists and answers `"updated": false`.
 
 Response `200`:
 
@@ -3034,7 +3076,7 @@ Role `admin`. Deletes the repository; its hosts stop serving packages within the
 
 ### 6.31 `PUT /api/v1/packages/oci/<name>/tags/<tag>`
 
-`oci` only (specified ahead of its implementation, section 14). Role `publish`. Points the
+`oci` only. Role `publish`. Points the
 manual tag `<tag>` at a version of the repository; an existing assignment moves.
 
 Request:
@@ -3060,8 +3102,8 @@ only when the stored root digest equals the local one.
   `vN`, `vN.M`) and the internal names (`untagged-sha256-…`, `sha256-<hex>` with or without
   `.sig`, `.att`, `.sbom`) are `400 invalid_request`. A name that is a version of the
   repository is `409 tag_conflict`.
-- **Authorisation.** The credential's `publish` grants must cover the new target and, when the
-  tag exists, the version it points at now; a publish login token (2.6) must have both in its
+- **Authorisation.** The credential's `publish` grants must cover the new target (checked before
+  anything else, so `403` does not tell whether the version exists) and, when the tag exists, the version it points at now; a publish login token (2.6) must have both in its
   `scopes` (`sreg --login` asks the approval for both). Otherwise `403 forbidden`.
 - The assignment is stored in the state document of the repository with a conditional write,
   so concurrent changes of one tag give one result.
@@ -3082,7 +3124,8 @@ Errors: `400 invalid_request` (a reserved or malformed tag, a malformed `digest`
 `403 forbidden`, `404 not_found` (the repository or the version does not exist),
 `409 tag_conflict` (the name is a version of the repository, or `digest` is not the root digest
 of `version`), `426 client_too_old` (section 3), `429 rate_limited` (wait for `Retry-After` and
-repeat).
+repeat), `503 repository_unavailable`. A yanked version can be the target; the tag then answers
+`404` until the version is unyanked.
 
 ### 6.32 `DELETE /api/v1/packages/oci/<name>/tags/<tag>`
 
@@ -3097,16 +3140,25 @@ Response `200`:
 ```
 
 Errors: `403 forbidden`, `404 not_found` (the repository or the tag does not exist; an
-automatic tag cannot be removed and is `404` here), `426 client_too_old`, `429 rate_limited`.
+automatic tag cannot be removed and is `404` here), `426 client_too_old`, `429 rate_limited`,
+`503 repository_unavailable`.
 
 ### 6.33 `POST /api/v1/packages/oci/<name>/gc`
 
-`oci` only. Role `admin`. The full garbage-collection scan of one repository: it lists the
-objects under the repository's blob prefix, compares them with every version manifest and
-records the objects that no manifest references as candidates; then it runs collection (spec,
-"OCI module"): candidates past their grace period (24 hours after upload) are marked and
-deleted. The scan stops with `500 internal_error`, without marking anything, when a manifest of
-the repository cannot be read and validated.
+`oci` only. Role `admin`. The full garbage-collection scan of one repository. It finds what the
+state document has no record of, for example after the delete of a version whose manifest was
+damaged, or after a recovery (6.11). It reads the manifest of every version, lists the stored
+manifests, blobs and index entries, and records the manifests that are not live and the blobs
+that no index entry of a live version names as candidates. Then it runs collection (spec, "OCI
+module"), which decides from the manifests: candidates that no version references and that are
+past their grace period (24 hours after upload) are marked and deleted. The scan stops with
+`500 internal_error`, without marking anything, when the manifest of a version cannot be read and
+validated.
+
+An incomplete index makes the scan record too much, which collection corrects, but the numbers
+of a dry run are then too high: run `reindex` (6.11) first. The blobs of uploads that have not
+been committed yet are recorded, too; their commit takes them off the list. The state document
+holds at most 10,000 candidates; a further run finds the rest.
 
 Request (the body is optional):
 
@@ -3129,13 +3181,17 @@ Response `200`:
 }
 ```
 
-`scanned` is the number of objects this step looked at, `candidates` the unreferenced objects
-it recorded (with `dryRun`: would record) and `deleted` the objects it deleted (with `dryRun`:
-would delete). `cursor` is a string while the scan is not finished and `null` when it is;
-clients repeat the call with it until it is `null`. Errors: `404 not_found`,
-`426 client_too_old`.
+`scanned` is the number of manifests, blobs and index entries this step looked at, `candidates`
+the unreferenced objects it recorded and that were not recorded before (with `dryRun`: would
+record), and `deleted` the objects it deleted, index entries without a manifest included (with
+`dryRun`: the unreferenced ones a run could delete now). `cursor` is a string while the scan is not finished and `null` when it is;
+clients repeat the call with it, and with the same `dryRun`, until it is `null`. Errors:
+`400 invalid_request` (`dryRun` or `cursor` malformed), `404 not_found`, `426 client_too_old`,
+`429 rate_limited`, `500 internal_error` (above), `503 repository_unavailable`.
 
 ### 6.34 `POST /api/v1/packages/oci/<name>/prune`
+
+**Not implemented yet** (section 14): the path answers `404 not_found`.
 
 `oci` only. Role `delete`, with a `delete` grant for the repository that covers the versions
 to prune (their names are opaque, 5.1.5, so in practice a grant with `versions: *`), or
@@ -4063,7 +4119,7 @@ least one public grant, 6.24): otherwise every `/public/…` path answers `404 n
 A request whose host is one of a public repository's (6.26) is served as that repository's,
 whatever its path:
 
-- `/<eco><rest>` and `/public/<eco><rest>` are the request `/<eco><rest>` of sections 8–12 made
+- `/<eco><rest>` and `/public/<eco><rest>` (for every ecosystem but `oci`) are the request `/<eco><rest>` of sections 8–12 made
   by the repository's anonymous identity, whose `read` grants are its grants, with every rule
   of 13.1 and 13.2, except that the URLs in responses are on the repository's host,
   `https://<host>/<eco>…` (and cargo's `dl` and `api` there). Clients configure, for example,
@@ -4072,7 +4128,8 @@ whatever its path:
 - `/v2/…` is the OCI registry of section 14 made by the same anonymous identity: OCI clients
   name only the host (`docker pull <host>/acme/api:1.4.2`). `/v2/` answers `200 {}` without a
   credential, and every answer that would be `401` or `403` is `404` in the OCI error format,
-  without a challenge. Automatic tags are computed among the public versions.
+  without a challenge. Automatic tags are computed among the public versions. Unlike the other
+  protocols it has no form with `/public`: `/public/v2/…` is `404` on every host.
 - `/api/v1/…` answers `404 not_found` (also while the bucket check fails); the panel's sign-in
   and administration do not exist there.
 - When the list of repositories cannot be read, a request whose host is not `PUBLIC_URL`'s
@@ -4092,10 +4149,14 @@ through both would be two different packages.
 
 ## 14. OCI registry (`/v2/…`)
 
-> **Status: specified, not implemented.** This section and the other OCI parts of this
-> document (the `oci` rules of 6.4 and 6.5, 6.31 to 6.34, the `oci` rows and notes elsewhere)
-> describe the approved design of the `oci` ecosystem. No released Worker or `sreg` contains
-> it yet. This note is removed when the module ships.
+> **Status: implemented in the Worker, not released.** The Worker's code has the publish (6.4,
+> 6.5), the read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of
+> versions and packages, `reindex` (6.11), `gc` (6.33) and the rules for old clients (section 3).
+> While the module is being completed, `oci` is not in the default of `ECOSYSTEMS` and has to be
+> enabled there. **Not implemented yet:** referrers and cosign artifacts (`init` refuses them
+> with `400 invalid_request`, and 14.7 always answers an empty index), `prune` (6.34, which
+> answers `404`) with `OCI_UNTAGGED_RETENTION_DAYS`, and everything in `sreg` (the `sreg oci`
+> commands, Helm charts included). This note is removed when the module ships.
 
 The read part of the OCI Distribution API, as used by docker, containerd (Kubernetes), podman,
 Helm, ORAS and cosign, for Docker and OCI images, Helm OCI charts, other OCI artifacts and
@@ -4137,14 +4198,18 @@ behind it (versions, tags, shared blobs, referrers) is in the spec, "OCI module"
   { "errors": [{ "code": "MANIFEST_UNKNOWN", "message": "manifest unknown" }] }
   ```
 
-  | Code               | Status | When                                                                                                 |
-  | ------------------ | ------ | ---------------------------------------------------------------------------------------------------- |
-  | `UNAUTHORIZED`     | 401    | no credential, or it could not be verified                                                           |
-  | `DENIED`           | 403    | a valid credential without the `read` role                                                           |
-  | `NAME_UNKNOWN`     | 404    | `tags/list` of a repository that does not exist or that the credential may not read                  |
-  | `MANIFEST_UNKNOWN` | 404    | a manifest route: unknown repository, version, tag or digest, a yanked version by name, or no access |
-  | `BLOB_UNKNOWN`     | 404    | a blob route: unknown repository or digest, or no access                                             |
-  | `UNSUPPORTED`      | 405    | a write method (14.9)                                                                                |
+  | Code                        | Status | When                                                                                                 |
+  | --------------------------- | ------ | ---------------------------------------------------------------------------------------------------- |
+  | `UNAUTHORIZED`              | 401    | no credential, or it could not be verified                                                           |
+  | `DENIED`                    | 403    | a valid credential without the `read` role, or a login token limited to yank, unyank or delete       |
+  | `NAME_UNKNOWN`              | 404    | `tags/list` of a repository that does not exist or that the credential may not read                  |
+  | `MANIFEST_UNKNOWN`          | 404    | a manifest route: unknown repository, version, tag or digest, a yanked version by name, or no access |
+  | `BLOB_UNKNOWN`              | 404    | a blob route: unknown repository or digest, or no access                                             |
+  | `UNSUPPORTED`               | 405    | a write method (14.9)                                                                                |
+  | `PAGINATION_NUMBER_INVALID` | 400    | `n` is not a valid page size (14.6, 14.8)                                                            |
+  | `TOOMANYREQUESTS`           | 429    | the request has to be repeated later                                                                 |
+  | `UNAVAILABLE`               | 503    | the registry, or this repository (`repository_unavailable`, section 4), is not available             |
+  | `UNKNOWN`                   | other  | any other failure                                                                                    |
 
   The `404` codes follow the route, not the reason, so a credential cannot learn whether a
   repository, version or blob exists. `message` is for humans and never contains secrets. The
@@ -4186,8 +4251,9 @@ resolver serves this section, the package listings (6.6, 6.7) and the panel.
 
 ### 14.3 `GET /v2/`
 
-`200` with the body `{}` for any valid credential, whatever its role; `401` (`UNAUTHORIZED`,
-with the Basic challenge) otherwise. `docker login` and the other clients use it to check
+`200` with the body `{}` for any valid credential, whatever its role, except a login token that
+is limited to yank, unyank or delete (`403`, `DENIED`); `401` (`UNAUTHORIZED`, with the Basic
+challenge) otherwise. `docker login` and the other clients use it to check
 credentials.
 
 ### 14.4 `GET /v2/<name>/manifests/<reference>`
