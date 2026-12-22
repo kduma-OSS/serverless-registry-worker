@@ -143,7 +143,7 @@ export function checkNotPurging(state: RepositoryState | null): void {
 }
 
 /** A record without a prototype, so that no key is ever inherited. */
-function record<T>(entries: Iterable<readonly [string, T]>): Record<string, T> {
+export function record<T>(entries: Iterable<readonly [string, T]>): Record<string, T> {
   const result = Object.create(null) as Record<string, T>;
   for (const [key, value] of entries) result[key] = value;
   return result;
@@ -192,6 +192,15 @@ type Fields = Record<string, unknown>;
 const KINDS: ReadonlySet<unknown> = new Set<VersionKind>(["image", "untagged", "referrer"]);
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
+export function isVersionKind(value: unknown): value is VersionKind {
+  return KINDS.has(value);
+}
+
+/** Whether a value has the form `sha256:<64 hex>`. */
+export function isDigest(value: unknown): value is string {
+  return typeof value === "string" && DIGEST_RE.test(value);
+}
+
 function malformed(path: string, reason: string): never {
   throw new MalformedStateError(path, reason);
 }
@@ -228,9 +237,7 @@ function text(value: unknown, path: string): string {
 }
 
 function digest(value: unknown, path: string): string {
-  return typeof value === "string" && DIGEST_RE.test(value)
-    ? value
-    : malformed(path, "is not a SHA-256 digest");
+  return isDigest(value) ? value : malformed(path, "is not a SHA-256 digest");
 }
 
 function integer(value: unknown, path: string, min: number, max: number): number {

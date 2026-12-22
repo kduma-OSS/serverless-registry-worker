@@ -26,7 +26,7 @@ import {
   untracked,
   UNLIMITED,
 } from "../support/repository";
-import { call, credential } from "./helpers";
+import { credential } from "./helpers";
 import { commit, init, keyOf, type OciInit, post, publishImage, upload } from "./ociPublish";
 
 const all: Grant[] = [{ eco: "oci", package: "acme/*", versions: "*" }];
@@ -706,26 +706,5 @@ describe("a repository whose state document is lost", () => {
     await commit(token, started.uploadId, { R2_BUCKET: bucket });
     expect(await keysOf(env.R2_BUCKET, "oci/pkg/")).toHaveLength(1);
     expect((await publishImage(token, V2, "1.1.0")).status).toBe(201);
-  });
-});
-
-describe("the operations that work on manifests", () => {
-  it("are refused for a repository and change nothing", async () => {
-    await publishImage(token, V1, "1.0.0", ["stable"]);
-    const admin = await credential("root", "admin");
-    const before = await stateOf(env.R2_BUCKET);
-    const keys = await keysOf(env.R2_BUCKET);
-    const base = "/api/v1/packages/oci/acme%2Fapi";
-    for (const [method, path] of [
-      ["POST", `${base}/1.0.0/backfill-digests`],
-      ["POST", `${base}/reindex`],
-    ] as const) {
-      const response = await call(method, path, { token: admin });
-      expect(response.status, `${method} ${path}`).toBe(501);
-      expect(await response.json()).toMatchObject({ error: "not_implemented" });
-    }
-    expect(await stateOf(env.R2_BUCKET)).toEqual(before);
-    expect(await keysOf(env.R2_BUCKET)).toEqual(keys);
-    expect((await readPackagesMeta(env)).oci[NAME]?.names).toEqual(["1.0.0"]);
   });
 });

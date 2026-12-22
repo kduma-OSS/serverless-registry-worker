@@ -89,13 +89,14 @@ function isScan(value: unknown): value is Scan {
 }
 
 /** The live versions behind a name, in an order that never changes. */
-function versionsAfter(state: RepositoryState, after: string | null): string[] {
+export function versionsAfter(state: RepositoryState, after: string | null): string[] {
   return Object.keys(state.versions)
     .filter((version) => after === null || version > after)
     .sort();
 }
 
-function isPastGrace(c: RepoContext, ref: ObjectRef): boolean {
+/** Whether an object is old enough to be condemned. */
+export function isPastGrace(c: RepoContext, ref: ObjectRef): boolean {
   return objectTime(ref) + GRACE_MS <= c.now.getTime();
 }
 

@@ -16,13 +16,16 @@ import { countingBucket } from "../settle";
 import { readPackagesMeta } from "../storage";
 import { rfc3339 } from "../time";
 import { type LoadedVersion, loadVersion, loadVersions, tagReader } from "../versions";
-import { readAvailableState } from "./availability";
+import { hasManifests, readAvailableState } from "./availability";
 import { repositoryContext } from "./context";
 import { isOwnKeyName } from "./keys";
 import { deleteVersion, removeTag, setTag, setYanked } from "./modify";
+import { settleRepositoryMeta } from "./meta";
 import { settleOrMark } from "./publish";
 import { beginPurge, continuePurge } from "./purge";
-import { entryOf, type RepoContext, type RepositoryState } from "./state";
+import { type ReindexCursor, reindexStep } from "./reindex";
+import { SCAN_PHASES, type ScanCursor, scanStep } from "./scan";
+import { entryOf, readState, type RepoContext, type RepositoryState } from "./state";
 
 export type RepositoryEnv = Pick<Env, "R2_BUCKET" | "AUTH" | "ECOSYSTEMS">;
 
@@ -142,6 +145,135 @@ export async function deleteRepository(
     }
   }
   return versions.sort((a, b) => adapter.compareVersions(b, a));
+}
+
+/** R2 operations after which a step of a reindex or of a full scan ends. */
+export const STEP_BUDGET = 300;
+
+/** The context of a request that works in steps, with its budget. */
+function stepOf(env: RepositoryEnv, target: RepositoryTarget, limit: number) {
+  const { bucket, count } = countingBucket(env.R2_BUCKET);
+  const c = contextOf({ ...env, R2_BUCKET: bucket }, target);
+  return { c, budget: { exhausted: () => count() >= limit } };
+}
+
+/** The cursor of a request body; clients hand back what they got and never look into it. */
+function decodeCursor<T>(value: unknown, isValid: (cursor: Fields) => boolean): T | null {
+  if (value === undefined || value === null) return null;
+  let cursor: unknown;
+  try {
+    cursor = JSON.parse(decodeURIComponent(value as string));
+  } catch {
+    // Not one of ours.
+  }
+  if (
+    typeof value !== "string" ||
+    typeof cursor !== "object" ||
+    cursor === null ||
+    !isValid(cursor as Fields)
+  ) {
+    throw new ValidationError("invalid_request", "`cursor` is not valid.");
+  }
+  return cursor as T;
+}
+
+type Fields = Record<string, unknown>;
+
+function encodeCursor(cursor: ReindexCursor | ScanCursor | null): string | null {
+  return cursor === null ? null : encodeURIComponent(JSON.stringify(cursor));
+}
+
+const isReindexCursor = ({ recovery, after, manifests }: Fields) =>
+  typeof recovery === "string" || (typeof after === "string" && Number.isSafeInteger(manifests));
+
+const isScanCursor = ({ phase, after }: Fields) =>
+  (SCAN_PHASES as readonly unknown[]).includes(phase) &&
+  (after === null || typeof after === "string");
+
+/** What a step of a reindex answers. */
+export interface ReindexResponse {
+  eco: Eco;
+  name: string;
+  manifests: number;
+  damaged: string[];
+  cursor: string | null;
+  /** Only when the state document was lost and had to be rebuilt. */
+  recovered?: true;
+  message?: string;
+}
+
+/** `POST /api/v1/packages/oci/<name>/reindex`, one step. */
+export async function reindexRepository(
+  env: RepositoryEnv,
+  target: RepositoryTarget,
+  body: Fields,
+  limit = STEP_BUDGET,
+): Promise<ReindexResponse> {
+  const { adapter, name } = target;
+  const cursor = decodeCursor<ReindexCursor>(body.cursor, isReindexCursor);
+  const { c, budget } = stepOf(env, target, limit);
+  // Not `open`: a lost state document is what this can repair.
+  if ((await readState(c)).state === null && !(await hasManifests(c))) notFound();
+  const { manifests, damaged, recovered, next } = await reindexStep(c, cursor, budget);
+  if (next === null) {
+    await settleRepositoryMeta(c, { updated: rfc3339(target.now), touch: true });
+    const { state } = await readState(c);
+    const isEmpty = state === null || Object.keys(state.versions).length === 0;
+    if (cursor === null && !recovered && isEmpty) notFound();
+  }
+  return {
+    eco: adapter.eco,
+    name,
+    manifests,
+    damaged: [...damaged],
+    cursor: encodeCursor(next),
+    ...(recovered
+      ? {
+          recovered,
+          message:
+            "The state document of this repository was missing; it is rebuilt from the stored " +
+            "manifests. All yanks and manual tags are lost and have to be set again.",
+        }
+      : {}),
+  };
+}
+
+/** `POST /api/v1/packages/oci/<name>/gc`, one step. */
+export async function scanRepository(
+  env: RepositoryEnv,
+  target: RepositoryTarget,
+  body: Fields,
+  limit = STEP_BUDGET,
+): Promise<{
+  eco: Eco;
+  name: string;
+  dryRun: boolean;
+  scanned: number;
+  candidates: number;
+  deleted: number;
+  cursor: string | null;
+}> {
+  const { adapter, name } = target;
+  supportOf(adapter);
+  const { dryRun = false } = body;
+  if (typeof dryRun !== "boolean") {
+    throw new ValidationError("invalid_request", "`dryRun` must be a boolean.");
+  }
+  const cursor = decodeCursor<ScanCursor>(body.cursor, isScanCursor);
+  const { c, budget } = stepOf(env, target, limit);
+  if ((await readAvailableState(c)) === null) notFound();
+  const { next, ...counts } = await scanStep(c, cursor, { dryRun, budget });
+  return { eco: adapter.eco, name, dryRun, ...counts, cursor: encodeCursor(next) };
+}
+
+/** `404` unless the repository has the version, for operations that have nothing to do. */
+export async function requireRepositoryVersion(
+  env: RepositoryEnv,
+  target: RepositoryTarget,
+  version: string,
+): Promise<void> {
+  const { state } = await open(env, target);
+  if (entryOf(state.versions, version) === undefined) notFound("Version not found.");
 }
 
 /** The adapter's part for repositories; `404` for an ecosystem that has none. */

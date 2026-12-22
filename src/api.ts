@@ -70,7 +70,12 @@ import {
   type PublicRepository,
 } from "./core/public";
 import { commit, init } from "./core/publish";
-import { deleteTag, putTag, type RepositoryTarget } from "./core/repository/operations";
+import {
+  deleteTag,
+  putTag,
+  scanRepository,
+  type RepositoryTarget,
+} from "./core/repository/operations";
 import { compareVersions, parseVersion } from "./core/semver";
 import type { Env } from "./env";
 import { Router, type Params } from "./router";
@@ -590,7 +595,12 @@ const routes = new Router<ApiRoute>()
   })
   .add("POST", "/api/v1/packages/:eco/:name/reindex", {
     auth: ADMIN,
-    handler: async (c) => ok(await reindex(c.env, p(c, "eco"), p(c, "name"), c.now, c.publicUrl)),
+    handler: async (c) =>
+      ok(await reindex(c.env, p(c, "eco"), p(c, "name"), c.now, c.publicUrl, c.body)),
+  })
+  .add("POST", "/api/v1/packages/:eco/:name/gc", {
+    auth: ADMIN,
+    handler: async (c) => ok(await scanRepository(c.env, repositoryTarget(c), c.body)),
   })
   .add("POST", "/api/v1/packages/:eco/:name/:version/backfill-digests", {
     auth: ADMIN,

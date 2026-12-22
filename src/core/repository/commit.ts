@@ -16,6 +16,7 @@ import {
   deleteGeneration,
   type DigestHolder,
   isEntryRole,
+  liveOf,
   mapLimit,
   objectsOf,
   type StoredGeneration,
@@ -156,6 +157,10 @@ function checkState(state: RepositoryState | null, input: CommitInput): void {
     tags: input.tags,
     mayMoveTag: (tag, holder) => input.mayMoveTag(tag, holder),
   });
+  if (input.epoch !== undefined && state === null) {
+    // Lost while the commit was running.
+    throw new ValidationError("repository_unavailable");
+  }
   if (input.epoch !== undefined && state?.epoch !== input.epoch) {
     throw new ValidationError(
       "upload_stale",
@@ -295,6 +300,9 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
     mediaTypes: Object.fromEntries(
       files.map(({ name }) => [name, entryOf(input.mediaTypes, name) as string]),
     ),
+    kind: input.kind,
+    root: { digest: root.digest, mediaType: root.mediaType, size: root.size },
+    ...(input.subject === undefined ? {} : { subject: input.subject }),
   };
   const objects = objectsOf(generation);
   const unused = [
@@ -304,15 +312,7 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
         .map(({ sha256 }) => blobRef(sha256, uploadId)),
     ),
   ].filter((ref) => !objects.includes(ref));
-  const live: LiveVersion = {
-    gen,
-    kind: input.kind,
-    digest: root.digest,
-    mediaType: root.mediaType,
-    size: root.size,
-    published: manifest.published,
-    ...(input.subject === undefined ? {} : { subject: input.subject }),
-  };
+  const live = liveOf(generation);
 
   const plan = async (state: RepositoryState | null): Promise<Plan<LiveVersion>> => {
     const winner = committed(state, input);
@@ -336,7 +336,7 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
         versions: withEntry(base.versions, version, live),
         tags: withEntries(base.tags, input.tags, { version, digest: root.digest }),
         candidates: withEntries(
-          withoutEntry(base.candidates, ...objects),
+          withoutEntry(base.candidates, ...needed),
           unused.filter((ref) => !condemned.has(ref)),
           nextRevision(state),
         ),
@@ -352,6 +352,9 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
   } catch (e) {
     const known = e instanceof AmbiguousWriteError ? await outcomeOf(c, input, e) : "failed";
     if (known === "unknown") throw e;
+    // A reindex that rebuilds the lost state document may be adopting this generation. The
+    // recovery of the upload removes it if none does.
+    if (e instanceof ValidationError && e.code === "repository_unavailable") throw e;
     if (known === "failed") {
       await withdraw(c, generation);
       throw e;

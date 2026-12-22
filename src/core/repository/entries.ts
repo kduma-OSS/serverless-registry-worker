@@ -10,6 +10,7 @@
 
 import type { Manifest } from "../../adapters/types";
 import { isManifest } from "../storage";
+import { parseTimestamp } from "../time";
 import {
   digestEntryKey,
   digestPrefix,
@@ -19,7 +20,15 @@ import {
   parseEntryKey,
   parseObjectRef,
 } from "./keys";
-import { entryOf, type RepoContext, type RepositoryState } from "./state";
+import {
+  entryOf,
+  isDigest,
+  isVersionKind,
+  type LiveVersion,
+  type RepoContext,
+  type RepositoryState,
+  type VersionKind,
+} from "./state";
 
 /** What a file is within the version; decides how a digest may be read. */
 export type EntryRole = "manifest" | "config" | "layer";
@@ -33,13 +42,33 @@ export function isEntryRole(value: unknown): value is EntryRole {
 /**
  * The body of a manifest generation. `objects` and `mediaTypes` have one entry per file, by file
  * name; both stay out of `files`, which clients see. `yanked` is always `false` here: the state
- * document says whether a version is yanked.
+ * document says whether a version is yanked. Everything else the state document says about a
+ * version is here too, so that a lost document can be rebuilt ({@link liveOf}).
  */
 export interface StoredGeneration extends Manifest {
   readonly gen: string;
   readonly objects: Readonly<Record<string, ObjectRef>>;
   /** Needed to write the index entries again. */
   readonly mediaTypes: Readonly<Record<string, string>>;
+  readonly kind: VersionKind;
+  /** The manifest the version stands for. */
+  readonly root: { readonly digest: string; readonly mediaType: string; readonly size: number };
+  /** Digest of the manifest a referrer refers to. */
+  readonly subject?: string;
+}
+
+/** What the state document says about a version whose live generation this is. */
+export function liveOf(generation: StoredGeneration): LiveVersion {
+  const { gen, kind, root, published, subject } = generation;
+  return {
+    gen,
+    kind,
+    digest: root.digest,
+    mediaType: root.mediaType,
+    size: root.size,
+    published,
+    ...(subject === undefined ? {} : { subject }),
+  };
 }
 
 /** The custom metadata of an entry `digests/<hex>/<version>/<gen>`, whose body is empty. */
@@ -125,9 +154,25 @@ function isRecordOf(value: unknown, valid: (v: unknown) => boolean): boolean {
   );
 }
 
+function isRoot(value: unknown): value is StoredGeneration["root"] {
+  if (typeof value !== "object" || value === null) return false;
+  const { digest, mediaType, size } = value as Record<string, unknown>;
+  return (
+    isDigest(digest) &&
+    typeof mediaType === "string" &&
+    mediaType !== "" &&
+    Number.isSafeInteger(size) &&
+    (size as number) >= 0
+  );
+}
+
 function isStoredGeneration(value: unknown): value is StoredGeneration {
   if (!isManifest(value)) return false;
-  const { gen, objects, mediaTypes } = value as Partial<StoredGeneration>;
+  const { gen, objects, mediaTypes, kind, root, subject } = value as Partial<StoredGeneration>;
+  if (!isVersionKind(kind) || !isRoot(root) || parseTimestamp(value.published) === null) {
+    return false;
+  }
+  if (subject !== undefined && !isDigest(subject)) return false;
   if (typeof gen !== "string" || !isGeneration(gen)) return false;
   if (objects === undefined || !isRecordOf(objects, (v) => typeof v === "string")) return false;
   const isText = (v: unknown) => typeof v === "string" && v !== "";
@@ -172,19 +217,27 @@ export async function readGeneration(
     : "damaged";
 }
 
+/**
+ * Writes the index entries of a generation whose manifest is stored. Writing one again changes
+ * nothing, unless it was damaged.
+ */
+export async function writeEntries(c: RepoContext, generation: StoredGeneration): Promise<void> {
+  await mapLimit(c.concurrency, entriesOf(c, generation), ({ key, metadata }) =>
+    c.bucket.put(key, "", { customMetadata: metadata }),
+  );
+}
+
 /** Writes a manifest generation, then its index entries. */
 export async function writeGeneration(c: RepoContext, generation: StoredGeneration): Promise<void> {
   const { version, gen } = generation;
   // First, so that an incomplete description fails before anything is stored.
-  const entries = entriesOf(c, generation);
+  entriesOf(c, generation);
   await c.bucket.put(
     generationKey(c.adapter.eco, c.name, version, gen),
     JSON.stringify(generation),
     { httpMetadata: { contentType: "application/json" } },
   );
-  await mapLimit(c.concurrency, entries, ({ key, metadata }) =>
-    c.bucket.put(key, "", { customMetadata: metadata }),
-  );
+  await writeEntries(c, generation);
 }
 
 /** Deletes the index entries of a generation. */

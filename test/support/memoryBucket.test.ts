@@ -200,6 +200,10 @@ describe.each(backends)("R2 semantics of %s", (_, create) => {
       cursor: page.truncated ? page.cursor : undefined,
     });
     expect(next.objects.map((o) => o.key)).toEqual([`${at}e`, `${at}f`]);
+    // `startAfter` names a position likewise, whether or not the key exists.
+    expect(await keysOf(bucket, { prefix: at, startAfter: `${at}c` })).toEqual([
+      [`${at}e`, `${at}f`],
+    ]);
   });
 
   it("lists metadata only when asked to", async () => {

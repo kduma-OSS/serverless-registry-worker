@@ -20,11 +20,11 @@ const GEN = `${ID}-x0000001`;
 const KEY = `oci/pkg/acme__api/1.0/${GEN}.json`;
 
 function generation(): StoredGeneration {
-  const { manifest, mediaTypes } = input("1.0", ID, [ROOT, LAYER]);
+  const { manifest, mediaTypes, kind, root } = input("1.0", ID, [ROOT, LAYER]);
   const objects = Object.fromEntries(
     manifest.files.map(({ name, sha256 }) => [name, `sha256/${sha256}/${ID}`]),
   );
-  return { ...manifest, gen: GEN, objects, mediaTypes };
+  return { ...manifest, gen: GEN, objects, mediaTypes, kind, root };
 }
 
 describe("a generation", () => {
@@ -82,6 +82,12 @@ describe("a generation", () => {
       },
       "no media types": { ...good, mediaTypes: undefined },
       "an empty media type": { ...good, mediaTypes: { ...good.mediaTypes, [root.name]: "" } },
+      "no kind": { ...good, kind: undefined },
+      "an unknown kind": { ...good, kind: "x" },
+      "no root": { ...good, root: undefined },
+      "a malformed root": { ...good, root: { ...good.root, digest: ROOT.hex } },
+      "a malformed subject": { ...good, subject: "x" },
+      "a malformed time": { ...good, published: "yesterday" },
       "a file without role": { ...good, files: good.files.map((f) => ({ ...f, role: undefined })) },
     };
     const bucket = new MemoryBucket();

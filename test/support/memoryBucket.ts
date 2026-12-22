@@ -287,13 +287,13 @@ export class MemoryBucket implements R2Bucket {
   }
 
   async list(options?: R2ListOptions): Promise<R2Objects> {
-    checkOptions("list", options, ["prefix", "cursor", "limit", "include"]);
-    const { prefix = "", cursor, limit = MAX_KEYS, include = [] } = options ?? {};
+    checkOptions("list", options, ["prefix", "cursor", "startAfter", "limit", "include"]);
+    const { prefix = "", cursor, startAfter, limit = MAX_KEYS, include = [] } = options ?? {};
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_KEYS) {
       throw r2Error("list", `MaxKeys params must be positive integer <= ${MAX_KEYS}.`, 10022);
     }
     // The cursor is a position, not a snapshot: later pages show writes made in between.
-    const after = cursor === undefined ? null : decodeURIComponent(cursor);
+    const after = cursor === undefined ? (startAfter ?? null) : decodeURIComponent(cursor);
     const rest = this.keys().filter((k) => k.startsWith(prefix) && (after === null || k > after));
     const page = rest.slice(0, limit);
     const objects = page.map((k) =>

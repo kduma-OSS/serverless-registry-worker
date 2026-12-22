@@ -52,6 +52,8 @@ import { ownsManifest } from "./identity";
 import {
   deleteRepository,
   deleteRepositoryVersion,
+  reindexRepository,
+  type ReindexResponse,
   yankRepositoryVersion,
 } from "./repository/operations";
 import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
@@ -117,18 +119,6 @@ export function requireAdapter(env: Pick<Env, "ECOSYSTEMS">, eco: string): Adapt
   const adapter = getAdapter(env, eco);
   if (adapter === null) throw notFound("Unknown ecosystem.");
   return adapter;
-}
-
-/**
- * Refuses an operation that works on version manifests, `501`. For a repository they are not the
- * truth: its state document is, and an index or a package entry rebuilt from them would lose it.
- */
-export function refuseRepository(adapter: Adapter): void {
-  if (adapter.repository === undefined) return;
-  throw new ValidationError(
-    "not_implemented",
-    `This operation is not implemented for ${adapter.eco} yet.`,
-  );
 }
 
 /**
@@ -365,7 +355,8 @@ export async function deletePackage(
 
 /**
  * `POST /api/v1/packages/<eco>/<name>/reindex`: rebuilds the index and the package's entries
- * of the dependency graph from the manifests.
+ * of the dependency graph from the manifests. For a repository it is one step of that; `body`
+ * may have the cursor of the one before.
  */
 export async function reindex(
   env: PackageAdminEnv,
@@ -373,10 +364,13 @@ export async function reindex(
   rawName: string,
   now: Date,
   publicUrl: string,
-): Promise<{ eco: Eco; name: string; manifests: number }> {
+  body: Record<string, unknown> = {},
+): Promise<{ eco: Eco; name: string; manifests: number } | ReindexResponse> {
   const adapter = requireAdapter(env, eco);
-  refuseRepository(adapter);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    return reindexRepository(env, { adapter, name, now, publicUrl }, body);
+  }
   // settlePackage leaves out the manifests of another package under the same keys. A name that
   // owns none of them is not found, but the settle first hands the shared index files to the
   // single other package under the keys (built from its own manifests, written with
