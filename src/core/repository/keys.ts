@@ -23,7 +23,7 @@ export const REPOSITORY_CURSOR_KEY = "_meta/repository-cursor.json";
 
 const JSON_SUFFIX = ".json";
 
-/** The form of `UPLOAD_ID_RE` in publish.ts, which will depend on this module. */
+/** The form of `UPLOAD_ID_RE` in upload.ts. */
 const UPLOAD_ID = "[0-9A-HJKMNP-TV-Z]{26}";
 const RANDOM_LENGTH = 8;
 

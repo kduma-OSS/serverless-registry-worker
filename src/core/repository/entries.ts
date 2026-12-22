@@ -12,12 +12,14 @@ import type { Manifest } from "../../adapters/types";
 import { isManifest } from "../storage";
 import {
   digestEntryKey,
+  digestPrefix,
   generationKey,
   isGeneration,
   type ObjectRef,
+  parseEntryKey,
   parseObjectRef,
 } from "./keys";
-import { entryOf, type RepoContext } from "./state";
+import { entryOf, type RepoContext, type RepositoryState } from "./state";
 
 /** What a file is within the version; decides how a digest may be read. */
 export type EntryRole = "manifest" | "config" | "layer";
@@ -201,4 +203,55 @@ export async function deleteGeneration(
 ): Promise<void> {
   await deleteEntries(c, generation);
   await c.bucket.delete(generationKey(c.adapter.eco, c.name, generation.version, generation.gen));
+}
+
+/** A live version that contains a digest, and how it does. */
+export interface DigestHolder {
+  /** The blob that holds the content. */
+  readonly object: ObjectRef;
+  readonly via: { readonly version: string; readonly gen: string };
+  readonly role: EntryRole;
+  readonly mediaType: string;
+  readonly size: number;
+}
+
+/** The holder an index entry describes; `null` when it is not live or the entry is malformed. */
+function holderOf(state: RepositoryState, hex: string, entry: R2Object): DigestHolder | null {
+  const via = parseEntryKey(entry.key);
+  if (via === null || entryOf(state.versions, via.version)?.gen !== via.gen) return null;
+  const { object = "", role, mediaType = "", size = "" } = entry.customMetadata ?? {};
+  const ref = parseObjectRef(object);
+  if (ref?.kind !== "blob" || ref.hex !== hex) return null;
+  if (!isEntryRole(role) || mediaType === "" || !/^[0-9]+$/.test(size)) return null;
+  return { object, via, role, mediaType, size: Number(size) };
+}
+
+/**
+ * Looks a digest up in the index: a holder among the live versions for which `readable` holds,
+ * at which the search ends, and a holder among the others. Nothing may be told about `other` to
+ * a caller who may not read its version, not even that it exists.
+ */
+export async function findDigest(
+  c: RepoContext,
+  state: RepositoryState,
+  hex: string,
+  readable: (version: string) => boolean,
+): Promise<{ readable: DigestHolder | null; other: DigestHolder | null }> {
+  let other: DigestHolder | null = null;
+  let cursor: string | undefined;
+  do {
+    const page: R2Objects = await c.bucket.list({
+      prefix: digestPrefix(c.adapter.eco, c.name, hex),
+      include: ["customMetadata"],
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    for (const entry of page.objects) {
+      const holder = holderOf(state, hex, entry);
+      if (holder === null) continue;
+      if (readable(holder.via.version)) return { readable: holder, other };
+      other ??= holder;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  return { readable: null, other };
 }

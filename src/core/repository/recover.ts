@@ -3,7 +3,7 @@
  * what tells where the upload's objects are, afterwards the state document has to.
  */
 
-import { packagePrefix } from "../storage";
+import { hasManifests } from "./availability";
 import {
   blobRef,
   generationOfKey,
@@ -47,12 +47,6 @@ async function generationsOf(c: RepoContext, upload: StaleUpload): Promise<strin
   return found;
 }
 
-/** Whether the repository has versions although it has no state document. */
-async function hasLostState(c: RepoContext): Promise<boolean> {
-  const prefix = packagePrefix(c.adapter.eco, c.name);
-  return (await c.bucket.list({ prefix, limit: 1 })).objects.length > 0;
-}
-
 /**
  * Hands what an upload left behind over to garbage collection, with one state write: the
  * manifests of its commits that did not succeed are condemned, and unless one succeeded its
@@ -70,7 +64,7 @@ export async function recoverUpload(c: RepoContext, upload: StaleUpload): Promis
   const generations = await generationsOf(c, upload);
   return mutateState<boolean>(c, async (state): Promise<Plan<boolean>> => {
     checkNotPurging(state);
-    if (state === null && (await hasLostState(c))) return { keep: false };
+    if (state === null && (await hasManifests(c))) return { keep: false };
     const base: RepositoryState = state ?? emptyState(c.newId());
     const live = entryOf(base.versions, version)?.gen;
     const isCommitted = live !== undefined && isGenerationOf(live, uploadId);

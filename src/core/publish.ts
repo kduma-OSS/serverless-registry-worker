@@ -2,7 +2,8 @@
  * Publishing (see "Publishing" in docs/spec.md and docs/api.md 6.4–6.5): `init` validates a
  * declaration and hands out presigned `PUT` URLs for its files, `commit` verifies the staged
  * objects, writes the version manifest, moves the files to their final keys and rebuilds the
- * package index, `_meta/packages.json` and the ecosystem's dependency graph.
+ * package index, `_meta/packages.json` and the ecosystem's dependency graph. Ecosystems whose
+ * packages are repositories take another path (`repository/publish.ts`).
  */
 
 import { getAdapter } from "../adapters/index";
@@ -19,9 +20,10 @@ import type { Env } from "../env";
 import { requireRole, type Identity } from "./auth";
 import { appendWindowHours, maxUploadBytes, presignConfig } from "./config";
 import { ValidationError } from "./errors";
-import { foldCase, isAllowed } from "./grants";
 import { ownsManifest } from "./identity";
 import { presignPut, sha256HexToBase64 } from "./presign";
+import { requireGrant } from "./publishGrant";
+import { commitRepository, initRepository } from "./repository/publish";
 import {
   appendFilesToManifest,
   deleteVersion,
@@ -47,6 +49,9 @@ import {
 } from "./storage";
 import { settlePackage, writeRepairMarker } from "./settle";
 import { rfc3339 } from "./time";
+import { newUploadId, UPLOAD_ID_RE, UPLOAD_TTL_SECONDS } from "./upload";
+
+export { newUploadId, UPLOAD_ID_RE, UPLOAD_TTL_SECONDS };
 
 export type PublishEnv = Pick<
   Env,
@@ -61,9 +66,6 @@ export type PublishEnv = Pick<
   | "R2_BUCKET_NAME"
 >;
 
-/** Lifetime of the presigned upload URLs: 10 minutes. */
-export const UPLOAD_TTL_SECONDS = 600;
-
 /** File names: `[A-Za-z0-9._+-]{1,255}`, not `.`/`..`, not a name the storage layout uses. */
 const FILE_NAME_RE = /^[A-Za-z0-9._+-]{1,255}$/;
 /** Swift manifest variants may also contain `@` (`Package@swift-5.9.swift`, docs/api.md 6.4). */
@@ -71,10 +73,6 @@ const SWIFT_FILE_NAME_RE = /^[A-Za-z0-9._+@-]{1,255}$/;
 const RESERVED_FILE_NAMES = new Set([".", "..", "manifest.json", "meta.json", "result.json"]);
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
-
-/** Upload ids: 26 characters of Crockford base32 (a ULID: 48-bit time, 80 random bits). */
-export const UPLOAD_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 /** One presigned upload of the `init` response. */
 export interface UploadTarget {
@@ -88,6 +86,8 @@ export interface InitResponse {
   uploadId: string;
   /** RFC 3339: when the presigned URLs stop working. */
   expires: string;
+  /** Repositories only: the declared files that need no upload. */
+  present?: string[];
   uploads: UploadTarget[];
 }
 
@@ -100,18 +100,6 @@ export interface CommitResponse {
   url: string;
   /** The files committed by this upload with their native download URLs. */
   files: { name: string; url: string | null }[];
-}
-
-/** A new upload id: a ULID whose time part is `now`. */
-export function newUploadId(now: Date): string {
-  let time = Math.max(0, Math.floor(now.getTime()));
-  let id = "";
-  for (let i = 0; i < 10; i++) {
-    id = CROCKFORD[time % 32] + id;
-    time = Math.floor(time / 32);
-  }
-  for (const byte of crypto.getRandomValues(new Uint8Array(16))) id += CROCKFORD[byte & 31];
-  return id;
 }
 
 function invalid(message: string): never {
@@ -199,41 +187,17 @@ function adapterFor(env: Pick<Env, "ECOSYSTEMS">, eco: Eco): Adapter {
   return adapter;
 }
 
-/** The adapter's validation of the declaration, plus the version rules of the kernel. */
-function parseWithAdapter(adapter: Adapter, input: PublishInit): Manifest {
+function checkAppendSupported(adapter: Adapter, input: PublishInit): void {
   if (input.append && !adapter.supportsAppend) {
     invalid(`Files cannot be appended to ${adapter.eco} versions.`);
   }
-  if (!adapter.validateVersion(input.version)) invalid(`Invalid ${adapter.eco} version.`);
-  return adapter.parseManifest(input);
 }
 
-function requireGrant(
-  identity: Identity,
-  adapter: Adapter,
-  m: Pick<Manifest, "eco" | "name" | "version">,
-): void {
-  if (!isAllowed(identity.grants.publish, adapter.eco, m.name, m.version, adapter)) {
-    throw new ValidationError(
-      "forbidden",
-      `This credential may not publish ${m.name} ${m.version}.`,
-    );
-  }
-  // A login token approved for particular versions allows nothing else (docs/api.md 2.6).
-  const allowed =
-    identity.scopes === undefined ||
-    identity.scopes.some(
-      (s) =>
-        s.eco === m.eco &&
-        foldCase(m.eco, s.package) === foldCase(m.eco, m.name) &&
-        s.version === m.version,
-    );
-  if (!allowed) {
-    throw new ValidationError(
-      "forbidden",
-      `This login token was not approved for ${m.name} ${m.version}.`,
-    );
-  }
+/** The adapter's validation of the declaration, plus the version rules of the kernel. */
+function parseWithAdapter(adapter: Adapter, input: PublishInit): Manifest {
+  checkAppendSupported(adapter, input);
+  if (!adapter.validateVersion(input.version)) invalid(`Invalid ${adapter.eco} version.`);
+  return adapter.parseManifest(input);
 }
 
 /**
@@ -318,6 +282,10 @@ export async function init(
   requireRole(identity, "publish");
   const input = parseInitBody(body, maxUploadBytes(env));
   const adapter = adapterFor(env, input.eco);
+  if (adapter.repository !== undefined) {
+    checkAppendSupported(adapter, input);
+    return initRepository(env, identity, adapter, adapter.repository, input, now);
+  }
   const parsed = parseWithAdapter(adapter, input);
   requireGrant(identity, adapter, parsed);
   await checkKeysUnshared(env, parsed);
@@ -674,6 +642,9 @@ export async function commit(
   if (meta === null || meta.publishedBy !== identity.project) throw unknown();
   const adapter = getAdapter(env, meta.eco);
   if (adapter === null) throw unknown();
+  if (adapter.repository !== undefined) {
+    return commitRepository(env, identity, adapter, uploadId, meta, now, publicUrl);
+  }
 
   const parsed = parseWithAdapter(adapter, {
     eco: meta.eco,

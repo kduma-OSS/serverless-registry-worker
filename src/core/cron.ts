@@ -12,11 +12,10 @@ import { type Adapter, ECOS } from "../adapters/types";
 import type { Env } from "../env";
 import { getCredential, listCredentials, putCredential, type AuthRecordEntry } from "./auth";
 import { ownsManifest } from "./identity";
-import { newUploadId } from "./publish";
+import { repositoryContext } from "./repository/context";
 import { type Budget, collect } from "./repository/gc";
 import { REPOSITORY_CURSOR_KEY, repositoryOfStateKey, statePrefix } from "./repository/keys";
 import { recoverUpload } from "./repository/recover";
-import type { RepoContext } from "./repository/state";
 import { countingBucket, repairPackages } from "./settle";
 import { syncGhRepoIndex } from "./ghindex";
 import {
@@ -55,9 +54,6 @@ export interface CleanupResult {
 export const RECOVERY_BUDGET = 300;
 export const COLLECTION_BUDGET = 300;
 
-/** Simultaneous R2 operations; a Worker invocation may have six connections open. */
-const REPOSITORY_CONCURRENCY = 6;
-
 /**
  * The packages given the description of their versions in one run. Each costs a listing and a
  * read of every manifest, so a run stays well inside the limits of a Worker invocation; an
@@ -78,18 +74,6 @@ function budgeted(bucket: R2Bucket, limit: number): { bucket: R2Bucket; budget: 
   return { bucket: counted.bucket, budget: { exhausted: () => counted.count() >= limit } };
 }
 
-function repoContext(bucket: R2Bucket, adapter: Adapter, name: string, now: Date): RepoContext {
-  return {
-    bucket,
-    adapter,
-    name,
-    now,
-    newId: () => newUploadId(now),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    concurrency: REPOSITORY_CONCURRENCY,
-  };
-}
-
 /** Only the message: nothing of a request is at hand here, and no secret. */
 function logFailure(what: string, reason: unknown): void {
   console.error(`${what}:`, reason instanceof Error ? reason.message : String(reason));
@@ -105,7 +89,7 @@ async function recover(
 ): Promise<boolean> {
   const what = `Recovery of upload ${uploadId} to ${meta.eco}/${meta.name}`;
   try {
-    const recovered = await recoverUpload(repoContext(bucket, adapter, meta.name, now), {
+    const recovered = await recoverUpload(repositoryContext(bucket, adapter, meta.name, now), {
       uploadId,
       version: meta.version,
       blobs: meta.files.map((file) => file.sha256),
@@ -208,7 +192,7 @@ export async function collectRepositories(
         handled = true;
         const what = `Garbage collection of ${adapter.eco}/${name}`;
         try {
-          const result = await collect(repoContext(bucket, adapter, name, now), budget);
+          const result = await collect(repositoryContext(bucket, adapter, name, now), budget);
           deleted += result.deleted;
           if (result.outcome === "unreadable") {
             logFailure(what, "stopped, the manifest of a live version cannot be read");

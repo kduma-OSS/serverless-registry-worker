@@ -14,6 +14,7 @@ import type { Manifest, ManifestFile } from "../../adapters/types";
 import { ValidationError } from "../errors";
 import {
   deleteGeneration,
+  type DigestHolder,
   isEntryRole,
   mapLimit,
   objectsOf,
@@ -58,18 +59,17 @@ import {
 export const COMMIT_WINDOW_MS = 23 * 60 * 60 * 1000;
 
 /** An object that `init` found in the index, and the live version that vouched for it. */
-export interface ExistingObject {
-  readonly object: ObjectRef;
-  readonly via: { readonly version: string; readonly gen: string };
-}
+export type ExistingObject = Pick<DigestHolder, "object" | "via">;
 
 /** Where the bytes of a file are; at least one of the two. */
 export interface FileSource {
   /** Referenced as long as the version that vouched for it is live. */
   readonly existing?: ExistingObject;
   /**
-   * Whether the caller uploaded the file itself, to the blob key of this upload. If not, it may
-   * use `existing` only through a version for which {@link CommitInput.mayReference} holds.
+   * Whether the caller was to upload the file itself, to the blob key of this upload. It may use
+   * `existing` without having done so only through a version for which
+   * {@link CommitInput.mayReference} holds: otherwise the upload is the proof that it has the
+   * content, and the commit checks that it is there.
    */
   readonly uploaded: boolean;
 }
@@ -116,9 +116,15 @@ function committed(state: RepositoryState | null, input: CommitInput): LiveVersi
   return live !== undefined && isGenerationOf(live.gen, input.uploadId) ? live : null;
 }
 
-/** The refusals that depend on the state only; checked on every fresh state. */
-function checkState(state: RepositoryState | null, input: CommitInput): void {
-  const { version } = input.manifest;
+/**
+ * The refusals that depend on the state only: `version_exists`, `tag_conflict`, `forbidden` for a
+ * tag's holder, and `rate_limited` while the repository is being deleted.
+ */
+export function checkPublishable(
+  state: RepositoryState | null,
+  input: { readonly version: string } & Pick<CommitInput, "tags" | "mayMoveTag">,
+): void {
+  const { version } = input;
   checkNotPurging(state);
   if (state !== null && entryOf(state.versions, version) !== undefined) {
     throw new ValidationError("version_exists");
@@ -135,6 +141,15 @@ function checkState(state: RepositoryState | null, input: CommitInput): void {
       throw new ValidationError("forbidden", `This credential may not move the tag ${tag}.`);
     }
   }
+}
+
+/** {@link checkPublishable} for a commit, which runs it on every fresh state. */
+function checkState(state: RepositoryState | null, input: CommitInput): void {
+  checkPublishable(state, {
+    version: input.manifest.version,
+    tags: input.tags,
+    mayMoveTag: (tag, holder) => input.mayMoveTag(tag, holder),
+  });
 }
 
 /** Compares a stored object with the declaration of a file. */
@@ -157,6 +172,25 @@ async function verifyObject(
   return sha256 === file.sha256 ? "ok" : "mismatch";
 }
 
+/** Fails unless the caller's own upload of a file is there and is what was declared. */
+async function requireUpload(
+  c: RepoContext,
+  own: ObjectRef,
+  file: ManifestFile,
+  hash: Hasher,
+): Promise<void> {
+  const found = await verifyObject(c, own, file, hash);
+  if (found === "missing") {
+    throw new ValidationError("upload_incomplete", `File ${file.name} has not been uploaded.`);
+  }
+  if (found === "mismatch") {
+    throw new ValidationError(
+      "upload_mismatch",
+      `The uploaded ${file.name} does not match its declared size or SHA-256.`,
+    );
+  }
+}
+
 /** Picks and verifies the object of one file. */
 async function chooseObject(
   c: RepoContext,
@@ -167,29 +201,26 @@ async function chooseObject(
   const source = input.sources.get(file.name);
   const hash = input.hash ?? sha256Hex;
   const existing = source?.existing;
+  const uploaded = source?.uploaded === true;
+  const own = blobRef(file.sha256, input.uploadId);
   if (state !== null && existing !== undefined) {
     const { object, via } = existing;
     const ref = parseObjectRef(object);
+    const inScope = input.mayReference(via.version);
     const usable =
       ref?.kind === "blob" &&
       ref.hex === file.sha256 &&
       entryOf(state.versions, via.version)?.gen === via.gen &&
       !state.condemned.includes(object) &&
-      (source?.uploaded === true || input.mayReference(via.version));
+      (uploaded || inScope);
+    if (usable && !inScope) await requireUpload(c, own, file, hash);
     if (usable && (await verifyObject(c, object, file, hash)) === "ok") return object;
   }
-  if (source?.uploaded !== true) throw new ValidationError("upload_stale");
+  if (!uploaded) throw new ValidationError("upload_stale");
 
-  const own = blobRef(file.sha256, input.uploadId);
   if (state?.condemned.includes(own) === true) throw new ValidationError("upload_stale");
-  const found = await verifyObject(c, own, file, hash);
-  if (found === "ok") return own;
-  throw found === "missing"
-    ? new ValidationError("upload_incomplete", `File ${file.name} has not been uploaded.`)
-    : new ValidationError(
-        "upload_mismatch",
-        `The uploaded ${file.name} does not match its declared size or SHA-256.`,
-      );
+  await requireUpload(c, own, file, hash);
+  return own;
 }
 
 /** Fails unless every object is still there. Their contents cannot change: keys are write-once. */

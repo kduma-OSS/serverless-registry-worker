@@ -33,14 +33,13 @@ async function init(ecosystems: string | undefined, version: string, token: stri
   return { status: response.status, body: await response.json<Record<string, unknown>>() };
 }
 
-describe("the oci ecosystem before its endpoints exist", () => {
-  it("cannot be published to, enabled or not, and leaves nothing behind", async () => {
+describe("the oci ecosystem before its read protocol exists", () => {
+  it("refuses an invalid publish, enabled or not, and leaves nothing behind", async () => {
     const token = await credential("oci-publisher", "publish", GRANTS);
-    const missing = { status: 404, body: { error: "not_found" } };
-    expect(await init("oci", "1.4.2", token)).toMatchObject(missing);
-    expect(await init("oci", "main", token)).toMatchObject(missing);
     const invalid = { status: 400, body: { error: "invalid_request" } };
     expect(await init("oci", "latest", token)).toMatchObject(invalid);
+    // Without a graph.
+    expect(await init("oci", "1.4.2", token)).toMatchObject(invalid);
     expect(await init(undefined, "1.4.2", token)).toMatchObject(invalid);
     expect(await init("", "1.4.2", token)).toMatchObject(invalid);
     expect((await env.R2_BUCKET.list({ prefix: "_staging/" })).objects).toEqual([]);

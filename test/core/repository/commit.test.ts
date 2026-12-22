@@ -124,6 +124,24 @@ describe("commitGeneration", () => {
   });
 
   describe("choice of objects", () => {
+    it.each([
+      ["missing", null, "upload_incomplete"],
+      ["wrong", "other", "upload_mismatch"],
+    ])("needs the upload for an object outside the scope: %s", async (_, text, code) => {
+      const { bucket, live } = await repository();
+      await bucket.delete(`oci/blobs/acme__api/${OWN_LAYER}`);
+      if (text !== null) await bucket.put(`oci/blobs/acme__api/${OWN_LAYER}`, text);
+      const source = { existing: existing(live, LAYER), uploaded: true };
+      const attempt = (mayReference: () => boolean) =>
+        commitGeneration(
+          context(bucket),
+          input("1.1", ID, [ROOT, [LAYER, source]], { mayReference }),
+        );
+      await expect(attempt(() => false)).rejects.toMatchObject({ code });
+      // Inside the scope nothing has to be proved.
+      expect((await attempt(() => true)).gen).toBe(GEN);
+    });
+
     it("uses an existing object and leaves the caller's own to garbage collection", async () => {
       const { bucket, live } = await repository();
       const source = { existing: existing(live, LAYER), uploaded: true };

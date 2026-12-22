@@ -40,15 +40,12 @@ async function sha256Hex(value: string): Promise<string> {
   return toHex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
 }
 
+function hmacKey(key: ArrayBuffer | Uint8Array): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+}
+
 async function hmac(key: ArrayBuffer | Uint8Array, value: string): Promise<ArrayBuffer> {
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    key,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  return crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(value));
+  return crypto.subtle.sign("HMAC", await hmacKey(key), encoder.encode(value));
 }
 
 /** Converts a 64-hex SHA-256 digest to the base64 form of `x-amz-checksum-sha256`. */
@@ -69,6 +66,26 @@ export function amzDate(date: Date): string {
     .replace(/\.\d{3}/, "");
 }
 
+/** The key SigV4 signs with; it depends on nothing but the secret and the scope. */
+export interface SigningKey {
+  /** `<date>/<region>/<service>/aws4_request`. */
+  scope: string;
+  key: CryptoKey;
+}
+
+/** Derives the signing key once for all the URLs that are signed at `now`. */
+export async function deriveSigningKey(
+  secretAccessKey: string,
+  now: Date,
+  region: string = R2_REGION,
+  service: string = S3_SERVICE,
+): Promise<SigningKey> {
+  const parts = [amzDate(now).slice(0, 8), region, service, "aws4_request"];
+  let key: ArrayBuffer | Uint8Array = encoder.encode(`AWS4${secretAccessKey}`);
+  for (const part of parts) key = await hmac(key, part);
+  return { scope: parts.join("/"), key: await hmacKey(key) };
+}
+
 /** Input of {@link presignUrl}. */
 export interface SigV4Params {
   method: string;
@@ -86,6 +103,8 @@ export interface SigV4Params {
   service: string;
   expiresSeconds: number;
   now: Date;
+  /** From {@link deriveSigningKey}, for a caller that signs many URLs; derived when absent. */
+  signingKey?: SigningKey | undefined;
 }
 
 /** The intermediate values of a signature, exposed for tests. */
@@ -142,9 +161,12 @@ export async function presignUrl(p: SigV4Params): Promise<SigV4Result> {
   ].join("\n");
   const stringToSign = [ALGORITHM, datetime, scope, await sha256Hex(canonicalRequest)].join("\n");
 
-  let key = await hmac(encoder.encode(`AWS4${p.secretAccessKey}`), date);
-  for (const part of [p.region, p.service, "aws4_request"]) key = await hmac(key, part);
-  const signature = toHex(await hmac(key, stringToSign));
+  const signing =
+    p.signingKey ?? (await deriveSigningKey(p.secretAccessKey, p.now, p.region, p.service));
+  if (signing.scope !== scope) throw new TypeError("The signing key has another scope.");
+  const signature = toHex(
+    await crypto.subtle.sign("HMAC", signing.key, encoder.encode(stringToSign)),
+  );
 
   const url = `${origin.protocol}//${origin.host}${p.path}?${queryString}&X-Amz-Signature=${signature}`;
   return { url, canonicalRequest, stringToSign, signature };
@@ -182,6 +204,7 @@ export interface PresignPutParams extends PresignTarget {
   /** Base64 of the SHA-256 digest of the body. */
   sha256Base64: string;
   expiresSeconds?: number;
+  signingKey?: SigningKey;
 }
 
 export interface PresignedPut {
@@ -216,6 +239,7 @@ export async function presignPut(p: PresignPutParams): Promise<PresignedPut> {
     service: p.service ?? S3_SERVICE,
     expiresSeconds,
     now,
+    signingKey: p.signingKey,
   });
   return { url, headers, expires: new Date(now.getTime() + expiresSeconds * 1000) };
 }

@@ -9,6 +9,8 @@ import type { Env } from "../env";
 import { configuredPublicUrl } from "./config";
 import { ValidationError } from "./errors";
 import { ownsManifest } from "./identity";
+import { repositoryContext } from "./repository/context";
+import { settleRepositoryMeta } from "./repository/meta";
 import {
   addPackageToMeta,
   deleteIndexFiles,
@@ -500,7 +502,25 @@ async function repairPage(
     const adapter = getAdapter(env, newest.eco);
     if (adapter === null) continue;
     let fresh = false;
+    // A failed mutation's time, carried by the markers, is a floor for `updated`.
+    const notBefore = markers
+      .map((m) => m.updated)
+      .filter((t) => t !== undefined)
+      .sort()
+      .pop();
     try {
+      if (adapter.repository !== undefined) {
+        // Only the entry is derived from what a request may have left unfinished. A failure keeps
+        // the markers read.
+        await settleRepositoryMeta(repositoryContext(env.R2_BUCKET, adapter, newest.name, now), {
+          updated: rfc3339(now),
+          touch: false,
+          notBefore,
+        });
+        repaired += 1;
+        await deleteBestEffort(env, keys);
+        continue;
+      }
       // A marker may outlive a change of PUBLIC_URL: the current setting wins over the URL
       // recorded, which is only the fallback when the setting is absent.
       const publicUrl = configuredPublicUrl(env) ?? newest.publicUrl;
@@ -508,12 +528,7 @@ async function repairPage(
         deps: "all",
         touch: false,
         indexKeys: [...new Set(markers.flatMap((m) => m.indexKeys))],
-        // A failed mutation's time, carried by the markers, is a floor for `updated`.
-        notBefore: markers
-          .map((m) => m.updated)
-          .filter((t) => t !== undefined)
-          .sort()
-          .pop(),
+        notBefore,
         onMarker: () => {
           fresh = true;
         },

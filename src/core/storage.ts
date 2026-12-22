@@ -1052,6 +1052,11 @@ export interface StagingMeta {
   append?: boolean;
   /** Extra digests the adapter declared at `init`, computed at `commit` (docs/api.md 6.5). */
   digests?: DigestAlgorithm[];
+  /**
+   * Repositories only: the rest of the prepared publish and the objects found by `init`, as
+   * `repository/publish.ts` needs them. `manifest` is then the normalised metadata.
+   */
+  repository?: Record<string, unknown>;
   /** `[<source>.]<project>` of the credential that called `init`. */
   publishedBy: string;
   /** RFC 3339. */
@@ -1101,6 +1106,7 @@ function isStagingMeta(value: unknown): value is StagingMeta {
     (value.digests === undefined ||
       (Array.isArray(value.digests) &&
         value.digests.every((d) => (DIGEST_ALGORITHMS as readonly unknown[]).includes(d)))) &&
+    (value.repository === undefined || isRecord(value.repository)) &&
     typeof value.publishedBy === "string" &&
     typeof value.createdAt === "string" &&
     typeof value.expires === "string"

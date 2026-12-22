@@ -1,8 +1,8 @@
 /**
  * OCI adapter (see "OCI module" in docs/spec.md): the names, versions and grant rules of the
- * ecosystem, and the validation of a publish. The kernel does not publish repositories yet and the
- * `/v2/` read protocol is not implemented; those operations come from the placeholder adapter, so
- * `publish/init` answers `404 not_found` and no native path is handled. The ecosystem is off unless `ECOSYSTEMS` names it.
+ * ecosystem, and the validation of a publish. The `/v2/` read protocol is not implemented yet: no
+ * native path is handled, and what the kernel does not use for repositories comes from the
+ * placeholder adapter. The ecosystem is off unless `ECOSYSTEMS` names it.
  */
 
 import { placeholderAdapter } from "../placeholder";
@@ -24,6 +24,9 @@ export const ociAdapter: Adapter = {
     limits: { files: MAX_FILES, manifests: MAX_MANIFESTS },
     prepare: preparePublish,
   },
+  fileUrl: (m, file, publicUrl) =>
+    `${publicUrl}/v2/${m.name}/${file.role === "manifest" ? "manifests" : "blobs"}/sha256:${file.sha256}`,
+  versionUrl: (m, publicUrl) => `${publicUrl}/v2/${m.name}/manifests/${String(m.native.digest)}`,
   compileGrantPattern: compileSubtreePattern,
   validateVersion: isVersionName,
   compareVersions: compareVersionNames,
