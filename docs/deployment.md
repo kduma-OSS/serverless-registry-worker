@@ -585,10 +585,10 @@ it, in the consumer view.
 ### Docker and OCI images
 
 > **Status: implemented in the Worker, not released.** The Worker's code can publish, serve,
-> tag, yank, delete, reindex and collect images, but there is no `sreg` with the `sreg oci`
-> commands yet, and signatures, SBOMs and other referrers (cosign included), Helm charts through
-> `sreg` and the pruning of untagged versions are not implemented. What this subsection says
-> about them describes the approved design. This note is removed when the module ships. The
+> tag, yank, delete, reindex and collect images, with their signatures, SBOMs and other
+> referrers (cosign included), but there is no `sreg` with the `sreg oci` commands yet, and Helm
+> charts through `sreg` and the pruning of untagged versions are not implemented. What this
+> subsection says about them describes the approved design. This note is removed when the module ships. The
 > design is in the [specification](spec.md) ("OCI module"), the protocol in the
 > [API contract](api.md#14-oci-registry-v2).
 

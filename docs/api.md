@@ -1546,17 +1546,24 @@ Rules per ecosystem:
   `400 invalid_request`: the names of the automatic tags (`latest`, `N`, `N.M`, `vN`, `vN.M`;
   14.2), and the internal names (`untagged-sha256-…`, `sha256-<hex>`, `sha256-<hex>.sig`,
   `.att`, `.sbom`) unless they are used as follows. A publish without a version name of its
-  own (one that sets only manual tags, or a referrer) sends
+  own (one that sets only manual tags, or a referrer with a `subject`) sends
   `untagged-sha256-<hex of the root digest>`. A legacy cosign artifact (spec, "OCI module")
-  is sent under its cosign name, `sha256-<hex of the subject digest>.sig`, `.att` or `.sbom`.
+  is sent under its cosign name, `sha256-<hex of the subject digest>.sig`, `.att` or `.sbom`; a
+  `subject` in its root manifest must be the same digest, and its files must not include that
+  digest as a manifest. A root manifest with a `subject` under any other version name is
+  `400 invalid_request`. Only the root counts: a `subject` in a platform manifest of an index
+  changes nothing.
   The Worker derives the kind of the version (`image`, `untagged`, `referrer`) and stores it
   in the manifest. A version name that is a manual tag of the repository is
   `409 tag_conflict`.
 - A referrer (a root manifest with a `subject`, or a legacy cosign artifact) is authorised
   through the owners of its subject, the versions of the repository that contain the subject
   digest: at least one owner must be covered by the credential's `publish` grants and, for a
-  login token, by its `scopes`; otherwise `403 forbidden`. A subject with 16 referrers
-  already is `409 referrer_limit`.
+  login token, by its `scopes`; otherwise, and when the subject has no owner at all,
+  `403 forbidden`. The referrer's own version name needs no grant and no scope: the approval for
+  an image covers its referrers. When an owner is a referrer itself, its own owners count. A
+  subject with 16 referrers already (both kinds together) is `409 referrer_limit`. A referrer
+  cannot have manual tags: `manifest.tags` that is not empty is `400 invalid_request`.
 
 `manifest` per ecosystem:
 
@@ -2275,11 +2282,14 @@ again. Dist-tags move as for yank.
 For `oci` the blobs are shared, so a delete removes the version and not the blobs. One
 conditional write of the state document deletes the version with the manual tags that point at
 it and records its blobs as garbage-collection candidates; its manifest and index entries are
-then removed. The request runs no collection: the hourly cron (or 6.33) deletes the blobs that no
+then removed. Unless referrers are affected (below) the request runs no collection: the hourly
+cron (or 6.33) deletes the blobs that no
 other version references, not earlier than 24 hours after their upload. A version whose manifest
 is missing or damaged can be deleted too; only 6.33 then finds its blobs. A referrer is removed
-with the version only when the version was the last owner of its subject. Additional errors of
-`oci`: `429 rate_limited`, `503 repository_unavailable`.
+with the version only when the version was the last owner of its subject. When it
+may have been, the request runs collection with a small budget; what that does not finish the hourly
+cron does. A referrer without an owner cannot be read from the delete on, but 6.6 lists it until
+it is removed. Additional errors of `oci`: `429 rate_limited`, `503 repository_unavailable`.
 
 Response `200`:
 
@@ -2338,7 +2348,7 @@ Response `200`:
 For `oci`, the publish and the delete of a version write and remove its index entries
 themselves, and `reindex` writes the entries of all live versions again from their manifests. It
 only adds; entries that belong to no version are found by 6.33. The state document (versions,
-yanks, manual tags) is not changed. Referrers are included once they are implemented. The
+yanks, manual tags) is not changed. The entries of referrers (14.7) are included. The
 optional body `{ "cursor": "<opaque>" }` continues a reindex, which works in steps:
 
 ```json
@@ -3101,7 +3111,7 @@ only when the stored root digest equals the local one.
   not be reserved: a semver-like name, the name of an automatic tag (`latest`, `N`, `N.M`,
   `vN`, `vN.M`) and the internal names (`untagged-sha256-…`, `sha256-<hex>` with or without
   `.sig`, `.att`, `.sbom`) are `400 invalid_request`. A name that is a version of the
-  repository is `409 tag_conflict`.
+  repository is `409 tag_conflict`. A referrer cannot be the target (`400 invalid_request`).
 - **Authorisation.** The credential's `publish` grants must cover the new target (checked before
   anything else, so `403` does not tell whether the version exists) and, when the tag exists, the version it points at now; a publish login token (2.6) must have both in its
   `scopes` (`sreg --login` asks the approval for both). Otherwise `403 forbidden`.
@@ -3120,7 +3130,8 @@ Response `200`:
 }
 ```
 
-Errors: `400 invalid_request` (a reserved or malformed tag, a malformed `digest`),
+Errors: `400 invalid_request` (a reserved or malformed tag, a malformed `digest`, a `version` that
+is a referrer),
 `403 forbidden`, `404 not_found` (the repository or the version does not exist),
 `409 tag_conflict` (the name is a version of the repository, or `digest` is not the root digest
 of `version`), `426 client_too_old` (section 3), `429 rate_limited` (wait for `Retry-After` and
@@ -4151,10 +4162,10 @@ through both would be two different packages.
 
 > **Status: implemented in the Worker, not released.** The Worker's code has the publish (6.4,
 > 6.5), the read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of
-> versions and packages, `reindex` (6.11), `gc` (6.33) and the rules for old clients (section 3).
+> versions and packages, `reindex` (6.11), `gc` (6.33), referrers with the artifacts of older cosign
+> versions (6.4, 14.7) and the rules for old clients (section 3).
 > While the module is being completed, `oci` is not in the default of `ECOSYSTEMS` and has to be
-> enabled there. **Not implemented yet:** referrers and cosign artifacts (`init` refuses them
-> with `400 invalid_request`, and 14.7 always answers an empty index), `prune` (6.34, which
+> enabled there. **Not implemented yet:** `prune` (6.34, which
 > answers `404`) with `OCI_UNTAGGED_RETENTION_DAYS`, and everything in `sreg` (the `sreg oci`
 > commands, Helm charts included). This note is removed when the module ships.
 
@@ -4269,7 +4280,8 @@ bytes with
 - `Docker-Content-Digest`: `sha256:<hex>` of the bytes.
 
 A version or tag resolves to the root manifest of the version. A digest names any manifest of
-the repository: a root manifest, a platform manifest of an index, or a referrer. `HEAD` answers
+the repository: a root manifest, a platform manifest of an index, or a referrer. A referrer has no
+other reference, except a legacy cosign artifact, which its cosign name finds, too (14.7). `HEAD` answers
 the same status and headers without a body. Errors: `404` (`MANIFEST_UNKNOWN`).
 
 ### 14.5 `GET /v2/<name>/blobs/<digest>`
@@ -4327,11 +4339,17 @@ digest is unknown or has no referrer the credential may read (`"manifests": []`)
   then carries the header `OCI-Filters-Applied: artifactType`.
 - **Access.** The owners of a subject are the versions of the repository that contain the
   digest, as their root or as a platform manifest. A referrer is listed (and its manifest and
-  blobs are readable) when the credential may read at least one owner. It is hidden while all
-  owners are yanked.
+  blobs are readable) when the credential may read at least one owner; a grant for the
+  referrer's own version name does not count. It is hidden while all owners that the credential
+  may read are yanked, or while it is yanked itself: it is then not listed here and `404` by its
+  cosign name, but still readable by digest (14.1).
+- A platform manifest with a `subject` inside an index (an attestation of Buildx) is a part of its
+  image and not listed.
+- The oldest referrer comes first. An artifact that is stored twice, under a cosign name and as a
+  referrer with a `subject`, is listed once. The list is not paginated.
 - Legacy cosign artifacts (stored under `sha256-<hex>.sig`, `.att`, `.sbom`, 6.4) are
   referrers of the digest their name encodes: they are listed here and also resolve by their
-  cosign name through 14.4, with the same access rule.
+  cosign name through 14.4, with the same access rule. They are not in `tags/list`.
 - At most 16 referrers exist per subject (6.4).
 
 ### 14.8 `GET /v2/_catalog`
