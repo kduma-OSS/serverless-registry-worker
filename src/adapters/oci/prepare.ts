@@ -8,13 +8,6 @@ import { type Graph, type GraphManifest, invalid, readGraph } from "./graph";
 import { isRepositoryName } from "./name";
 import { isReservedName, isSemverLike, isTagSyntax, isVersionName } from "./version";
 
-/**
- * Whether referrers – a root manifest with a `subject`, and the artifacts of older cosign
- * versions – can be published. Everything about them that can be told from the declaration is
- * derived already; the rules on the owners of the subject are not implemented.
- */
-const REFERRERS_SUPPORTED = false as boolean;
-
 const UNTAGGED_RE = /^untagged-sha256-([0-9a-f]{64})$/;
 const COSIGN_VERSION_RE = /^sha256-([0-9a-f]{64})\.(?:sig|att|sbom)$/;
 
@@ -38,16 +31,43 @@ function parseTags(value: unknown): string[] {
   return [...tags];
 }
 
-/** The kind of a version, and the digest a referrer refers to. */
-function classify(version: string, root: GraphManifest): { kind: VersionKind; subject?: string } {
+/**
+ * The kind of a version, and the digest a referrer refers to. Only the root counts: a platform
+ * manifest with a `subject`, such as an attestation of Buildx, belongs to its index.
+ */
+function classify(version: string, { root }: Graph): { kind: VersionKind; subject?: string } {
   const untagged = UNTAGGED_RE.exec(version)?.[1];
   if (untagged !== undefined && `sha256:${untagged}` !== root.digest) {
     invalid("An untagged version must be named after the digest of its root manifest.");
   }
   const cosign = COSIGN_VERSION_RE.exec(version)?.[1];
-  const subject = cosign === undefined ? root.subject : `sha256:${cosign}`;
-  if (subject !== undefined) return { kind: "referrer", subject };
+  if (cosign !== undefined) {
+    invalid("Artifacts of cosign under a name of its own are not supported by this registry yet.");
+  }
+  if (root.subject !== undefined) {
+    if (untagged === undefined) {
+      invalid(
+        "A referrer (a root manifest with a `subject`) has no version name of its own; publish " +
+          `it as untagged-${root.digest.replace(":", "-")}.`,
+      );
+    }
+    return { kind: "referrer", subject: root.subject };
+  }
   return { kind: untagged === undefined ? "image" : "untagged" };
+}
+
+/** Whether a referrer has a name that clients know: that of an artifact of older cosign versions. */
+export function isReferrerName(version: string): boolean {
+  return COSIGN_VERSION_RE.test(version);
+}
+
+/** `artifactType` and `annotations` of the root manifest of a stored version. */
+export function referrerDetails({ native }: Manifest): Record<string, unknown> {
+  const { artifactType, annotations } = native;
+  return {
+    ...(artifactType === undefined ? {} : { artifactType }),
+    ...(annotations === undefined ? {} : { annotations }),
+  };
 }
 
 function describe({ digest, mediaType, artifactType, annotations, subject }: GraphManifest) {
@@ -105,13 +125,8 @@ export async function preparePublish(input: PublishInit): Promise<PreparedPublis
   const tags = parseTags(manifest.tags);
   const graph = await readGraph(manifest.root, manifest.manifests, input.files);
   const { root, files, mediaTypes } = graph;
-  const { kind, subject } = classify(version, root);
-  if (kind === "referrer" && !REFERRERS_SUPPORTED) {
-    invalid(
-      "Referrers (a root manifest with a `subject`, or a cosign signature, attestation or SBOM) " +
-        "are not supported by this registry yet.",
-    );
-  }
+  const { kind, subject } = classify(version, graph);
+  if (kind === "referrer" && tags.length > 0) invalid("A referrer cannot have manual tags.");
   return {
     manifest: {
       eco: "oci",

@@ -36,7 +36,7 @@ import {
 } from "./state";
 
 /** In this order. */
-export const SCAN_PHASES = ["manifests", "generations", "blobs", "collect"] as const;
+export const SCAN_PHASES = ["manifests", "generations", "blobs", "referrers", "collect"] as const;
 export type ScanPhase = (typeof SCAN_PHASES)[number];
 
 /** Where the next step goes on: after a version, a key or a digest, as the phase has it. */
@@ -206,6 +206,21 @@ const LISTINGS: Record<Exclude<ScanPhase, "collect">, Listing> = {
         if (ref !== null && !referenced.has(ref)) found.unreferenced.push(ref);
       }
     }
+  },
+
+  /** These entries name no objects, so only dead ones matter. */
+  async referrers(c, state, after, budget, found) {
+    let last: string | null = null;
+    const prefix = `${repositoryIndexPrefix(c.adapter.eco, c.name)}referrers/`;
+    for await (const { key } of list(c, prefix, after)) {
+      if (last !== null && budget.exhausted()) return last;
+      last = key;
+      found.scanned += 1;
+      const via = parseEntryKey(key);
+      if (via === null || entryOf(state.versions, via.version)?.gen === via.gen) continue;
+      found.dead.push({ key, ...via });
+    }
+    return null;
   },
 };
 

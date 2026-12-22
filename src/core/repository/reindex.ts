@@ -24,17 +24,20 @@ import {
 } from "./entries";
 import { type Budget, isStillLive, versionsAfter } from "./gc";
 import { gcScratchKey, objectRefKey, objectRefOfKey, type ObjectRef, parseObjectRef } from "./keys";
+import { allReferrerRefs } from "./referrers";
 import {
   checkNotPurging,
   emptyState,
   entryOf,
   type LiveVersion,
   mutateState,
+  nextRevision,
   type Plan,
   readState,
   record,
   type RepoContext,
   type RepositoryState,
+  withEntries,
 } from "./state";
 
 /** Where the next step goes on; `manifests` counts those read so far. */
@@ -223,7 +226,10 @@ async function recoverStep(
     // Another recovery was faster.
     if (state !== null) return { keep: null };
     const empty = emptyState(c.newId());
-    return { write: { ...empty, versions: record(versions) }, result: null };
+    const adopted = record(versions);
+    // One whose last owner was deleted may have been adopted; collection decides on each.
+    const candidates = withEntries(empty.candidates, allReferrerRefs(adopted), nextRevision(null));
+    return { write: { ...empty, versions: adopted, candidates }, result: null };
   });
   if (id !== null) await c.bucket.delete(gcScratchKey(eco, c.name));
   return { manifests, damaged, recovered: true, next: null };

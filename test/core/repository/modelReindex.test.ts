@@ -104,7 +104,7 @@ describe("the full scan", () => {
         },
         check: (end) => clean(end, { P }, [UPLOAD_P]),
       },
-      { schedules: 708, pruned: 9316, states: 19410, longest: 51 },
+      { schedules: 708, pruned: 9379, states: 19490, longest: 52 },
     ));
 
   it("and a delete, with an entry and a blob whose manifest is lost", () =>
@@ -120,7 +120,7 @@ describe("the full scan", () => {
         actors: { S: scan("S"), D: remove("D", "1.0") },
         check: (end) => clean(end, {}),
       },
-      { schedules: 58, pruned: 639, states: 1425, longest: 42 },
+      { schedules: 58, pruned: 648, states: 1441, longest: 43 },
     ));
 });
 

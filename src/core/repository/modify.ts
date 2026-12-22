@@ -6,8 +6,8 @@
  */
 
 import { ValidationError } from "../errors";
-import { deleteGeneration, objectsOf, readGeneration, type StoredGeneration } from "./entries";
-import { generationRef } from "./keys";
+import { deleteGeneration, readGeneration, type StoredGeneration } from "./entries";
+import { nominatedReferrer, withoutVersions } from "./referrers";
 import {
   AmbiguousWriteError,
   checkNotPurging,
@@ -15,12 +15,10 @@ import {
   type LiveVersion,
   type ManualTag,
   mutateState,
-  nextRevision,
   type Plan,
   readState,
   type RepoContext,
   type RepositoryState,
-  withEntries,
   withEntry,
   withoutEntry,
 } from "./state";
@@ -117,6 +115,9 @@ export function setTag(
       if (entryOf(state.versions, tag) !== undefined) {
         throw new ValidationError("tag_conflict", `${tag} is a version of this repository.`);
       }
+      if (live.kind === "referrer") {
+        throw new ValidationError("invalid_request", `${version} is a referrer and has no tags.`);
+      }
       if (live.digest !== digest) {
         throw new ValidationError("tag_conflict", `${version} has another digest.`);
       }
@@ -154,6 +155,16 @@ export interface DeletedVersion {
    * were not recorded as candidates and its index entries stay: only a full scan finds them.
    */
   readonly damaged: boolean;
+  /**
+   * Whether referrers may have lost their last owner. The next collection deletes those that
+   * have; until then nobody can read them.
+   */
+  readonly cascade: boolean;
+}
+
+/** Whether there are nominated referrers for a collection to decide on. */
+function cascades(state: RepositoryState): boolean {
+  return Object.keys(state.candidates).some((ref) => nominatedReferrer(state, ref) !== null);
 }
 
 /**
@@ -176,26 +187,15 @@ export async function deleteVersion(
       generation = typeof read === "string" ? null : read;
     }
     last.target = { live, generation };
-    const objects = generation === null ? [] : objectsOf(generation);
-    const tags = Object.entries(state.tags)
-      .filter(([, holder]) => holder.version === version)
-      .map(([tag]) => tag);
-    return {
-      write: {
-        ...state,
-        versions: withoutEntry(state.versions, version),
-        tags: withoutEntry(state.tags, ...tags),
-        candidates: withEntries(state.candidates, objects, nextRevision(state)),
-        condemned: [...state.condemned, generationRef(version, live.gen)],
-      },
-      result: { live, damaged: generation === null },
-    };
+    const write = withoutVersions(state, [{ version, live, generation }]);
+    return { write, result: { live, damaged: generation === null, cascade: cascades(write) } };
   };
   const deleted = await change<DeletedVersion>(c, plan, (state) => {
     const { target } = last;
     const live = state === null ? undefined : entryOf(state.versions, version);
     if (target === undefined || live?.gen === target.live.gen) return null;
-    return { live: target.live, damaged: target.generation === null };
+    const damaged = target.generation === null;
+    return { live: target.live, damaged, cascade: state !== null && cascades(state) };
   });
 
   const generation = last.target?.generation ?? null;

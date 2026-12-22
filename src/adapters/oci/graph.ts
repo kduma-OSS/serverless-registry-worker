@@ -9,6 +9,8 @@ import type { ManifestFile } from "../types";
 
 export const MAX_FILES = 512;
 export const MAX_MANIFESTS = 64;
+/** Referrers of one subject, cosign artifacts included. */
+export const MAX_REFERRERS = 16;
 
 /** The accepted manifest formats; `index` is a list of the other kind. */
 const MANIFEST_TYPES: Readonly<Record<string, "image" | "index">> = {

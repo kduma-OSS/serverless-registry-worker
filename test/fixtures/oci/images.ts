@@ -101,8 +101,12 @@ export async function singleArch(seeds: readonly number[] = [1, 2]): Promise<Oci
   return platformImage("amd64", await Promise.all(seeds.map((seed) => layerBlob(seed))));
 }
 
-/** What `docker buildx build --platform linux/amd64,linux/arm64/v8` with provenance pushes. */
-export async function buildx(seed = 10): Promise<OciImage> {
+/**
+ * What `docker buildx build --platform linux/amd64,linux/arm64/v8` with provenance pushes. With
+ * `ociArtifact` the attestations are the OCI artifacts of newer versions: they have a `subject`,
+ * and are entries of the index all the same.
+ */
+export async function buildx(seed = 10, ociArtifact = false): Promise<OciImage> {
   const shared = await layerBlob(seed);
   const platforms = [
     { architecture: "amd64", os: "linux" },
@@ -125,6 +129,12 @@ export async function buildx(seed = 10): Promise<OciImage> {
     const attestation = await manifestBlob(OCI_MANIFEST, {
       schemaVersion: 2,
       mediaType: OCI_MANIFEST,
+      ...(ociArtifact
+        ? {
+            artifactType: "application/vnd.docker.attestation.manifest.v1+json",
+            subject: descriptor(child.root),
+          }
+        : {}),
       config: descriptor(config),
       layers: [
         descriptor(statement, {
@@ -204,6 +214,92 @@ export async function artifact(extra: Json = {}): Promise<OciImage> {
   });
   return image(root, [empty]);
 }
+
+/** An artifact of one file with an empty config, attached to `subject`. */
+async function attached(
+  subject: OciBlob,
+  artifactType: string,
+  file: OciBlob,
+  annotations: { file?: Json; manifest?: Json },
+): Promise<OciImage> {
+  const empty = await emptyJson();
+  const root = await manifestBlob(OCI_MANIFEST, {
+    schemaVersion: 2,
+    mediaType: OCI_MANIFEST,
+    artifactType,
+    config: descriptor(empty, { data: "e30=" }),
+    layers: [descriptor(file, annotations.file ? { annotations: annotations.file } : {})],
+    subject: descriptor(subject),
+    ...(annotations.manifest ? { annotations: annotations.manifest } : {}),
+  });
+  return image(root, [empty, file]);
+}
+
+export const SIGSTORE_BUNDLE = "application/vnd.dev.sigstore.bundle.v0.3+json";
+export const SPDX = "application/spdx+json";
+
+/** What `cosign sign` of version 3 attaches: a Sigstore bundle as an OCI 1.1 referrer. */
+export async function cosignBundle(subject: OciBlob, seed = 40): Promise<OciImage> {
+  const bundle = await json("layer", SIGSTORE_BUNDLE, {
+    mediaType: SIGSTORE_BUNDLE,
+    dsseEnvelope: { payload: btoa(subject.digest), signatures: [{ sig: `MEUC${seed}` }] },
+  });
+  return attached(subject, SIGSTORE_BUNDLE, bundle, {
+    manifest: {
+      "dev.sigstore.bundle.content": "dsse-envelope",
+      "dev.sigstore.bundle.predicateType": "https://sigstore.dev/cosign/sign/v1",
+      "org.opencontainers.image.created": "2026-12-20T10:12:00Z",
+    },
+  });
+}
+
+/** What `oras attach --artifact-type application/spdx+json <image> sbom.spdx.json` pushes. */
+export async function orasSbom(subject: OciBlob): Promise<OciImage> {
+  const sbom = await json("layer", SPDX, { spdxVersion: "SPDX-2.3", name: subject.digest });
+  return attached(subject, SPDX, sbom, {
+    file: { "org.opencontainers.image.title": "sbom.spdx.json" },
+    manifest: { "org.opencontainers.image.created": "2026-12-20T10:13:00Z" },
+  });
+}
+
+/** What `oras push` makes of one file, without a subject. */
+export async function orasFile(): Promise<OciImage> {
+  const empty = await emptyJson();
+  const file = await layerBlob(31, 64, "application/vnd.oci.image.layer.v1.tar");
+  const root = await manifestBlob(OCI_MANIFEST, {
+    schemaVersion: 2,
+    mediaType: OCI_MANIFEST,
+    artifactType: "application/vnd.unknown.artifact.v1",
+    config: descriptor(empty, { data: "e30=" }),
+    layers: [descriptor(file, { annotations: { "org.opencontainers.image.title": "data.tar" } })],
+  });
+  return image(root, [empty, file]);
+}
+
+/** What `cosign sign` of version 2 stores as `sha256-<hex>.sig`: no `subject`, no type. */
+export async function cosignLegacy(subject: OciBlob): Promise<OciImage> {
+  const payload = await json("layer", "application/vnd.dev.cosign.simplesigning.v1+json", {
+    critical: {
+      identity: { "docker-reference": "packages.example.com/acme/api" },
+      image: { "docker-manifest-digest": subject.digest },
+      type: "cosign container image signature",
+    },
+    optional: null,
+  });
+  const config = await configBlob("", [payload], OCI_CONFIG);
+  const root = await manifestBlob(OCI_MANIFEST, {
+    schemaVersion: 2,
+    mediaType: OCI_MANIFEST,
+    config: descriptor(config),
+    layers: [
+      descriptor(payload, { annotations: { "dev.cosignproject.cosign/signature": "MEQCIA==" } }),
+    ],
+  });
+  return image(root, [config, payload]);
+}
+
+/** The version name under which a referrer with a `subject` is published. */
+export const untaggedName = ({ root }: OciImage) => `untagged-sha256-${root.hex}`;
 
 export interface DeclaredFile {
   name: string;

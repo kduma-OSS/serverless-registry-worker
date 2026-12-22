@@ -8,6 +8,9 @@
  * revision of the state, and its verdict counts only for candidates that were last added at or
  * before that revision: a version committed later has removed its objects from the candidates,
  * and the delete of a version adds them again with a later revision.
+ *
+ * The same scan and the same rule decide on the referrers that a delete has nominated
+ * (referrers.ts): those without an owner are deleted as versions. No grace period applies to them.
  */
 
 import {
@@ -17,6 +20,7 @@ import {
   mapLimit,
   objectsOf,
   readGeneration,
+  type StoredGeneration,
 } from "./entries";
 import {
   gcScratchKey,
@@ -27,7 +31,17 @@ import {
   parseObjectRef,
 } from "./keys";
 import {
+  type Doomed,
+  nominatedReferrer,
+  openSubjects,
+  type OwnerScan,
+  withoutOwner,
+  withoutVersions,
+  withOwners,
+} from "./referrers";
+import {
   entryOf,
+  type LiveVersion,
   mutateState,
   nextRevision,
   readState,
@@ -66,7 +80,7 @@ export interface CollectResult {
 }
 
 /** Progress of a scan, `<eco>/gc/<repo>.json`. Every stored one is valid, however old. */
-interface Scan {
+interface Scan extends OwnerScan {
   readonly epoch: string;
   /** Revision of the state the scan started from. */
   readonly start: number;
@@ -78,13 +92,17 @@ interface Scan {
 
 function isScan(value: unknown): value is Scan {
   if (typeof value !== "object" || value === null) return false;
-  const { epoch, start, after, unreferenced } = value as Partial<Record<keyof Scan, unknown>>;
+  const { epoch, start, after, unreferenced, unowned, links } = value as Partial<
+    Record<keyof Scan, unknown>
+  >;
   return (
     typeof epoch === "string" &&
     Number.isSafeInteger(start) &&
     (after === null || typeof after === "string") &&
     Array.isArray(unreferenced) &&
-    unreferenced.every((ref) => typeof ref === "string")
+    unreferenced.every((ref) => typeof ref === "string") &&
+    Array.isArray(unowned) &&
+    Array.isArray(links)
   );
 }
 
@@ -167,36 +185,79 @@ export async function isStillLive(c: RepoContext, version: string, gen: string):
   return state !== null && entryOf(state.versions, version)?.gen === gen;
 }
 
+/** Whether a scan has anything to decide about a candidate at this time. */
+function isDue(c: RepoContext, state: RepositoryState, ref: ObjectRef): boolean {
+  return isPastGrace(c, ref) || nominatedReferrer(state, ref) !== null;
+}
+
 interface Verdict {
   condemned: number;
-  /** Whether candidates past their grace period remain for another scan. */
+  /** Whether candidates that are due remain for another scan. */
   undecided: boolean;
 }
 
-/** The end of a scan: condemns what it found unreferenced and forgets what is referenced. */
+/**
+ * The end of a scan: condemns what it found unreferenced, forgets what is referenced, and deletes
+ * the nominated referrers that have no owner.
+ */
 function condemn(c: RepoContext, scan: Scan): Promise<Verdict> {
   const unreferenced = new Set(scan.unreferenced);
+  /** Manifests of referrers to delete, by generation; they never change. */
+  const manifests = new Map<string, StoredGeneration>();
+  const doom = async (version: string, live: LiveVersion): Promise<Doomed | null> => {
+    let generation = manifests.get(live.gen);
+    if (generation === undefined) {
+      const read = await readGeneration(c, version, live.gen);
+      // Damaged since the scan has read it: the next one stops there.
+      if (typeof read === "string") return null;
+      manifests.set(live.gen, (generation = read));
+    }
+    return { version, live, generation };
+  };
   return mutateState<Verdict>(c, async (state) => {
     if (state === null || state.purge !== undefined || state.epoch !== scan.epoch) {
       return { keep: { condemned: 0, undecided: false } };
     }
     const undecided = Object.entries(state.candidates).some(
-      ([ref, since]) => since > scan.start && isPastGrace(c, ref),
+      ([ref, since]) => since > scan.start && isDue(c, state, ref),
     );
     const already = new Set(state.condemned);
     const decided = Object.entries(state.candidates).filter(([, since]) => since <= scan.start);
-    const referenced = decided.filter(([ref]) => !unreferenced.has(ref)).map(([ref]) => ref);
+    const nominated = decided.flatMap(([ref]) => nominatedReferrer(state, ref) ?? []);
+    const lost = withoutOwner(state, scan, nominated);
+    const doomed: Doomed[] = [];
+    for (const { version, live } of lost) {
+      const next = await doom(version, live);
+      if (next !== null) doomed.push(next);
+    }
+    const orphans = new Set(lost.map(({ version, live }) => generationRef(version, live.gen)));
+    const referenced = decided
+      .map(([ref]) => ref)
+      .filter((ref) => !unreferenced.has(ref) && !orphans.has(ref));
     const condemned = decided
       .map(([ref]) => ref)
-      .filter((ref) => unreferenced.has(ref) && isPastGrace(c, ref) && !already.has(ref));
-    if (referenced.length + condemned.length === 0) return { keep: { condemned: 0, undecided } };
+      .filter(
+        (ref) =>
+          unreferenced.has(ref) &&
+          isPastGrace(c, ref) &&
+          !already.has(ref) &&
+          nominatedReferrer(state, ref) === null,
+      );
+    if (referenced.length + condemned.length + doomed.length === 0) {
+      return { keep: { condemned: 0, undecided: undecided || lost.length > 0 } };
+    }
+    const next: RepositoryState = {
+      ...state,
+      candidates: withoutEntry(state.candidates, ...referenced, ...condemned),
+      condemned: [...state.condemned, ...condemned],
+    };
     return {
-      write: {
-        ...state,
-        candidates: withoutEntry(state.candidates, ...referenced, ...condemned),
-        condemned: [...state.condemned, ...condemned],
+      write: doomed.length === 0 ? next : withoutVersions(next, doomed),
+      result: {
+        condemned: condemned.length + doomed.length,
+        // The blobs of deleted referrers have become candidates only now.
+        undecided: undecided || lost.length > 0,
       },
-      result: { condemned: condemned.length, undecided },
     };
   });
 }
@@ -211,7 +272,7 @@ async function scan(
   if (state === null) return { outcome: "done", condemned: 0 };
   if (state.purge !== undefined) return { outcome: "purge", condemned: 0 };
   const candidates = Object.keys(state.candidates);
-  if (!candidates.some((ref) => isPastGrace(c, ref))) return { outcome: "done", condemned: 0 };
+  if (!candidates.some((ref) => isDue(c, state, ref))) return { outcome: "done", condemned: 0 };
 
   const loaded = await loadScan(c, state);
   let current: Scan = loaded ?? {
@@ -220,6 +281,8 @@ async function scan(
     after: null,
     // Young ones too: at the end, a candidate that is not in this list counts as referenced.
     unreferenced: candidates,
+    unowned: openSubjects(state),
+    links: [],
   };
   const pages = chunks(versionsAfter(state, current.after), page);
   for (const [i, versions] of pages.entries()) {
@@ -227,16 +290,18 @@ async function scan(
     const found = await mapLimit(c.concurrency, versions, async (version) => {
       const { gen } = entryOf(state.versions, version) ?? { gen: "" };
       const generation = await readGeneration(c, version, gen);
-      if (typeof generation !== "string") {
-        return [...objectsOf(generation), generationRef(version, gen)];
-      }
+      if (typeof generation !== "string") return generation;
       // Deleted since: that made its objects candidates again, with a later revision.
-      return (await isStillLive(c, version, gen)) ? null : [];
+      return (await isStillLive(c, version, gen)) ? "unreadable" : "deleted";
     });
-    if (found.includes(null)) return { outcome: "unreadable", condemned: 0 };
-    const referenced = new Set(found.flatMap((refs) => refs ?? []));
+    if (found.includes("unreadable")) return { outcome: "unreadable", condemned: 0 };
+    const read = found.filter((generation) => typeof generation !== "string");
+    const referenced = new Set(
+      read.flatMap((g) => [...objectsOf(g), generationRef(g.version, g.gen)]),
+    );
     current = {
       ...current,
+      ...withOwners(current, read),
       after: versions.at(-1) ?? null,
       unreferenced: current.unreferenced.filter((ref) => !referenced.has(ref)),
     };

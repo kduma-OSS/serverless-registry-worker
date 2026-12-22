@@ -106,14 +106,11 @@ describe("commitGeneration", () => {
   it("creates the state document of a new repository", async () => {
     const bucket = new MemoryBucket();
     await putBlob(bucket, ROOT, ID);
-    await commitGeneration(
-      context(bucket),
-      input("1.1", ID, [ROOT], { kind: "referrer", subject: `sha256:${LAYER.hex}` }),
-    );
+    await commitGeneration(context(bucket), input("1.1", ID, [ROOT]));
     expect(await stateOf(bucket)).toMatchObject({
       revision: 1,
       swept: 0,
-      versions: { "1.1": { kind: "referrer", subject: `sha256:${LAYER.hex}` } },
+      versions: { "1.1": { kind: "image", digest: `sha256:${ROOT.hex}` } },
     });
   });
 

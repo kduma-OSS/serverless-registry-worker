@@ -99,16 +99,19 @@ export function existing(live: LiveVersion & { version: string }, of: Blob): Exi
   };
 }
 
+/** Fields of a commit; the first `manifests` blobs (by default 1, the root) are manifests. */
+export type InputOptions = Partial<CommitInput> & { manifests?: number };
+
 /** The files of an image: its root manifest first, then its layers; uploaded by default. */
 export function input(
   version: string,
   id: string,
   blobs: readonly (Blob | [Blob, FileSource])[],
-  options: Partial<CommitInput> = {},
+  { manifests = 1, ...options }: InputOptions = {},
 ): CommitInput {
   const files = blobs.map((b, i) => {
     const [of, source] = Array.isArray(b) ? b : [b, { uploaded: true }];
-    const role: EntryRole = i === 0 ? "manifest" : "layer";
+    const role: EntryRole = i < manifests ? "manifest" : "layer";
     return { of, source, role, name: `sha256-${of.hex}` };
   });
   const [root] = files;
@@ -142,7 +145,7 @@ export async function publish(
   version: string,
   id: string,
   blobs: readonly Blob[],
-  options: Partial<CommitInput> = {},
+  options: InputOptions = {},
 ): Promise<LiveVersion & { version: string }> {
   for (const of of blobs) await putBlob(bucket, of, id);
   const live = await commitGeneration(
@@ -172,6 +175,30 @@ export async function patchState(
 
 export async function keysOf(bucket: R2Bucket, prefix = ""): Promise<string[]> {
   return (await bucket.list({ prefix })).objects.map((o) => o.key);
+}
+
+const referrerKey = (subject: string, version: string, gen: string) =>
+  `oci/index/acme__api/referrers/${subject.slice("sha256:".length)}/${version}/${gen}`;
+
+/** Live referrers whose subject no live version contains, by the stored manifests. */
+export async function ownerless(bucket: R2Bucket): Promise<string[]> {
+  const { versions } = await stateOf(bucket);
+  const owned = new Set<string>();
+  const referrers = new Map<string, { digests: string[]; subject: string }>();
+  for (const [version, { gen, subject }] of Object.entries(versions)) {
+    const stored = await bucket.get(`oci/pkg/acme__api/${version}/${gen}.json`);
+    const files = (await stored?.json<StoredGeneration>())?.files ?? [];
+    const digests = files.filter((f) => f.role === "manifest").map((f) => `sha256:${f.sha256}`);
+    if (subject === undefined) for (const digest of digests) owned.add(digest);
+    else referrers.set(version, { digests, subject });
+  }
+  for (let size = -1; size !== owned.size;) {
+    size = owned.size;
+    for (const { digests, subject } of referrers.values()) {
+      if (owned.has(subject)) for (const digest of digests) owned.add(digest);
+    }
+  }
+  return [...referrers].filter(([, { subject }]) => !owned.has(subject)).map(([v]) => v);
 }
 
 /**
@@ -207,6 +234,11 @@ export async function damage(bucket: R2Bucket): Promise<string[]> {
       const entry = await bucket.head(key);
       if (entry?.customMetadata?.object !== object) problems.push(`${version}: no ${role} entry`);
     }
+    if (live.subject !== undefined) {
+      const key = referrerKey(live.subject, version, live.gen);
+      const entry = await (await bucket.get(key))?.json<{ digest: string }>();
+      if (entry?.digest !== live.digest) problems.push(`${version}: no referrer entry`);
+    }
   }
   for (const [tag, { version }] of Object.entries(state.tags)) {
     if (!Object.hasOwn(state.versions, version)) problems.push(`${tag} points at no version`);
@@ -238,6 +270,10 @@ export async function untracked(
     staged.some((s) => (s === id && !finished.includes(id)) || isGenerationOf(id, s));
 
   const problems: string[] = [];
+  for (const version of await ownerless(bucket)) {
+    const nominated = generationRef(version, state.versions[version]?.gen ?? "");
+    if (!Object.hasOwn(state.candidates, nominated)) problems.push(`untracked referrer ${version}`);
+  }
   const stored = [
     ...(await keysOf(bucket, "oci/pkg/acme__api/")),
     ...(await keysOf(bucket, "oci/blobs/acme__api/")),
@@ -306,16 +342,21 @@ export async function leftovers(
   const c = context(bucket, "z", LATER);
   for (const upload of uploads) await recoverStaged(c, upload);
   let { outcome } = await collect(c, UNLIMITED);
-  // The first run may finish the scan of an earlier one, which could not decide everything.
-  if (outcome === "more") ({ outcome } = await collect(c, UNLIMITED));
+  // The first run may finish the scan of an earlier one, which could not decide everything, and
+  // the one that deletes a referrer leaves its blobs to the next.
+  for (let runs = 1; outcome === "more" && runs < 4; runs++) {
+    ({ outcome } = await collect(c, UNLIMITED));
+  }
   const problems = outcome === "done" ? await damage(bucket) : [`collection ended: ${outcome}`];
   const state = await stateOf(bucket);
   if (hasPendingWork(state)) problems.push("there is work left");
+  problems.push(...(await ownerless(bucket)).map((version) => `${version} has no owner`));
   // One scratch file may stay behind: it is valid for ever, and the next scan removes it.
   const wanted = new Set([STATE_KEY, SCRATCH_KEY]);
-  for (const [version, { gen }] of Object.entries(state.versions)) {
+  for (const [version, { gen, subject }] of Object.entries(state.versions)) {
     const key = `oci/pkg/acme__api/${version}/${gen}.json`;
     wanted.add(key);
+    if (subject !== undefined) wanted.add(referrerKey(subject, version, gen));
     const generation = await (await bucket.get(key))?.json<StoredGeneration>();
     for (const { name, sha256 } of generation?.files ?? []) {
       wanted.add(`oci/blobs/acme__api/${generation?.objects[name]}`);

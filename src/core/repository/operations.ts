@@ -18,6 +18,7 @@ import { rfc3339 } from "../time";
 import { type LoadedVersion, loadVersion, loadVersions, tagReader } from "../versions";
 import { hasManifests, readAvailableState } from "./availability";
 import { repositoryContext } from "./context";
+import { collect } from "./gc";
 import { isOwnKeyName } from "./keys";
 import { deleteVersion, removeTag, setTag, setYanked } from "./modify";
 import { settleRepositoryMeta } from "./meta";
@@ -94,22 +95,39 @@ export async function yankRepositoryVersion(
   return describeVersion(env, target, version, identity);
 }
 
+/** R2 operations after which a delete leaves the referrers of what it deleted to the cron. */
+export const CASCADE_BUDGET = 100;
+
 /**
  * Deletes a version, for a caller who may do it. What it alone referred to is left to garbage
- * collection, which the cron runs.
+ * collection, which the cron runs; only if referrers may have lost their last owner a first,
+ * limited run follows at once.
  */
 export async function deleteRepositoryVersion(
   env: RepositoryEnv,
   target: RepositoryTarget,
   version: string,
 ): Promise<void> {
-  const { c } = await open(env, target);
-  const { damaged } = await deleteVersion(c, { version, allows: checked });
+  const counted = countingBucket(env.R2_BUCKET);
+  const { c } = await open({ ...env, R2_BUCKET: counted.bucket }, target);
+  const { damaged, cascade } = await deleteVersion(c, { version, allows: checked });
   if (damaged) {
     console.error(
       `The manifest of ${target.adapter.eco}/${target.name} ${version} was missing or damaged: ` +
         "only a full scan (gc) finds the objects of the version.",
     );
+  }
+  if (cascade) {
+    const limit = counted.count() + CASCADE_BUDGET;
+    try {
+      await collect(c, { exhausted: () => counted.count() >= limit });
+    } catch (e) {
+      // Nobody can read them any more, and the cron goes on where this stopped.
+      console.error(
+        `The referrers of ${target.adapter.eco}/${target.name} ${version} were not all deleted:`,
+        e instanceof Error ? e.message : String(e),
+      );
+    }
   }
   await settleOrMark(env, c, { updated: rfc3339(target.now), touch: true }, target.publicUrl);
 }

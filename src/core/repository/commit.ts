@@ -17,6 +17,7 @@ import {
   type DigestHolder,
   isEntryRole,
   liveOf,
+  manifestDigests,
   mapLimit,
   objectsOf,
   type StoredGeneration,
@@ -33,6 +34,7 @@ import {
   parseObjectRef,
   uploadTime,
 } from "./keys";
+import { checkReferable, referrerRefs } from "./referrers";
 import {
   AmbiguousWriteError,
   checkNotPurging,
@@ -90,7 +92,10 @@ export interface CommitInput {
   readonly manifest: Manifest;
   readonly kind: VersionKind;
   readonly root: { readonly digest: string; readonly mediaType: string; readonly size: number };
-  /** Digest of the manifest a referrer refers to. */
+  /**
+   * Digest of the manifest a referrer refers to. It needs an owner (referrers.ts) for which
+   * {@link CommitInput.mayReference} holds.
+   */
   readonly subject?: string;
   /** By file name. */
   readonly mediaTypes: Readonly<Record<string, string>>;
@@ -98,7 +103,7 @@ export interface CommitInput {
   readonly sources: ReadonlyMap<string, FileSource>;
   /** Manual tags that point at the version afterwards. */
   readonly tags: readonly string[];
-  /** Whether a version is in the scope from which the caller may reuse blobs. */
+  /** Whether a version is in the publish scope, from which the caller may reuse blobs. */
   mayReference(version: string): boolean;
   /** Whether the caller may take a tag away from the version it points at now. */
   mayMoveTag(tag: string, holder: string): boolean;
@@ -167,6 +172,16 @@ function checkState(state: RepositoryState | null, input: CommitInput): void {
       "The repository was deleted after this upload began; start the publish again.",
     );
   }
+}
+
+/** The rules on the subject of a referrer, on every fresh state, too. */
+function checkReferrer(
+  c: RepoContext,
+  state: RepositoryState | null,
+  subject: string,
+  input: CommitInput,
+): Promise<void> {
+  return checkReferable(c, state, subject, (version) => input.mayReference(version));
 }
 
 /** Compares a stored object with the declaration of a file. */
@@ -261,7 +276,8 @@ async function withdraw(c: RepoContext, generation: StoredGeneration): Promise<v
 /**
  * Commits an upload and returns the live version. Repeating a commit that succeeded returns the
  * same version, whatever attempt of the upload published it. Errors: `version_exists`,
- * `tag_conflict`, `forbidden` (a tag's holder), `upload_incomplete`, `upload_mismatch`,
+ * `tag_conflict`, `forbidden` (a tag's holder, or the owners of a referrer's subject),
+ * `referrer_limit`, `upload_incomplete`, `upload_mismatch`,
  * `upload_stale` (start again from `init`), `rate_limited`. After an {@link AmbiguousWriteError}
  * or any other error the same commit can be repeated.
  */
@@ -284,6 +300,7 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
     throw new ValidationError("upload_stale", "This upload has expired; start the publish again.");
   }
   checkState(first, input);
+  if (input.subject !== undefined) await checkReferrer(c, first, input.subject, input);
 
   const chosen = await mapLimit(c.concurrency, files, (file) =>
     chooseObject(c, first, input, file),
@@ -318,6 +335,7 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
     const winner = committed(state, input);
     if (winner !== null) return { keep: winner };
     checkState(state, input);
+    if (input.subject !== undefined) await checkReferrer(c, state, input.subject, input);
     const base = state ?? emptyState(c.newId());
     const condemned = new Set(base.condemned);
     const needed = [...objects, generationRef(version, gen)];
@@ -336,7 +354,12 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
         versions: withEntry(base.versions, version, live),
         tags: withEntries(base.tags, input.tags, { version, digest: root.digest }),
         candidates: withEntries(
-          withoutEntry(base.candidates, ...needed),
+          // Referrers of its manifests that may have lost their last owner have one again.
+          withoutEntry(
+            base.candidates,
+            ...needed,
+            ...referrerRefs(base, manifestDigests(manifest)),
+          ),
           unused.filter((ref) => !condemned.has(ref)),
           nextRevision(state),
         ),

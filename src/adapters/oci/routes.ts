@@ -117,10 +117,14 @@ export function buildListing(names: string[], { route: { options } }: ListingCon
   return paged(`/${NATIVE_PREFIX}/_catalog`, names, page, (repositories) => ({ repositories }));
 }
 
-export function renderReferrers({
-  artifactType,
-}: RepositoryRoute & { view: "referrers" }): RawIndexBody {
-  const body = JSON.stringify({ schemaVersion: 2, mediaType: INDEX_TYPE, manifests: [] });
+export function renderReferrers(
+  { artifactType }: RepositoryRoute & { view: "referrers" },
+  descriptors: readonly Readonly<Record<string, unknown>>[],
+): RawIndexBody {
+  const manifests = descriptors.filter(
+    (d) => artifactType === undefined || d.artifactType === artifactType,
+  );
+  const body = JSON.stringify({ schemaVersion: 2, mediaType: INDEX_TYPE, manifests });
   const filtered: Record<string, string> =
     artifactType === undefined ? {} : { "oci-filters-applied": "artifactType" };
   return new RawIndexBody(body, INDEX_TYPE, 200, filtered);

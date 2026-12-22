@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ociAdapter } from "../../src/adapters/oci";
-import { checkTagName } from "../../src/adapters/oci/prepare";
+import { checkTagName, referrerDetails } from "../../src/adapters/oci/prepare";
 import type { PreparedPublish, PublishInit } from "../../src/adapters/types";
 import { ValidationError } from "../../src/core/errors";
 import {
@@ -24,7 +24,9 @@ import {
   OCI_MANIFEST,
   type OciBlob,
   type OciImage,
+  orasSbom,
   singleArch,
+  untaggedName,
 } from "../fixtures/oci/images";
 
 const HEX = "0".repeat(64);
@@ -426,16 +428,46 @@ describe("refused manifests", () => {
 });
 
 describe("referrers", () => {
-  it("are refused for now, in either form", async () => {
+  it("have a root manifest with a subject, and no version name or tag", async () => {
     const of = await artifact({ subject: descriptor(ROOT) });
-    for (const version of ["signature", `untagged-sha256-${of.root.hex}`]) {
-      expect(await refusal(initBody(of, version))).toContain("not supported");
-    }
     const list = await index([descriptor(ROOT)], SINGLE.blobs, { subject: descriptor(LAYER) });
-    expect(await refusal(initBody(list, "1.4.2"))).toContain("not supported");
+    for (const [referrer, subject] of [
+      [of, ROOT],
+      [list, LAYER],
+    ] as const) {
+      const prepared = await prepare(initBody(referrer, untaggedName(referrer)));
+      expect(prepared).toMatchObject({ kind: "referrer", subject: subject.digest, tags: [] });
+      expect(await refusal(initBody(referrer, "1.4.2"))).toContain(untaggedName(referrer));
+      const tagged = initBody(referrer, untaggedName(referrer), ["stable"]);
+      expect(await refusal(tagged)).toContain("cannot have manual tags");
+    }
+  });
+
+  it("are refused for now under the names of cosign", async () => {
     for (const suffix of ["sig", "att", "sbom"]) {
       expect(await refusal(initBody(SINGLE, `sha256-${HEX}.${suffix}`))).toContain("not supported");
     }
+  });
+
+  it("are not made by a platform manifest with a subject, like an attestation", async () => {
+    const prepared = await prepare(initBody(await buildx(10, true), "1.4.2"));
+    expect(prepared.kind).toBe("image");
+    expect(prepared.subject).toBeUndefined();
+  });
+
+  it("are described by their type, or that of the config, and their annotations", async () => {
+    const described = async (of: OciImage) =>
+      referrerDetails((await prepare(initBody(of, untaggedName(of)))).manifest);
+    expect(await described(await orasSbom(ROOT))).toEqual({
+      artifactType: "application/spdx+json",
+      annotations: { "org.opencontainers.image.created": "2026-12-20T10:13:00Z" },
+    });
+    const plain = await variant({ subject: descriptor(LAYER) });
+    expect(await described(plain)).toEqual({
+      artifactType: "application/vnd.oci.image.config.v1+json",
+    });
+    const list = await index([descriptor(ROOT)], SINGLE.blobs, { subject: descriptor(LAYER) });
+    expect(await described(list)).toEqual({});
   });
 });
 

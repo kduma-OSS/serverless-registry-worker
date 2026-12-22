@@ -40,7 +40,14 @@ import { errorResponse } from "./core/http";
 import { presignRead } from "./core/presign";
 import { repositoryContext } from "./core/repository/context";
 import { objectRefKey } from "./core/repository/keys";
-import { findBlob, findManifest, pullNames, readServedState, viewOf } from "./core/repository/read";
+import {
+  findBlob,
+  findManifest,
+  findReferrers,
+  pullNames,
+  readServedState,
+  viewOf,
+} from "./core/repository/read";
 import {
   publicIdentity,
   readPublicGrants,
@@ -374,15 +381,17 @@ async function serveRepository(
 ): Promise<Response> {
   const { repository: support } = adapter;
   if (support === undefined) throw notFound();
-  // The answer is the same whether or not the caller may read the subject, or it exists.
-  if (route.view === "referrers") return documentResponse(request, support.renderReferrers(route));
-
   const { name } = route;
-  if (!access.listable(name)) throw notFound();
   const c = repositoryContext(env.R2_BUCKET, adapter, name, now);
-  const state = await readServedState(c);
-  if (state === null) throw notFound();
-  const view = viewOf(c, support, state, (version) => access.allows(name, version));
+  const state = access.listable(name) ? await readServedState(c) : null;
+  const allows = (version: string) => access.allows(name, version);
+  const view = state === null ? null : viewOf(c, support, state, allows);
+  if (route.view === "referrers") {
+    // The answer does not tell whether the subject exists or the caller may not read it.
+    const found = view === null ? [] : await findReferrers(view, route.digest);
+    return documentResponse(request, support.renderReferrers(route, found));
+  }
+  if (view === null) throw notFound();
   if (route.view === "tags") {
     const names = pullNames(view);
     if (names === null) throw notFound();

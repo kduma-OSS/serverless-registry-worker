@@ -414,8 +414,11 @@ export interface PreparedPublish {
  * publishes them with `prepare` instead of {@link Adapter.parseManifest}.
  */
 export interface RepositorySupport {
-  /** How many files a version may have, and how many of them may be manifests. */
-  limits: { files: number; manifests: number };
+  /**
+   * How many files a version may have, how many of them may be manifests, and how many referrers
+   * one manifest may have.
+   */
+  limits: { files: number; manifests: number; referrers: number };
   /** Validates what the CLI sent in `init`; rejects with a `ValidationError`. */
   prepare(input: PublishInit): Promise<PreparedPublish>;
   /** Refuses a name that cannot be a manual tag with `invalid_request`. */
@@ -439,8 +442,15 @@ export interface RepositorySupport {
    * order. JSON, or a {@link RawIndexBody} for more headers.
    */
   renderTags(route: RepositoryRoute & { view: "tags" }, names: readonly string[]): unknown;
-  /** Body of a `referrers` route. No referrer can be published yet, so the list is empty. */
-  renderReferrers(route: RepositoryRoute & { view: "referrers" }): unknown;
+  /** Whether clients ask for a referrer by this version name; all others only have a digest. */
+  isReferrerName(version: string): boolean;
+  /** What the list of referrers says about one besides its digest, media type and size. */
+  referrerDetails(m: Manifest): Record<string, unknown>;
+  /** Body of a `referrers` route, from the descriptors of the referrers the caller may see. */
+  renderReferrers(
+    route: RepositoryRoute & { view: "referrers" },
+    descriptors: readonly Readonly<Record<string, unknown>>[],
+  ): unknown;
 }
 
 /** The content a version of a repository stands for, and whether its name still finds it. */

@@ -8,9 +8,15 @@
 import { placeholderAdapter } from "../placeholder";
 import type { Adapter } from "../types";
 import { finalizeResponse } from "./errors";
-import { MAX_FILES, MAX_MANIFESTS, rootFile } from "./graph";
+import { MAX_FILES, MAX_MANIFESTS, MAX_REFERRERS, rootFile } from "./graph";
 import { compileSubtreePattern } from "./name";
-import { checkTagName, platforms, preparePublish } from "./prepare";
+import {
+  checkTagName,
+  isReferrerName,
+  platforms,
+  preparePublish,
+  referrerDetails,
+} from "./prepare";
 import { buildListing, NATIVE_PREFIX, renderReferrers, renderTags, route } from "./routes";
 import { clientConfig, versionSnippets } from "./snippets";
 import { automaticTags, resolveAutomatic } from "./tags";
@@ -25,7 +31,7 @@ import {
 export const ociAdapter: Adapter = {
   ...placeholderAdapter("oci"),
   repository: {
-    limits: { files: MAX_FILES, manifests: MAX_MANIFESTS },
+    limits: { files: MAX_FILES, manifests: MAX_MANIFESTS, referrers: MAX_REFERRERS },
     prepare: preparePublish,
     checkTagName,
     resolveAutomatic,
@@ -34,6 +40,8 @@ export const ociAdapter: Adapter = {
     platforms,
     contentHeaders: (digest) => ({ "docker-content-digest": digest }),
     renderTags,
+    isReferrerName,
+    referrerDetails,
     renderReferrers,
   },
   nativePrefix: NATIVE_PREFIX,

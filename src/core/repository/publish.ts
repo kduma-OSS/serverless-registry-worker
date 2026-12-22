@@ -35,7 +35,8 @@ import { repositoryContext } from "./context";
 import { type DigestHolder, findDigest, mapLimit } from "./entries";
 import { blobKey } from "./keys";
 import { settleRepositoryMeta } from "./meta";
-import { entryOf, type RepoContext } from "./state";
+import { checkReferable } from "./referrers";
+import { checkNotPurging, entryOf, type RepoContext } from "./state";
 
 /** `StagingMeta.repository`: what `commit` needs besides the declaration. */
 interface StagedPublish extends Omit<PreparedPublish, "manifest"> {
@@ -85,11 +86,17 @@ export async function initRepository(
 ): Promise<InitResponse> {
   const { manifest, ...prepared } = await support.prepare(input);
   const { name, version, files } = manifest;
-  requireGrant(identity, adapter, manifest);
+  const { subject } = prepared;
+  // A referrer is authorised by the owners of its subject, not by its own name.
+  if (subject === undefined) requireGrant(identity, adapter, manifest);
   const inScope = publishScope(identity, adapter, name);
 
   const c = repositoryContext(env.R2_BUCKET, adapter, name, now);
   const state = await readAvailableState(c);
+  if (subject !== undefined) {
+    checkNotPurging(state);
+    await checkReferable(c, state, subject, inScope);
+  }
   checkPublishable(state, {
     version,
     tags: prepared.tags,
@@ -194,8 +201,8 @@ export async function commitRepository(
   publicUrl: string,
 ): Promise<CommitResponse> {
   const { name, version, files } = meta;
-  requireGrant(identity, adapter, meta);
   const { epoch, kind, tags, subject, root, mediaTypes, present, existing } = stagedPublish(meta);
+  if (subject === undefined) requireGrant(identity, adapter, meta);
   const manifest: Manifest = {
     eco: adapter.eco,
     name,

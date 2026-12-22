@@ -19,6 +19,7 @@ import {
   type ObjectRef,
   parseEntryKey,
   parseObjectRef,
+  referrerEntryKey,
 } from "./keys";
 import {
   entryOf,
@@ -80,9 +81,20 @@ export interface DigestEntry extends Record<string, string> {
   size: string;
 }
 
+/** An entry of either kind: `digests/…` has only metadata, `referrers/…` only a body. */
 export interface IndexEntry {
   key: string;
-  metadata: DigestEntry;
+  metadata?: DigestEntry;
+  body?: string;
+}
+
+/** How the list of referrers describes one of them. The kernel only stores and returns it. */
+export type ReferrerDescriptor = Readonly<Record<string, unknown>>;
+
+function descriptorOf(c: RepoContext, generation: StoredGeneration): ReferrerDescriptor {
+  const { digest, mediaType, size } = generation.root;
+  const details = c.adapter.repository?.referrerDetails(generation) ?? {};
+  return { mediaType, digest, size, ...details };
 }
 
 /** R2 deletes at most this many keys with one call. */
@@ -128,9 +140,14 @@ export function objectsOf(generation: StoredGeneration): ObjectRef[] {
   return [...new Set(Object.values(generation.objects))];
 }
 
-/** Every index entry of a generation, one per digest. */
+/** The digests of its manifests, the root included: what a referrer can have as its subject. */
+export function manifestDigests({ files }: Pick<StoredGeneration, "files">): string[] {
+  return files.filter(({ role }) => role === "manifest").map(({ sha256 }) => `sha256:${sha256}`);
+}
+
+/** Every index entry of a generation: one per digest, and for a referrer that of its subject. */
 export function entriesOf(c: RepoContext, generation: StoredGeneration): IndexEntry[] {
-  const { gen, version, files, objects, mediaTypes } = generation;
+  const { gen, version, files, objects, mediaTypes, kind, subject } = generation;
   const entries = new Map<string, IndexEntry>();
   for (const { name, sha256, role, size } of files) {
     const key = digestEntryKey(c.adapter.eco, c.name, sha256, version, gen);
@@ -141,6 +158,11 @@ export function entriesOf(c: RepoContext, generation: StoredGeneration): IndexEn
     }
     if (entries.has(key)) continue;
     entries.set(key, { key, metadata: { object, role, mediaType, size: String(size) } });
+  }
+  if (kind === "referrer" && subject !== undefined) {
+    const hex = subject.slice("sha256:".length);
+    const key = referrerEntryKey(c.adapter.eco, c.name, hex, version, gen);
+    entries.set(key, { key, body: JSON.stringify(descriptorOf(c, generation)) });
   }
   return [...entries.values()];
 }
@@ -222,8 +244,14 @@ export async function readGeneration(
  * nothing, unless it was damaged.
  */
 export async function writeEntries(c: RepoContext, generation: StoredGeneration): Promise<void> {
-  await mapLimit(c.concurrency, entriesOf(c, generation), ({ key, metadata }) =>
-    c.bucket.put(key, "", { customMetadata: metadata }),
+  await mapLimit(c.concurrency, entriesOf(c, generation), ({ key, metadata, body }) =>
+    c.bucket.put(
+      key,
+      body ?? "",
+      metadata === undefined
+        ? { httpMetadata: { contentType: "application/json" } }
+        : { customMetadata: metadata },
+    ),
   );
 }
 
@@ -295,6 +323,45 @@ export async function findInVersion(
   return entry === null ? null : holderOf(state, hex, entry);
 }
 
+/** The live versions that contain a digest, read page by page as far as the caller goes. */
+export async function* holdersOf(
+  c: RepoContext,
+  state: RepositoryState,
+  hex: string,
+): AsyncGenerator<DigestHolder> {
+  let cursor: string | undefined;
+  do {
+    const page: R2Objects = await c.bucket.list({
+      prefix: digestPrefix(c.adapter.eco, c.name, hex),
+      include: ["customMetadata"],
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    for (const entry of page.objects) {
+      const holder = holderOf(state, hex, entry);
+      if (holder !== null) yield holder;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
+}
+
+/** The descriptor of a live referrer; `null` when its index entry is missing or damaged. */
+export async function readDescriptor(
+  c: RepoContext,
+  version: string,
+  { gen, subject = "" }: LiveVersion,
+): Promise<ReferrerDescriptor | null> {
+  const hex = subject.slice("sha256:".length);
+  const object = await c.bucket.get(referrerEntryKey(c.adapter.eco, c.name, hex, version, gen));
+  if (object === null) return null;
+  const text = await object.text();
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null ? (value as ReferrerDescriptor) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Looks a digest up in the index: a holder among the live versions for which `readable` holds,
  * at which the search ends, and a holder among the others. Nothing may be told about `other` to
@@ -307,20 +374,9 @@ export async function findDigest(
   readable: (version: string, role: EntryRole) => boolean,
 ): Promise<{ readable: DigestHolder | null; other: DigestHolder | null }> {
   let other: DigestHolder | null = null;
-  let cursor: string | undefined;
-  do {
-    const page: R2Objects = await c.bucket.list({
-      prefix: digestPrefix(c.adapter.eco, c.name, hex),
-      include: ["customMetadata"],
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    for (const entry of page.objects) {
-      const holder = holderOf(state, hex, entry);
-      if (holder === null) continue;
-      if (readable(holder.via.version, holder.role)) return { readable: holder, other };
-      other ??= holder;
-    }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor !== undefined);
+  for await (const holder of holdersOf(c, state, hex)) {
+    if (readable(holder.via.version, holder.role)) return { readable: holder, other };
+    other ??= holder;
+  }
   return { readable: null, other };
 }
