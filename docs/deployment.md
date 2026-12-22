@@ -119,16 +119,16 @@ ignored by git), fill in the values and run `npm run dev`. `.dev.vars` is read o
 Everything comes from [`wrangler.jsonc`](../wrangler.jsonc). Its bindings carry no IDs:
 Wrangler creates the resources on the first deploy and finds them by name afterwards.
 
-| What                            | Name                                          | Used for                                                                                                                                                                  |
-| ------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worker                          | `serverless-registry`                         | the registry: native protocols, `/api/v1`, the home page and the panel                                                                                                    |
-| KV namespace, binding `AUTH`    | created by Wrangler                           | credentials, the `gh-repo:` index, the package groups (`pkg-groups`), the public grants (`public-access`, `public-repositories`), `schema_version` and short-lived caches |
-| R2 bucket, binding `R2_BUCKET`  | `serverless-registry`                         | package files, version manifests, generated indexes, staging of uploads                                                                                                   |
-| Static assets, binding `ASSETS` | `./public`                                    | the panel's stylesheet, script and icon                                                                                                                                   |
-| Cron trigger                    | `0 * * * *`                                   | hourly cleanup: uploads that were never committed (after 24 hours) and expired secrets                                                                                    |
-| `keep_vars: true`, no `vars`    | see [section 4](#where-settings-live)         | deploys keep the variables set in the dashboard; the defaults live in code                                                                                                |
-| Observability                   | enabled                                       | Workers Logs in the dashboard                                                                                                                                             |
-| `workers.dev` route             | `serverless-registry.<subdomain>.workers.dev` | the address until you add a custom domain                                                                                                                                 |
+| What                            | Name                                          | Used for                                                                                                                                                                                            |
+| ------------------------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker                          | `serverless-registry`                         | the registry: native protocols, `/api/v1`, the home page and the panel                                                                                                                              |
+| KV namespace, binding `AUTH`    | created by Wrangler                           | credentials, the `gh-repo:` index, the package groups (`pkg-groups`), the public grants (`public-access`, `public-repositories`), `schema_version` and short-lived caches                           |
+| R2 bucket, binding `R2_BUCKET`  | `serverless-registry`                         | package files, version manifests, generated indexes, staging of uploads; for the OCI module also the image blobs and one state document per repository                                              |
+| Static assets, binding `ASSETS` | `./public`                                    | the panel's stylesheet, script and icon                                                                                                                                                             |
+| Cron trigger                    | `0 * * * *`                                   | hourly cleanup: uploads that were never committed (after 24 hours) and expired secrets; for the OCI module also garbage collection of image blobs and, when enabled, retention of untagged versions |
+| `keep_vars: true`, no `vars`    | see [section 4](#where-settings-live)         | deploys keep the variables set in the dashboard; the defaults live in code                                                                                                                          |
+| Observability                   | enabled                                       | Workers Logs in the dashboard                                                                                                                                                                       |
+| `workers.dev` route             | `serverless-registry.<subdomain>.workers.dev` | the address until you add a custom domain                                                                                                                                                           |
 
 What is **not** provisioned, because it is specific to your installation, are the settings in
 the next section.
@@ -229,17 +229,18 @@ setting as _Set_, _Missing_ or _Default_ (never the value of a secret), shows th
 as set in the dashboard and, for one that is not set, the default the Worker uses, marked
 "(default)".
 
-| Variable                         | Default                                        | Effect                                                                                                                                            |
-| -------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `R2_BUCKET_NAME`                 | `serverless-registry`                          | bucket name in presigned URLs; must equal `bucket_name` of the `R2_BUCKET` binding                                                                |
-| `ECOSYSTEMS`                     | `composer,npm,cargo,generic,nuget,swift,maven` | enabled ecosystems; a disabled one answers `404` everywhere and disappears from listings and the panel                                            |
-| `MAX_UPLOAD_BYTES`               | `536870912` (512 MiB)                          | largest accepted file of a version                                                                                                                |
-| `APPEND_WINDOW_HOURS`            | `24`                                           | how long after publishing files may still be appended to a generic version                                                                        |
-| `TOKEN_PREFIX`                   | empty                                          | a fixed prefix such as `srg_` in front of every issued token, so leaked tokens can be found with grep; existing tokens keep working               |
-| `LOGIN_TOKEN_EXTENDED_TTL_HOURS` | `24`                                           | how long a pull token lasts when it is approved with "extended validity" (1 to 720); otherwise a pull token lasts one hour                        |
-| `MAX_PUBLISH_SCOPES`             | `20`                                           | most package versions one publish login token can approve (1 to 100); the approval link carries them too, so it is also capped at 8000 characters |
-| `CHECK_UPDATES`                  | `true`                                         | the Settings page compares the running version with the latest release on GitHub (once a day)                                                     |
-| `SHOW_VERSION`                   | `true`                                         | `false` hides the version in the page footer from visitors who are not signed in (see below)                                                      |
+| Variable                         | Default                                            | Effect                                                                                                                                                                                            |
+| -------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `R2_BUCKET_NAME`                 | `serverless-registry`                              | bucket name in presigned URLs; must equal `bucket_name` of the `R2_BUCKET` binding                                                                                                                |
+| `ECOSYSTEMS`                     | `composer,npm,cargo,generic,nuget,swift,maven,oci` | enabled ecosystems; a disabled one answers `404` everywhere and disappears from listings and the panel (`oci`: see [Docker and OCI images](#docker-and-oci-images))                               |
+| `MAX_UPLOAD_BYTES`               | `536870912` (512 MiB)                              | largest accepted file of a version                                                                                                                                                                |
+| `APPEND_WINDOW_HOURS`            | `24`                                               | how long after publishing files may still be appended to a generic version                                                                                                                        |
+| `OCI_UNTAGGED_RETENTION_DAYS`    | unset (off)                                        | when set to a number of days, the hourly cron deletes untagged OCI versions older than that (see [Docker and OCI images](#docker-and-oci-images)); named versions are never removed automatically |
+| `TOKEN_PREFIX`                   | empty                                              | a fixed prefix such as `srg_` in front of every issued token, so leaked tokens can be found with grep; existing tokens keep working                                                               |
+| `LOGIN_TOKEN_EXTENDED_TTL_HOURS` | `24`                                               | how long a pull token lasts when it is approved with "extended validity" (1 to 720); otherwise a pull token lasts one hour                                                                        |
+| `MAX_PUBLISH_SCOPES`             | `20`                                               | most package versions one publish login token can approve (1 to 100); the approval link carries them too, so it is also capped at 8000 characters                                                 |
+| `CHECK_UPDATES`                  | `true`                                             | the Settings page compares the running version with the latest release on GitHub (once a day)                                                                                                     |
+| `SHOW_VERSION`                   | `true`                                             | `false` hides the version in the page footer from visitors who are not signed in (see below)                                                                                                      |
 
 A value set in the dashboard stays in place across deploys and updates. Do not add a `vars`
 block to `wrangler.jsonc` for this: Wrangler re-applies every value in `vars` on each deploy,
@@ -358,6 +359,13 @@ For Maven, enter `*` in both **Package** and **Versions** to grant all packages 
 (`maven:*:*` in text). To limit this to one group, use `com.acme:*` as the package. To grant
 only its subgroups, including nested ones, use `com.acme.*:*`. In text, always include the
 version for that pattern, for example `maven:com.acme.*:*:1.*` for stable 1.x releases.
+
+For OCI, the package is the repository name. `acme/*` covers the repositories directly below
+`acme/` (`acme/api`, not `acme/team/api`); `acme/**` covers every repository below `acme/` at
+any depth (`oci:acme/**:1.*` in text). The version rules apply to version names that look like
+versions (`1.4.2`, `v1.4.2`, `1.4.2-rc.1`); any other name (`2026-12-20`, `main-abc123`) is
+covered only by `*` or by an exact rule such as `=main-abc123`. Tags are not granted
+separately: a tag can be pulled when the version it points at is granted.
 
 ### A publish credential for GitHub Actions (OIDC, no secret)
 
@@ -550,6 +558,152 @@ sreg composer publish
 
 The version appears on the admin's **Packages** page and, for credentials whose grants cover
 it, in the consumer view.
+
+### Docker and OCI images
+
+> **Status: specified, not implemented.** This subsection and the other OCI notes in this
+> guide describe the approved design of the OCI module (Docker images, Helm OCI charts, OCI
+> artifacts). No released Worker or `sreg` contains it yet. This note is removed when the
+> module ships. The design is in the [specification](spec.md) ("OCI module"), the protocol in
+> the [API contract](api.md#14-oci-registry-v2).
+
+The OCI module turns the registry into a private registry for container images, Helm charts
+stored as OCI artifacts and other OCI artifacts, with their signatures, SBOMs and
+attestations. Images are **published with `sreg oci publish`** and **pulled with the usual
+clients** (docker, containerd and Kubernetes, podman, Helm, ORAS, cosign) from
+`packages.example.com/<repository>`. There is no `docker push`.
+
+> **Tested only on a paid Workers plan.** The OCI module was **not tested on Workers Free**.
+> The measured CPU time of a publish `init` with 128 files was 41 ms, above the 10 ms of CPU
+> the free plan allows per request, so expect it not to work there. Use Workers Paid for an
+> installation that enables `oci` ([section 8](#8-cloudflare-free-plan-limits)).
+
+**Enabling it.** Ecosystems are enabled with the `ECOSYSTEMS` variable
+([Optional variables](#optional-variables)). Once the module ships, `oci` is part of the
+default list, so an installation that never set `ECOSYSTEMS` has it enabled after the update.
+An installation that set `ECOSYSTEMS` itself must add `oci` to its list; to keep the module
+off, set `ECOSYSTEMS` to a list without it. While `oci` is disabled, `/v2/` answers `404` and
+nothing in the panel mentions images. OCI clients talk to the root of the host (`/v2/`), so
+the registry must be reachable under a host name of its own, the custom domain or the
+`workers.dev` address, not under a path prefix.
+
+**Versions and tags.** A published version is immutable, like everywhere in the registry:
+`acme/api:1.4.2` always names the same image. On top of the versions:
+
+- automatic tags `1`, `1.4` and `latest` (and `v1`, `v1.4` for `v`-prefixed versions) always
+  point at the highest stable version, **among the versions the credential may read**; when
+  there is none, the tag does not exist. A credential granted only `1.*` therefore gets the
+  newest 1.x as `latest`;
+- manual tags (`stable`, `prod`) are moved with `sreg oci publish --tag`, `sreg oci tag` and
+  `sreg oci untag`, by a credential whose `publish` grants cover both the old and the new
+  target;
+- to roll back, yank the bad version: tags skip it, and deployments pinned to its digest keep
+  working.
+
+**Credentials.** A consumer needs a `read` credential with an `oci` grant, for example `oci` /
+`acme/**` / `*` (every repository below `acme/`), a publisher a `publish` credential with a
+grant for what it releases ([Version rules in grants](#version-rules-in-grants)). The token is
+`<project>:<secret>`: OCI clients take the project as the user name and the secret as the
+password.
+
+**Publish** from a pipeline, for example an image built by Docker Buildx into an OCI layout:
+
+```sh
+export REGISTRY_URL=https://packages.example.com
+export REGISTRY_TOKEN='ci-acme-api:…'
+docker buildx build --output type=oci,dest=image.tar .
+sreg oci publish image.tar acme/api:1.4.2
+```
+
+`sreg` uploads only the layers the repository does not have yet within what the credential may
+publish, and never recompresses anything, so the digests of the build are the digests in the
+registry. It also publishes from another registry (`--from-registry`, with the image's
+signatures and attestations) and Helm charts (`--chart`). An archive written by a classic
+`docker save` (uncompressed layers) is refused with a hint. One layer is one file: a layer
+larger than `MAX_UPLOAD_BYTES` (512 MiB by default) needs that variable raised.
+
+**Pull.** Pass the secret on standard input, not on the command line:
+
+```sh
+# docker
+printf '%s' "$REGISTRY_SECRET" | docker login packages.example.com --username shop-frontend --password-stdin
+docker pull packages.example.com/acme/api:1.4.2
+
+# podman
+printf '%s' "$REGISTRY_SECRET" | podman login packages.example.com --username shop-frontend --password-stdin
+podman pull packages.example.com/acme/api:1.4.2
+
+# Helm (charts stored as OCI artifacts)
+printf '%s' "$REGISTRY_SECRET" | helm registry login packages.example.com --username shop-frontend --password-stdin
+helm pull oci://packages.example.com/acme/charts/api --version 1.4.2
+
+# ORAS
+printf '%s' "$REGISTRY_SECRET" | oras login packages.example.com --username shop-frontend --password-stdin
+oras pull packages.example.com/acme/tool:1.0.0
+oras discover packages.example.com/acme/api:1.4.2
+
+# cosign (uses the credentials stored by docker login)
+cosign verify --key cosign.pub packages.example.com/acme/api:1.4.2
+```
+
+Kubernetes pulls with an `imagePullSecret`:
+
+```sh
+kubectl create secret docker-registry registry-pull \
+  --docker-server=packages.example.com \
+  --docker-username=shop-frontend \
+  --docker-password="$REGISTRY_SECRET"
+```
+
+```yaml
+spec:
+  imagePullSecrets:
+    - name: registry-pull
+  containers:
+    - name: api
+      image: packages.example.com/acme/api:1.4.2
+```
+
+`shop-frontend` is the project of the `read` credential and `REGISTRY_SECRET` the part of its
+token after the `:`. The panel shows the same snippets with the host and repository filled
+in. The registry answers a missing credential with a Basic challenge only; it does not
+implement the Docker token service.
+
+**Public images.** The `/public/…` entry point cannot serve OCI clients, because they always
+request `/v2/` at the root of a host. To let anyone pull selected images without a login,
+create a [public registry on a domain of its own](#public-registries-on-other-domains) and add
+`oci` grants to it: `docker pull public.example.com/acme/api:1.4.2` then works anonymously.
+
+**Throughput.** Every commit and every tag change of a repository writes one small state
+document, and R2 accepts about one write per second to the same object. A repository therefore
+takes **about one commit or tag change per second**; `sreg` waits and retries on its own.
+Different repositories do not affect each other. A pipeline that publishes many images of one
+repository at once (a matrix of variants) is slowed down, not broken. One publish may hold at
+most 512 blobs and 64 manifests.
+
+**Storage and cleanup.** The layers of a repository are shared by its versions and are never
+shared across repositories. Deleting a version does not delete its layers at once: the hourly
+cron collects the objects that no version references any more, not earlier than 24 hours after
+their upload, and it also collects what interrupted or abandoned uploads left behind and
+finishes or rolls back a commit that was interrupted. Each run works within a budget, so a
+large cleanup is spread over several hours; nothing is forgotten in between. An admin can scan
+one repository completely with `sreg oci gc` (`--dry-run` to see what it would do).
+
+**Retention of untagged versions.** Publishing only a manual tag (`sreg oci publish image.tar
+acme/api:edge`), and every signature or SBOM, creates an untagged version. They are kept until
+somebody removes them:
+
+- by hand: `sreg oci prune` (`--dry-run` first) deletes the untagged versions of a repository
+  that are older than the retention period, have no manual tag and are not a signature, SBOM
+  or attestation of an image that still exists;
+- automatically: set `OCI_UNTAGGED_RETENTION_DAYS` (for example `30`) and the hourly cron does
+  the same for every repository, within a budget. The variable is unset by default, which
+  turns automatic retention off.
+
+Named versions (`1.4.2`, `main-abc123`) are never removed automatically.
+
+**Backups.** The image content lives outside the `pkg/` prefixes: see
+[Backups](#9-backups) before you rely on an existing backup job.
 
 ## 7. Updating
 
@@ -866,18 +1020,19 @@ node scripts/bump-version.mjs --current           # the current version
 The registry is designed to run on the free plan for a small team. These are the limits that
 matter (as of this release; check Cloudflare's current pricing pages):
 
-| Resource              | Free plan                                            | What uses it                                                                                         |
-| --------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| **Worker requests**   | **100,000 a day**                                    | every request that reaches the Worker (below); this is the limit you reach first                     |
-| KV reads              | 100,000 a day                                        | credential lookups, mostly absorbed by a 60-second cache in each Worker isolate                      |
-| KV writes and deletes | 1,000 a day each                                     | credential changes in the panel, the hourly cleanup and migrations (below)                           |
-| KV list operations    | 1,000 a day                                          | listing credentials (panel, API, last-admin checks, hourly cleanup, migrations), the first-run check |
-| R2                    | 10 GB, 1 million writes and 10 million reads a month | uploads, downloads and index rebuilds; egress is free                                                |
-| CPU time              | 10 ms per request                                    | signature checks and index building; ample for metadata requests                                     |
+| Resource              | Free plan                                            | What uses it                                                                                            |
+| --------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **Worker requests**   | **100,000 a day**                                    | every request that reaches the Worker (below); this is the limit you reach first                        |
+| KV reads              | 100,000 a day                                        | credential lookups, mostly absorbed by a 60-second cache in each Worker isolate                         |
+| KV writes and deletes | 1,000 a day each                                     | credential changes in the panel, the hourly cleanup and migrations (below)                              |
+| KV list operations    | 1,000 a day                                          | listing credentials (panel, API, last-admin checks, hourly cleanup, migrations), the first-run check    |
+| R2                    | 10 GB, 1 million writes and 10 million reads a month | uploads, downloads and index rebuilds; egress is free                                                   |
+| CPU time              | 10 ms per request                                    | signature checks and index building; ample for metadata requests, not for publishing OCI images (below) |
 
 **What counts against the 100,000 requests a day.** Every metadata request of a package
 manager (Composer's `packages.json` and one `p2` file per package, npm's packument per package,
-one cargo index file per crate, the NuGet, Swift, Maven and generic feeds), every download
+one cargo index file per crate, the NuGet, Swift, Maven and generic feeds, and for an OCI
+image pull the tag list or manifest requests plus one request per manifest and per layer), every download
 (the Worker answers with a redirect to R2, so each download is one Worker request plus one R2
 read), every `/api/v1` call (a publish is two: `init` and `commit`) and every panel page or
 form. Not counted: the transfers to and from R2 themselves, the panel's static files, and
@@ -910,6 +1065,12 @@ seconds of CPU per request). Nothing in the registry changes; it is a billing se
 account (the **Workers plans** page of the dashboard). Paid is also the answer if commits of very large
 files with extra digests (Maven's SHA-1 and MD5) fail with a CPU-time error on the free plan.
 
+**The OCI module is the exception.** It was tested only on a paid Workers plan and **not on
+Workers Free**. The measured CPU time of a publish `init` with 128 files was 41 ms, above the
+10 ms the free plan allows per request, so expect the OCI module not to work on Workers Free;
+plan for Workers Paid if you enable `oci` (see
+[Docker and OCI images](#docker-and-oci-images)). The other ecosystems are not affected.
+
 **D1.** The registry does not use D1. Moving credentials from KV to D1 (whose free plan allows
 5 million row reads and 100,000 row writes a day) has been considered and is not planned; it
 would only become worthwhile if the registry needed queries such as search or reports.
@@ -924,7 +1085,22 @@ are transient (the hourly cleanup consumes them) and need no backup. **The manif
 durable data contract** – future releases may change index formats, but they will always read
 the manifests.
 
-- **Back up the bucket**, at least the `*/pkg/` prefixes, with any S3 tool and a read-only R2
+**The OCI module stores durable data outside `pkg/`.** An OCI version under `oci/pkg/` is only
+its `manifest.json`; the image content is shared by the versions of a repository and lives
+elsewhere:
+
+| Prefix       | Contents                                                                            | Back up                                           |
+| ------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `oci/pkg/`   | the version manifests                                                               | yes                                               |
+| `oci/blobs/` | every image manifest, config and layer, one object per upload                       | **yes – a `pkg`-only backup loses every image**   |
+| `oci/state/` | one state document per repository: the manual tags and the garbage-collection lists | **yes – it cannot be rebuilt from the manifests** |
+| `oci/index/` | the index of each repository                                                        | no, rebuilt by **Reindex**                        |
+
+Without `oci/state/` a restored repository has lost its manual tags (`stable`, `prod`, …);
+versions and automatic tags (`latest`, `1`, `1.4`) come back with a reindex.
+
+- **Back up the bucket**, at least the `*/pkg/` prefixes and, with the OCI module, `oci/blobs/`
+  and `oci/state/`, with any S3 tool and a read-only R2
   API token for the bucket, e.g. with [rclone](https://rclone.org/s3/#cloudflare-r2):
 
   ```sh
@@ -978,6 +1154,22 @@ the manifests.
   `POST /api/v1/packages/<eco>/<name>/reindex` with an admin token for every package listed by
   `GET /api/v1/packages`). Reindex rebuilds the package's indexes from its manifests; a
   missing `_meta/packages.json` is rebuilt by the migrations as above.
+
+- **Restore OCI repositories** by copying `oci/pkg/`, `oci/blobs/` and `oci/state/` back
+  together, then running **Reindex** for each repository. Two rules:
+  - **Keep the objects byte-identical and under the same keys.** A version manifest records
+    the exact object of every blob (`oci/blobs/<repository>/sha256/<hex>/<upload id>`), and
+    clients verify every blob against its digest. Do not let the tool recompress, transform
+    or rename anything.
+  - **Stored checksums may be lost; that is handled.** R2 keeps the SHA-256 of an object that
+    was uploaded through the registry, and the registry relies on it. Many S3 tools restore an
+    object without that checksum. The Worker then reads and hashes such an object itself the
+    first time a version references it (measured: 50 MiB in 0.6 s), and refuses it when the
+    bytes do not match the digest in its key. Nothing has to be done by hand, but the first
+    publish that reuses a large restored layer takes longer.
+
+  After the restore, pull one image by tag and one by digest, and publish a rebuilt image:
+  only its changed layers should be uploaded.
 
 ### Backfill Composer archive checksums
 
@@ -1129,6 +1321,12 @@ through a release of the action; a pinned `sreg-version` or full release tag mus
 `sreg version --registry <url>` shows the registry's version and the minimum client version
 it accepts.
 
+With the OCI module there is a second case: the OCI commands and endpoints need the first
+`sreg` release with OCI support, and an older `sreg` gets `426` on them even though it is
+above the general minimum (the message names the release that is needed). For such a client
+the registry also leaves `oci` packages and grants out of `whoami` and the package list, so
+that it keeps working for the other ecosystems.
+
 ### The update check shows nothing or fails
 
 Unless `CHECK_UPDATES` is set to `false`, the Settings page asks `https://api.github.com` for
@@ -1147,6 +1345,19 @@ and lists the error of each attempt. Set
 ### Other errors
 
 - `413 payload_too_large` when publishing: a file is larger than `MAX_UPLOAD_BYTES`.
+- `docker push` (or `helm push`) fails with `405` and `UNSUPPORTED`: the registry accepts
+  images only through `sreg oci publish` (see [Docker and OCI images](#docker-and-oci-images)).
+- `docker login` or `docker pull` asks for credentials again and again: the login is the
+  project name and the password is the part of the token after the `:`; the credential needs
+  the `read` role and an `oci` grant for the repository. A repository or tag outside the
+  grants answers `404`, like one that does not exist.
+- `latest` (or `1`, `1.4`) points at a different image for two consumers: automatic tags are
+  computed among the versions each credential may read. This is intended; pull by version or
+  by digest when everybody must get the same image.
+- `429 rate_limited` or `409 upload_stale` when publishing OCI images: a repository takes
+  about one commit or tag change per second, and a commit can lose a race with garbage
+  collection. `sreg` retries both on its own; spread parallel jobs that publish to the same
+  repository if it happens often.
 - `409 version_exists`: versions are immutable. Publish a new version, or pass
   `--skip-existing` (the action's default) to make re-runs succeed.
 - `500` "Data migration failed; try again later.": a migration threw (usually a temporary KV

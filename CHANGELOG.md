@@ -8,6 +8,13 @@ out breaking changes and changes that require a data migration in their own sect
 
 ## [Unreleased]
 
+### Changed
+
+- The specification, the API contract and the deployment guide now specify the OCI module
+  (ecosystem `oci`: Docker and OCI images, Helm charts, referrers, the `/v2/` read protocol,
+  tag, `gc` and `prune` endpoints). The module is specified, not implemented: this release
+  does not serve `/v2/` and rejects `oci`.
+
 ## [0.6.2] - 2026-12-17
 
 ### Added
