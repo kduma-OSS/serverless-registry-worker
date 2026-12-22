@@ -22,7 +22,7 @@ import { publishScope, requireGrant } from "../publishGrant";
 import { writeRepairMarker } from "../settle";
 import { type StagingMeta, writeStagingMeta, writeStagingResult } from "../storage";
 import { rfc3339 } from "../time";
-import { newUploadId, UPLOAD_TTL_SECONDS } from "../upload";
+import { newUploadId, REPOSITORY_UPLOAD_TTL_SECONDS } from "../upload";
 import { ensureState, readAvailableState } from "./availability";
 import {
   checkPublishable,
@@ -121,7 +121,7 @@ export async function initRepository(
   const present = choices.filter((choice) => choice.present).map((choice) => choice.name);
 
   const uploadId = newUploadId(now);
-  const expires = rfc3339(new Date(now.getTime() + UPLOAD_TTL_SECONDS * 1000));
+  const expires = rfc3339(new Date(now.getTime() + REPOSITORY_UPLOAD_TTL_SECONDS * 1000));
   const staged: StagedPublish = {
     ...prepared,
     epoch,
@@ -158,7 +158,7 @@ export async function initRepository(
           key: blobKey(adapter.eco, name, file.sha256, uploadId),
           contentLength: file.size,
           sha256Base64: sha256HexToBase64(file.sha256),
-          expiresSeconds: UPLOAD_TTL_SECONDS,
+          expiresSeconds: REPOSITORY_UPLOAD_TTL_SECONDS,
           now,
         });
         return { name: file.name, putUrl: signed.url, headers: signed.headers };

@@ -55,7 +55,8 @@ import {
 
 /**
  * How long after its `init` an upload can be committed: one hour less than the age at which the
- * cron recovers it. No version can lose a blob if a commit is still running at that point, but
+ * cron recovers it, and long after its last upload can have started (upload.ts, which explains
+ * how these times depend on each other). No version can lose a blob if a commit is still running at that point, but
  * what a commit writes after its upload was recovered, and does not live to remove, would be
  * garbage that nothing knows of.
  */

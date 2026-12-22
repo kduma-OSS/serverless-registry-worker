@@ -7,11 +7,14 @@ import {
   STAGING_MAX_AGE_MS,
 } from "../../../src/core/cron";
 import { rebuildPackagesMeta } from "../../../src/core/packagesMeta";
+import { COMMIT_WINDOW_MS } from "../../../src/core/repository/commit";
+import { GRACE_MS } from "../../../src/core/repository/gc";
 import { REPOSITORY_CURSOR_KEY } from "../../../src/core/repository/keys";
 import { deleteVersion } from "../../../src/core/repository/modify";
 import { beginPurge } from "../../../src/core/repository/purge";
 import { recoverUpload } from "../../../src/core/repository/recover";
 import { readPackagesMeta, stagingMetaKey, writeStagingMeta } from "../../../src/core/storage";
+import { REPOSITORY_UPLOAD_TTL_SECONDS } from "../../../src/core/upload";
 import {
   blob,
   type Blob,
@@ -78,6 +81,15 @@ async function withWork(name: string): Promise<string> {
   await env.R2_BUCKET.put(key, ROOT.text);
   return key;
 }
+
+it("the times of an upload follow each other in the only order that is safe", () => {
+  const urls = REPOSITORY_UPLOAD_TTL_SECONDS * 1000;
+  // What SigV4 allows a presigned URL.
+  expect(urls).toBeLessThan(7 * 24 * HOUR);
+  expect(urls).toBeLessThan(COMMIT_WINDOW_MS);
+  expect(COMMIT_WINDOW_MS).toBeLessThan(STAGING_MAX_AGE_MS);
+  expect(STAGING_MAX_AGE_MS).toBeLessThanOrEqual(GRACE_MS);
+});
 
 describe("cleanup of stale uploads to a repository", () => {
   it("records the blobs, removes the staging record and collects, in this order", async () => {

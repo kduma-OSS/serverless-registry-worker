@@ -1830,7 +1830,7 @@ Response `200`:
 | Field      | Type     | Description                                                                                                                    |
 | ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `uploadId` | string   | opaque identifier, `[A-Za-z0-9_-]{16,64}`; pass it to `commit`                                                                 |
-| `expires`  | string   | when every `putUrl` of this upload stops working (10 minutes after `init`)                                                     |
+| `expires`  | string   | when every `putUrl` of this upload stops working: 10 minutes after `init`, for `oci` 12 hours                                  |
 | `uploads`  | object[] | one entry per file of the request, in the same order (for `oci`: per file that is not in `present`)                            |
 | `present`  | string[] | `oci` only, always present there: the names of the declared files that need no upload (below); absent for the other ecosystems |
 
@@ -1853,7 +1853,7 @@ For **oci** the response to the example above is:
 ```json
 {
   "uploadId": "01JBX9T6Q4ZK3M8N2P5R7S9V0W",
-  "expires": "2026-10-28T10:22:00Z",
+  "expires": "2026-10-28T22:12:00Z",
   "present": ["sha256-dac1d7cfa95021764849fd102524e141488c5e3a90f861dbb5a12d9ac8584f85"],
   "uploads": [
     {
@@ -1892,7 +1892,9 @@ state document is written too often) and `503 repository_unavailable`.
 
 A pending `init` reserves neither the version nor the file names: two uploads of the same
 version may coexist, and `commit` checks the rules again (6.5). Uncommitted uploads are deleted
-by the hourly cron after 24 hours. An `oci` upload has to be committed within 23 hours. The first
+by the hourly cron after 24 hours. For `oci` a `PUT` has to start within 12 hours of `init` (one
+that has started may finish later) and the upload has to be committed within 23 hours; until then
+neither the cron nor garbage collection touches it. The first
 `init` of an `oci` repository creates its state document. `--dry-run` stops after this call.
 
 #### 6.4.1 Appending files to an existing version
@@ -2082,6 +2084,11 @@ under `/v2/`: `…/manifests/sha256:<hex>` for a `manifest` file and `…/blobs/
 - `409 tag_conflict`, `409 referrer_limit`, `403 forbidden` (the tags or the owners of the
   subject are no longer within the `publish` grants or scopes): the rules of 6.4, checked
   again at commit time.
+
+The upload of a large image can outlast the token that `init` was called with (a publish login
+token lives 15 minutes, 2.6, a GitHub Actions token less). `commit` accepts any valid token of the
+same project that covers the version, so the client gets a new one and commits the same
+`uploadId`.
 
 A repeated `commit` with the same `uploadId` returns the same `201` body, as for every
 ecosystem. A commit that stopped before step 3 can
@@ -3371,6 +3378,7 @@ Every publish follows these steps:
 `sreg oci publish` follows the same steps with these differences:
 
 - In step 3 it uploads only the entries of `uploads`; the files in `present` are not uploaded.
+  The URLs are valid for 12 hours (6.4), so an image need not be uploaded within minutes.
   The `PUT`s run in parallel, with a bounded number at a time. Blobs of a tar source are
   extracted to a working directory first.
 - On `429 rate_limited` from `commit` it waits for `Retry-After` (with backoff on repeated

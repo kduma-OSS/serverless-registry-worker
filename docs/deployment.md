@@ -644,8 +644,21 @@ sreg oci publish image.tar acme/api:1.4.2
 publish, and never recompresses anything, so the digests of the build are the digests in the
 registry. It also publishes from another registry (`--from-registry`, with the image's
 signatures and attestations) and Helm charts (`--chart`). An archive written by a classic
-`docker save` (uncompressed layers) is refused with a hint. One layer is one file: a layer
-larger than `MAX_UPLOAD_BYTES` (512 MiB by default) needs that variable raised.
+`docker save` (uncompressed layers) is refused with a hint.
+
+**Large images.** One layer is one file and one upload, so a single layer can be at most
+`MAX_UPLOAD_BYTES` (512 MiB by default); a larger one is refused with `413` before anything is
+uploaded. Images with big layers (CUDA, machine-learning models, Windows) need the variable
+raised, for example `MAX_UPLOAD_BYTES` = `4294967296` (4 GiB). The upper end is R2's limit for a
+single `PUT`, 4.995 GiB (5,363,466,240 bytes): the Worker does not split a file into parts, and R2
+refuses the upload of a larger one whatever the variable says. Split such a layer in the build.
+The size of the whole image is not limited, only the number of its blobs (below). The variable
+applies to every ecosystem.
+
+There is time for the upload: its URLs work for 12 hours after the publish has started, and it
+has to be committed within 23 hours. A login token (`--login`) lasts only 15 minutes, though, and
+the commit at the end needs a valid one: from a slow connection, publish with a token of a
+credential.
 
 **Pull.** Pass the secret on standard input, not on the command line:
 

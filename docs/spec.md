@@ -455,7 +455,7 @@ The Worker: checks the `publish` grant for the package and version, rejects with
 }
 ```
 
-The presign (SigV4, `PUT`, 10 min) covers `content-length` and `x-amz-checksum-sha256`, so it is impossible to upload to R2 any file other than the declared one.
+The presign (SigV4, `PUT`, 10 min; 12 h for OCI, see OCI module) covers `content-length` and `x-amz-checksum-sha256`, so it is impossible to upload to R2 any file other than the declared one.
 
 **`PUT <putUrl>`** – the CLI sends every file from the `uploads` list with exactly these headers. Network error → the CLI retries the PUT; after the URL expires → it starts again from `init`.
 
@@ -503,7 +503,7 @@ These fields are what client-side cooldowns read (npm `min-release-age`, pnpm `m
 
 **Cleanup** – a cron every hour: deletes `_staging/*` entries older than 24 h and secrets whose `expires` date has passed, and repairs the packages that have a repair marker, up to 50 markers a run and a soft budget of 500 R2 operations, continuing where the previous run stopped, with the current `PUBLIC_URL` (Concurrency). For OCI repositories the same run also records the blobs of stale uploads and the manifests of interrupted commits for garbage collection, collects garbage within a budget, finishes interrupted deletes of repositories and, when `OCI_UNTAGGED_RETENTION_DAYS` is set, prunes untagged versions (see OCI module).
 
-**Limits** – a single presigned PUT up to 5 GB (the R2 limit for one object without multipart); `init` rejects a `size` above `MAX_UPLOAD_BYTES` (default 512 MB). An upload declares at most 64 files (clients keep to it; the Worker does not check it yet), or for OCI at most 512 files and 64 manifests (checked); the `init` request is at most 4 MiB (docs/api.md 6.4; for OCI see also OCI module, Limits and measurements).
+**Limits** – a single presigned PUT up to 4.995 GiB (the R2 limit for one object without multipart; the Worker does not check it when `MAX_UPLOAD_BYTES` is higher); `init` rejects a `size` above `MAX_UPLOAD_BYTES` (default 512 MB). An upload declares at most 64 files (clients keep to it; the Worker does not check it yet), or for OCI at most 512 files and 64 manifests (checked); the `init` request is at most 4 MiB (docs/api.md 6.4; for OCI see also OCI module, Limits and measurements).
 
 ## Adapters and endpoints
 
@@ -784,7 +784,11 @@ It is **durable data**: membership, yanks and manual tags exist nowhere else, an
 3. Writes the state document conditionally, with the version and the tag changes of this publish; it takes the referenced objects off the candidates and records the uploads that only served as proof of possession as candidates. **This write publishes the version.** On a conflict it reads the state again and repeats every check. When one of its objects or its manifest is condemned it withdraws. When `swept` is higher than the revision at which it last verified its objects, a collection may have finished in between, and it runs `head` on every object and on its manifest again; otherwise nothing can have disappeared and no second `head` is needed. A withdrawn commit deletes its entries and its manifest and answers a retryable error, and `sreg` starts again from `init`.
 4. Brings `_meta/packages.json` up to date. A failure leaves a repair marker and does not fail the commit.
 
-When the outcome of the write in step 3 is unknown (an error that may have come after the write), the commit reads the state: its own generation being live is a success, and as long as nothing can be told it deletes nothing. A commit is refused 23 hours after its `init`, one hour before the cron recovers the upload, and in another `epoch` than that of its `init`, because objects stored before a delete of the repository may still be removed by it (`409 upload_stale` in both cases). The cron never finishes a commit that was interrupted; it removes what it left. Repeating the commit does finish it.
+When the outcome of the write in step 3 is unknown (an error that may have come after the write), the commit reads the state: its own generation being live is a success, and as long as nothing can be told it deletes nothing.
+
+**Times of an upload.** All are counted from `init`, and their order is what makes them safe. The upload URLs are valid for 12 hours, not for 10 minutes as in the other ecosystems: an image has many large files, and because every upload has object keys of its own, a new `init` cannot use what was uploaded after the last one, so with short-lived URLs a large image on a slow connection could never be published. A `PUT` that has started in time may finish later. After 23 hours the upload can no longer be committed; after 24 hours the cron recovers it, and only then may garbage collection delete its objects. No upload can therefore be recovered while its URLs are valid, and no valid URL can write an object again that collection has deleted. After a delete of the whole repository, which does not wait for a grace period, a URL still can; the staging record then covers the object until the cron records it as a candidate.
+
+A commit is refused 23 hours after its `init`, one hour before the cron recovers the upload, and in another `epoch` than that of its `init`, because objects stored before a delete of the repository may still be removed by it (`409 upload_stale` in both cases). The cron never finishes a commit that was interrupted; it removes what it left. Repeating the commit does finish it.
 
 **Garbage collection.**
 

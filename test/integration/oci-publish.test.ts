@@ -27,7 +27,7 @@ import {
   UNLIMITED,
 } from "../support/repository";
 import { credential } from "./helpers";
-import { commit, init, keyOf, type OciInit, post, publishImage, upload } from "./ociPublish";
+import { commit, init, keyOf, type OciInit, post, publishImage, send, upload } from "./ociPublish";
 
 const all: Grant[] = [{ eco: "oci", package: "acme/*", versions: "*" }];
 const only = (versions: string): Grant[] => [{ eco: "oci", package: NAME, versions }];
@@ -94,7 +94,7 @@ describe("init", () => {
     expect(status).toBe(200);
     expect(headers.get("cache-control")).toBe("no-store");
     expect(Object.keys(body)).toEqual(["uploadId", "expires", "present", "uploads"]);
-    expect(body).toMatchObject({ expires: "2026-12-22T12:10:00Z", present: [] });
+    expect(body).toMatchObject({ expires: "2026-12-23T00:00:00Z", present: [] });
     expect(body.uploads.map(({ name }) => name)).toEqual(V1.blobs.map(nameOf));
     for (const [i, { putUrl, headers: signed }] of body.uploads.entries()) {
       const blob = V1.blobs[i] as OciBlob;
@@ -542,6 +542,67 @@ describe("a repeated commit", () => {
     },
     60_000,
   );
+});
+
+describe("a slow upload", () => {
+  const hour = (hours: number) => vi.setSystemTime(new Date(NOW.getTime() + hours * HOUR));
+  const expiresIn = (putUrl: string) =>
+    Number(new URL(putUrl).searchParams.get("X-Amz-Expires")) / 3600;
+
+  it("is not touched by the cron, a full scan or deletes until it is committed", async () => {
+    await publishImage(token, V1, "1.0.0");
+    const admin = await credential("root", "admin");
+    const image = await buildx(50);
+    const started = await init(token, image, "2.0.0");
+    const names = started.uploads.map(({ name }) => name);
+    expect(started.uploads.map(({ putUrl }) => expiresIn(putUrl))).toEqual(names.map(() => 12));
+
+    // One file after the other: each `PUT` starts while the URLs are valid.
+    for (const [i, name] of names.entries()) {
+      hour((11 * (i + 1)) / names.length);
+      await upload(
+        started,
+        image,
+        names.filter((other) => other !== name),
+      );
+      expect((await cleanup(env, new Date())).staleUploads).toBe(0);
+    }
+    // The scan does not know the uploads, so it nominates them, and the cron looks at them.
+    const scan = await post("packages/oci/acme%2Fapi/gc", admin, {});
+    expect(scan).toMatchObject({ status: 200, body: { candidates: names.length, deleted: 0 } });
+    await deleteVersion(context(env.R2_BUCKET, "d", new Date()), {
+      version: "1.0.0",
+      allows: () => true,
+    });
+    for (let at = 12; at < 23; at++) {
+      hour(at);
+      expect((await cleanup(env, new Date())).staleUploads).toBe(0);
+    }
+    vi.setSystemTime(new Date(NOW.getTime() + 23 * HOUR - 1000));
+    expect((await commit(token, started.uploadId)).status).toBe(201);
+    await expectSound(started.uploadId);
+    // The staging record goes an hour later, and the blobs stay.
+    for (const at of [24, 25, 26, 48]) {
+      hour(at);
+      await cleanup(env, new Date());
+    }
+    expect(await keysOf(env.R2_BUCKET, "_staging/")).toEqual([]);
+    await expectSound();
+    expect(await garbage()).toEqual([]);
+  });
+
+  it("whose URL is used again after the repository was deleted leaves no garbage", async () => {
+    const admin = await credential("root", "admin");
+    const { init: started } = await publishImage(token, V1, "1.0.0");
+    hour(6);
+    expect((await send("DELETE", "packages/oci/acme%2Fapi", admin)).status).toBe(200);
+    expect(await keysOf(env.R2_BUCKET, "oci/blobs/")).toEqual([]);
+    await upload(started, V1);
+    hour(25);
+    expect((await cleanup(env, new Date())).staleUploads).toBe(1);
+    expect(await keysOf(env.R2_BUCKET, "oci/blobs/")).toEqual([]);
+    expect(await garbage()).toEqual([]);
+  });
 });
 
 describe("commit against garbage collection", () => {
