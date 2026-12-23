@@ -3311,16 +3311,16 @@ and the same name is used on every publish command for consistency. It sends `Au
 result and uploads it itself. Flags that `sreg` sets are reserved; everything after `--` is
 passed verbatim to the packing tool (`sreg cargo publish --version 1.2.0 -- --features ssl --locked`).
 
-| Command                                                                                                               | Packing command                                                                                                       | Flags set by `sreg`                                                                 | Passed after `--` (examples)                    |
-| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `sreg composer publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                            | `git archive --format=zip HEAD:<path>` (fallback: a zip of the directory without `vendor/`, `.git/`)                  | –                                                                                   | –                                               |
-| `sreg npm publish [--version <v> \| --tag-prefix <p>] [--tag <t>] [--workspace <w>] [-- …]`                           | `npm pack`                                                                                                            | `--json`, `--pack-destination <tmp>`, `-w <pkg>` from `--workspace`                 | `--ignore-scripts`                              |
-| `sreg cargo publish [--version <v> \| --tag-prefix <p>] [--package <crate>] [-- …]`                                   | `cargo package`                                                                                                       | `--no-verify`, `--allow-dirty`, `-p <crate>` from `--package`, `--target-dir <tmp>` | `--features`, `--locked`, `--manifest-path`     |
-| `sreg nuget publish [--version <v> \| --tag-prefix <p>] [--project <csproj>] [--no-symbols] [-- …]`                   | `dotnet pack <project>`                                                                                               | `-o <tmp>`, `-p:PackageVersion=<v>` from `--version`                                | `-c Release`, `--no-build`, `--include-symbols` |
-| `sreg swift publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                               | `swift package archive-source -o <tmp>` and `swift package dump-package`                                              | `-o <tmp>`                                                                          | –                                               |
-| `sreg maven publish [--version <v> \| --tag-prefix <p>] --from-dir <dir> [--coords <group:artifact>]`                 | none – the artifacts come from a local file repository                                                                | –                                                                                   | –                                               |
-| `sreg generic publish <name> <version> <file>... [--label k=v]... [--meta k=v]... \| --spec files.json [--no-append]` | none – the files are ready                                                                                            | –                                                                                   | –                                               |
-| `sreg oci publish <source> <repo>[:<tag>] [--version <v>] [--tag <t>]... [--image <ref>]`                             | none – an OCI layout (directory or tar), an image in another registry (`--from-registry`) or a Helm chart (`--chart`) | –                                                                                   | –                                               |
+| Command                                                                                                                                        | Packing command                                                                                                       | Flags set by `sreg`                                                                 | Passed after `--` (examples)                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `sreg composer publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                                                     | `git archive --format=zip HEAD:<path>` (fallback: a zip of the directory without `vendor/`, `.git/`)                  | –                                                                                   | –                                               |
+| `sreg npm publish [--version <v> \| --tag-prefix <p>] [--tag <t>] [--workspace <w>] [-- …]`                                                    | `npm pack`                                                                                                            | `--json`, `--pack-destination <tmp>`, `-w <pkg>` from `--workspace`                 | `--ignore-scripts`                              |
+| `sreg cargo publish [--version <v> \| --tag-prefix <p>] [--package <crate>] [-- …]`                                                            | `cargo package`                                                                                                       | `--no-verify`, `--allow-dirty`, `-p <crate>` from `--package`, `--target-dir <tmp>` | `--features`, `--locked`, `--manifest-path`     |
+| `sreg nuget publish [--version <v> \| --tag-prefix <p>] [--project <csproj>] [--no-symbols] [-- …]`                                            | `dotnet pack <project>`                                                                                               | `-o <tmp>`, `-p:PackageVersion=<v>` from `--version`                                | `-c Release`, `--no-build`, `--include-symbols` |
+| `sreg swift publish [--version <v> \| --tag-prefix <p>] [--path <dir>]`                                                                        | `swift package archive-source -o <tmp>` and `swift package dump-package`                                              | `-o <tmp>`                                                                          | –                                               |
+| `sreg maven publish [--version <v> \| --tag-prefix <p>] --from-dir <dir> [--coords <group:artifact>]`                                          | none – the artifacts come from a local file repository                                                                | –                                                                                   | –                                               |
+| `sreg generic publish <name> <version> <file>... [--label k=v]... [--meta k=v]... \| --spec files.json [--no-append]`                          | none – the files are ready                                                                                            | –                                                                                   | –                                               |
+| `sreg oci publish (<layout> \| --from-registry <ref> \| --chart <tgz\|dir>) <repo>[:<tag>] [--version <v>] [--tag <t>]... [--image <ref>] […]` | none – an OCI layout (directory or tar), an image in another registry (`--from-registry`) or a Helm chart (`--chart`) | –                                                                                   | –                                               |
 
 What each command sends to `init` (6.4):
 
@@ -3355,7 +3355,11 @@ What each command sends to `init` (6.4):
   version; the name of an automatic tag (`latest`, `1`, `1.4`) is refused with a hint to pass
   `--version`; any other name is a manual tag on an untagged version. `--tag <t>` (repeatable)
   sets manual tags. `sreg oci tag` and `sreg oci untag` call 6.31 and 6.32, `sreg oci prune`
-  6.34 and `sreg oci gc` 6.33, the last two with `--dry-run`.
+  6.34 and `sreg oci gc` 6.33, the last two with `--dry-run`. The other flags are
+  `--platform <os/arch[/variant]>` (one platform of the source), `--from-username <u>`,
+  `--from-password-stdin` and `--from-plain-http` (access to the source registry),
+  `--no-referrers`, `--replace-signatures` (deletes a legacy cosign artifact that differs, 6.9,
+  before it publishes the new one) and `--parallel <n>`.
 
 Monorepos – every publish command points at one package within the repository and works from
 any working directory:
@@ -3384,7 +3388,9 @@ Common flags of every publish command:
 - `--skip-existing`: treat `409 version_exists` and `409 file_exists` from `init` or `commit`
   as success: exit code `0` and a message instead of an error; with `--json` the output is
   `{ "skipped": true, "eco": "…", "name": "…", "version": "…" }`. This makes re-running a
-  workflow idempotent.
+  workflow idempotent. For `oci` the object also has `localDigest`, the root digest of the local
+  image, and, when the token may see the published version, `storedDigest`, that of the published
+  one, and `digestMismatch`, whether the two differ; a difference is warned about as well.
 - `--oidc` and `--oidc-project <p>` (7.1), `--json`.
 
 ### 7.3 Publishing sequence
@@ -3413,6 +3419,10 @@ Every publish follows these steps:
   The URLs are valid for 12 hours (6.4), so an image need not be uploaded within minutes.
   The `PUT`s run in parallel, with a bounded number at a time. Blobs of a tar source are
   extracted to a working directory first.
+- An image can take longer than a token lives. When the registry answers `401` to a token that it
+  has accepted before in this publish, `sreg` gets a new one – with `--oidc` another JWT, with
+  `--login` another approval – and repeats the request. The upload is not started again: it
+  commits the same `uploadId` (6.5). A static token is not renewed.
 - On `429 rate_limited` from `commit` it waits for `Retry-After` (with backoff on repeated
   answers) and repeats the same `commit`.
 - On `409 upload_stale` from `commit` it backs off and starts again from `init`; the files it
