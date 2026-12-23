@@ -84,16 +84,21 @@ async function route(
 
 /**
  * Whether a request reads or writes package data in R2: the native protocols (under `/public`
- * too) and the package and publish endpoints. The panel, the credentials and the login
- * endpoints do not, so an admin can still sign in and fix the bucket.
+ * too), the package and publish endpoints and the grant check. The panel, the credentials and
+ * the login endpoints do not, so an admin can still sign in and fix the bucket.
  */
 function usesBucket(env: Env, url: URL, site: PublicRepository | null): boolean {
   // A public repository's host has no API: its `/api/v1/…` is a plain `404`. `/api/v2` has no
-  // package or publish routes at all.
+  // package, publish or grant check routes at all.
   if (isApiPath(url.pathname)) {
     if (site !== null || !url.pathname.startsWith("/api/v1/")) return false;
     const rest = apiRest(url.pathname) ?? "";
-    return rest === "/packages" || rest.startsWith("/packages/") || rest.startsWith("/publish/");
+    return (
+      rest === "/packages" ||
+      rest.startsWith("/packages/") ||
+      rest.startsWith("/publish/") ||
+      rest === "/grants/check"
+    );
   }
   const eco = publicEcoOf(url.pathname) ?? url.pathname.split("/")[1] ?? "";
   return getAdapter(env, eco) !== null;

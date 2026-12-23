@@ -10,6 +10,11 @@ out breaking changes and changes that require a data migration in their own sect
 
 ### Added
 
+- Grant check: `POST /api/v1/grants/check` (admin) analyses a list of grants without saving
+  them: how many packages and versions each grant matches, for `read` grants the packages they
+  reach explicitly and through dependencies, and non-blocking warnings (a grant that matches
+  nothing, a non-transitive grant that leaves a dependency closed, a dependency constraint that
+  no stored version satisfies, or only yanked ones do). It writes nothing.
 - A public registry can show the package groups in its list and in the breadcrumbs of its
   pages: **Settings** of each registry under **Public** has "Package groups" with Off (the
   default, as before), Full tree and Simplified. Simplified leaves out a single group around
