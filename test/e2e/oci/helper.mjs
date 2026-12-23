@@ -149,10 +149,20 @@ function registry(options) {
 const explain = (res) =>
   `${res.status} ${res.json?.error ?? ""} ${scrub(res.json?.message ?? res.body.toString("utf8").slice(0, 200))}`;
 
-/** Calls `call` again while it answers `429`, as `Retry-After` says; `limited` collects them. */
-async function patiently(call, limited, attempts = 30) {
-  for (let attempt = 1; ; attempt++) {
+/**
+ * Calls `call` again while it answers `429`, as `Retry-After` says; `limited` collects them. With
+ * `failed`, an answer of 500 or above is collected there and the call repeated up to three times: a
+ * run of hours meets a failure of the platform sooner or later, and the report has to tell it from
+ * a limit of the registry.
+ */
+async function patiently(call, limited, attempts = 30, failed = null) {
+  for (let attempt = 1, failures = 0; ; attempt++) {
     const res = await call();
+    if (failed !== null && res.status >= 500 && failures < 3) {
+      failed.push({ at: new Date().toISOString(), answer: explain(res).trim() });
+      await sleep(2000 * ++failures);
+      continue;
+    }
     if (res.status !== 429 || attempt === attempts) return res;
     limited.push({
       retryAfter: res.headers["retry-after"] ?? null,
@@ -522,7 +532,8 @@ async function scaleCommand(argv) {
   const count = int(options, "count");
   const out = one(options, "out");
   const limited = [];
-  const report = { repo, count, rows: [], rateLimited: 0, complete: false };
+  const failed = [];
+  const report = { repo, count, rows: [], rateLimited: 0, serverErrors: failed, complete: false };
   let window = { init: [], put: [], commit: [], since: performance.now(), from: 0 };
 
   const prepare = async (n) => {
@@ -556,6 +567,8 @@ async function scaleCommand(argv) {
           },
         }),
       limited,
+      30,
+      failed,
     );
     if (init.status !== 200) throw new HelperError(`init of 1.0.${n}: ${explain(init)}`);
     const started = performance.now();
@@ -650,6 +663,8 @@ async function scaleCommand(argv) {
       const commit = await patiently(
         () => r.api("POST", "/api/v1/publish/commit", { uploadId: ready.uploadId }),
         limited,
+        30,
+        failed,
       );
       if (commit.status !== 201)
         throw new HelperError(`commit of 1.0.${ready.n}: ${explain(commit)}`);
@@ -684,6 +699,9 @@ function printScale(report) {
   console.log(line(names.map(([, title]) => title)));
   for (const row of report.rows) console.log(line(names.map(([key]) => row[key])));
   console.log(`medians in ms; ${report.rateLimited} answer(s) were 429 and were repeated`);
+  const failed = report.serverErrors ?? [];
+  console.log(`${failed.length} answer(s) of init or commit were 500 or above and were repeated`);
+  for (const failure of failed.slice(0, 20)) console.log(`  ${failure.at} ${failure.answer}`);
 }
 
 // --- the bucket, through the S3 API ---------------------------------------------------------------------
