@@ -26,7 +26,7 @@ import { DAY_MS, prunable } from "./repository/prune";
 import { settleOrMark } from "./repository/publish";
 import { continuePurge } from "./repository/purge";
 import { recoverUpload } from "./repository/recover";
-import { readState } from "./repository/state";
+import { readState, warn } from "./repository/state";
 import { countingBucket, repairPackages } from "./settle";
 import { syncGhRepoIndex } from "./ghindex";
 import {
@@ -97,6 +97,12 @@ function logFailure(what: string, reason: unknown): void {
   console.error(`${what}:`, reason instanceof Error ? reason.message : String(reason));
 }
 
+/** The digests of the files that the publisher was to upload. */
+function uploadedFiles({ files, repository }: StagingMeta): string[] {
+  const present = new Set<unknown>(Array.isArray(repository?.present) ? repository.present : []);
+  return files.filter(({ name }) => !present.has(name)).map(({ sha256 }) => sha256);
+}
+
 /** Tells the state document about the objects of an upload; `false` keeps the staging record. */
 async function recover(
   bucket: R2Bucket,
@@ -110,10 +116,16 @@ async function recover(
     const recovered = await recoverUpload(repositoryContext(bucket, adapter, meta.name, now), {
       uploadId,
       version: meta.version,
-      blobs: meta.files.map((file) => file.sha256),
+      blobs: uploadedFiles(meta),
     });
-    if (!recovered) logFailure(what, "the state document of the repository is missing");
-    return recovered;
+    if (recovered === "recorded") return true;
+    logFailure(
+      what,
+      recovered === "full"
+        ? "too many objects wait for garbage collection"
+        : "the state document of the repository is missing",
+    );
+    return false;
   } catch (e) {
     logFailure(what, e);
     return false;
@@ -256,7 +268,11 @@ export async function collectRepositories(
         const updated = { updated: rfc3339(now), touch: false };
         await settleOrMark(env, c, updated, configuredPublicUrl(env) ?? "");
         if (result.outcome === "unreadable") {
-          logFailure(what, "stopped, the manifest of a live version cannot be read");
+          // Nothing of the repository is collected until somebody does this.
+          warn(c, "repository_collection_stopped", {
+            version: result.unreadable,
+            reason: "The manifest of this version is missing or damaged; delete the version.",
+          });
         }
       } catch (e) {
         logFailure(what, e);

@@ -11,8 +11,12 @@ import {
   type PruneOptions,
   pruneStep,
 } from "../../../src/core/repository/prune";
-import { MAX_CANDIDATES } from "../../../src/core/repository/scan";
-import { emptyState, type LiveVersion, record } from "../../../src/core/repository/state";
+import {
+  emptyState,
+  type LiveVersion,
+  MAX_CANDIDATES,
+  record,
+} from "../../../src/core/repository/state";
 import { readPackagesMeta } from "../../../src/core/storage";
 import {
   blob,

@@ -415,7 +415,7 @@ export async function pruneRepository(
   // The next step would find the same: a client that follows the cursor must not run in circles.
   const isStuck = collected?.outcome !== "more" && (collected?.deleted ?? 0) === 0;
   if (step.full && step.deleted.length === 0 && isStuck) {
-    if (collected?.outcome === "unreadable") unreadable();
+    if (collected?.outcome === "unreadable") unreadable(collected.unreadable);
     throw new ValidationError(
       "rate_limited",
       "Too many objects of this repository wait for garbage collection; continue in some hours.",

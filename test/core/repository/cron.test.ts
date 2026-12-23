@@ -13,6 +13,7 @@ import { REPOSITORY_CURSOR_KEY } from "../../../src/core/repository/keys";
 import { deleteVersion } from "../../../src/core/repository/modify";
 import { beginPurge } from "../../../src/core/repository/purge";
 import { recoverUpload } from "../../../src/core/repository/recover";
+import { MAX_CANDIDATES } from "../../../src/core/repository/state";
 import { readPackagesMeta, stagingMetaKey, writeStagingMeta } from "../../../src/core/storage";
 import { REPOSITORY_UPLOAD_TTL_SECONDS } from "../../../src/core/upload";
 import {
@@ -69,6 +70,8 @@ async function stage(id: string, hours: number, of: Blob, name = NAME): Promise<
 /** A repository of any name whose state has `work` for the cron: one condemned blob. */
 async function withWork(name: string): Promise<string> {
   const ref = `sha256/${ROOT.hex}/${uploadId("W", 48)}`;
+  const key = `oci/blobs/${name.replaceAll("/", "__")}/${ref}`;
+  await env.R2_BUCKET.put(key, ROOT.text);
   await recoverUpload(
     { ...context(env.R2_BUCKET), name },
     {
@@ -77,8 +80,6 @@ async function withWork(name: string): Promise<string> {
       blobs: [ROOT.hex],
     },
   );
-  const key = `oci/blobs/${name.replaceAll("/", "__")}/${ref}`;
-  await env.R2_BUCKET.put(key, ROOT.text);
   return key;
 }
 
@@ -131,6 +132,21 @@ describe("cleanup of stale uploads to a repository", () => {
     expect(errors).toEqual([
       `Recovery of upload ${STALE} to oci/acme/api: The repository is being deleted; try again later.`,
     ]);
+  });
+
+  it("keeps the staging record while the list of candidates is full", async () => {
+    await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);
+    // Young ones, which this run cannot collect.
+    const refs = Array.from({ length: MAX_CANDIDATES }, (_, i): [string, number] => [
+      `sha256/${i.toString(16).padStart(64, "0")}/${uploadId("C")}`,
+      1,
+    ]);
+    await patchState(env.R2_BUCKET, () => ({ candidates: Object.fromEntries(refs) }));
+    await stage(STALE, 25, ROOT);
+    await putBlob(env.R2_BUCKET, ROOT, STALE);
+    expect((await cleanup(env, NOW)).staleUploads).toBe(0);
+    expect(await keysOf(env.R2_BUCKET, "_staging/")).toHaveLength(1);
+    expect(errors.join()).toContain("too many objects wait for garbage collection");
   });
 
   it("keeps the staging record while the state document is missing", async () => {
@@ -246,8 +262,17 @@ describe("collectRepositories", () => {
     const live = await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);
     await withWork(NAME);
     await env.R2_BUCKET.put(`oci/pkg/acme__api/1.0/${live.gen}.json`, "{");
+    const warnings: unknown[] = [];
+    vi.spyOn(console, "warn").mockImplementation((line) => void warnings.push(JSON.parse(line)));
     expect(await collectRepositories(env, NOW)).toBe(0);
-    expect(errors.join()).toContain("the manifest of a live version cannot be read");
+    expect(warnings).toEqual([
+      {
+        event: "repository_collection_stopped",
+        repository: "oci/acme/api",
+        version: "1.0",
+        reason: "The manifest of this version is missing or damaged; delete the version.",
+      },
+    ]);
   });
 
   it("starts at the beginning without a readable cursor", async () => {

@@ -77,6 +77,8 @@ export interface CollectResult {
   readonly deleted: number;
   /** Objects newly condemned. */
   readonly condemned: number;
+  /** With the outcome `unreadable`: the version whose manifest it is. */
+  readonly unreadable?: string;
 }
 
 /** Progress of a scan, `<eco>/gc/<repo>.json`. Every stored one is valid, however old. */
@@ -267,7 +269,7 @@ async function scan(
   c: RepoContext,
   budget: Budget,
   page: number,
-): Promise<{ outcome: "done" | "more" | "unreadable" | "purge"; condemned: number }> {
+): Promise<Omit<CollectResult, "deleted">> {
   const { state } = await readState(c);
   if (state === null) return { outcome: "done", condemned: 0 };
   if (state.purge !== undefined) return { outcome: "purge", condemned: 0 };
@@ -297,7 +299,8 @@ async function scan(
       // Deleted since: that made its objects candidates again, with a later revision.
       return (await isStillLive(c, version, gen)) ? "unreadable" : "deleted";
     });
-    if (found.includes("unreadable")) return { outcome: "unreadable", condemned: 0 };
+    const unreadable = versions[found.indexOf("unreadable")];
+    if (unreadable !== undefined) return { outcome: "unreadable", condemned: 0, unreadable };
     const read = found.filter((version) => typeof version !== "string");
     const referenced = new Set(
       read.flatMap(({ version, gen, objects }) => [...objects, generationRef(version, gen)]),
@@ -331,8 +334,9 @@ export async function collect(
   if (!before.all || (before.deleted > 0 && budget.exhausted())) {
     return { outcome: "more", deleted: before.deleted, condemned: 0 };
   }
-  const { outcome, condemned } = await scan(c, budget, page);
-  if (condemned === 0) return { outcome, deleted: before.deleted, condemned };
+  const scanned = await scan(c, budget, page);
+  const { outcome, condemned } = scanned;
+  if (condemned === 0) return { ...scanned, deleted: before.deleted };
   const after = await sweep(c, budget);
   return {
     outcome: after.all ? outcome : "more",

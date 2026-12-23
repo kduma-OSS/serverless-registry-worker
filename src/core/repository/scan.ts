@@ -26,6 +26,7 @@ import {
 import {
   checkNotPurging,
   entryOf,
+  MAX_CANDIDATES,
   mutateState,
   nextRevision,
   type Plan,
@@ -55,12 +56,6 @@ export interface ScanStep {
   /** `null` after the last step. */
   readonly next: ScanCursor | null;
 }
-
-/**
- * Most candidates the state document may have for the scan to add more. It is read by every
- * request, and what is left out is found by the next scan.
- */
-export const MAX_CANDIDATES = 10_000;
 
 /** Unreferenced objects after which a step ends, so that they are recorded. */
 const FOUND_LIMIT = 1000;
@@ -115,9 +110,9 @@ export async function scanStep(
   for (const keys of chunks(entries, DELETE_LIMIT)) await c.bucket.delete(keys);
   result.candidates = await nominate(c, found.unreferenced);
   if (next?.phase === "collect" && (cursor?.phase === "collect" || !budget.exhausted())) {
-    const { outcome, deleted } = await collect(c, budget);
+    const { outcome, deleted, unreadable: damaged } = await collect(c, budget);
     result.deleted += deleted;
-    if (outcome === "unreadable") unreadable();
+    if (outcome === "unreadable") unreadable(damaged);
     if (outcome !== "more") next = null;
   }
   return { scanned: found.scanned, ...result, next };
@@ -291,6 +286,7 @@ async function orphans(c: RepoContext, { dead }: Found): Promise<string[]> {
 /** The objects that can become candidates: not known yet, and not a live manifest. */
 function nominees(state: RepositoryState, refs: readonly ObjectRef[]): ObjectRef[] {
   const condemned = new Set(state.condemned);
+  // What does not fit is found by the next scan.
   const room = Math.max(0, MAX_CANDIDATES - Object.keys(state.candidates).length);
   return refs
     .filter((ref) => {

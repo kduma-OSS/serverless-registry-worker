@@ -73,6 +73,13 @@ export interface RepositoryState {
   readonly purge?: { readonly id: string };
 }
 
+/**
+ * Candidates after which nothing adds more that can wait: a full scan, a prune and the recovery
+ * of an upload pause until collection has caught up, since every request reads the document. The
+ * few of a commit or a delete are always recorded, for otherwise they would be lost.
+ */
+export const MAX_CANDIDATES = 10_000;
+
 /** What a plan decides: a new document, or to leave the stored one alone. */
 export type Plan<T> = { write: RepositoryState; result: T } | { keep: T };
 
@@ -133,6 +140,23 @@ export function hasPendingWork(state: RepositoryState): boolean {
     state.condemned.length > 0 ||
     Object.keys(state.candidates).length > 0
   );
+}
+
+/** Tells the operator that a write has put more candidates than {@link MAX_CANDIDATES}. */
+function warnOfCandidates(
+  c: RepoContext,
+  before: RepositoryState | null,
+  after: RepositoryState,
+): void {
+  const candidates = Object.keys(after.candidates).length;
+  if (candidates <= MAX_CANDIDATES) return;
+  if (candidates <= Object.keys(before?.candidates ?? {}).length) return;
+  warn(c, "repository_candidates_over_limit", { candidates, limit: MAX_CANDIDATES });
+}
+
+/** A structured line in the log of the Worker, about a repository that needs attention. */
+export function warn(c: RepoContext, event: string, details: Record<string, unknown>): void {
+  console.warn(JSON.stringify({ event, repository: `${c.adapter.eco}/${c.name}`, ...details }));
 }
 
 /** Refuses a change while the whole repository is being deleted. */
@@ -505,7 +529,10 @@ export async function mutateState<T>(
     if (!("write" in planned)) return planned.keep;
     const next = { ...planned.write, revision: nextRevision(state) };
     const outcome = await writeState(c, next, etag);
-    if (outcome === "written") return planned.result;
+    if (outcome === "written") {
+      warnOfCandidates(c, state, next);
+      return planned.result;
+    }
     if (attempt === MAX_STATE_ATTEMPTS) {
       throw new ValidationError(
         "rate_limited",

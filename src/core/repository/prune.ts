@@ -9,11 +9,11 @@ import { ValidationError } from "../errors";
 import { parseTimestamp } from "../time";
 import type { Budget } from "./gc";
 import { deleteVersion } from "./modify";
-import { MAX_CANDIDATES } from "./scan";
 import {
   checkNotPurging,
   entryOf,
   type LiveVersion,
+  MAX_CANDIDATES,
   readState,
   type RepoContext,
   type RepositoryState,

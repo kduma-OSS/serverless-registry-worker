@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CANDIDATES, type ScanCursor, scanStep } from "../../../src/core/repository/scan";
+import { type ScanCursor, scanStep } from "../../../src/core/repository/scan";
 import { deleteVersion } from "../../../src/core/repository/modify";
-import { withoutEntry } from "../../../src/core/repository/state";
+import { MAX_CANDIDATES, withoutEntry } from "../../../src/core/repository/state";
 import { MemoryBucket } from "../../support/memoryBucket";
 import {
   blob,

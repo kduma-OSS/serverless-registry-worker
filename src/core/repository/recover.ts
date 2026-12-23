@@ -4,6 +4,7 @@
  */
 
 import { hasManifests } from "./availability";
+import { mapLimit } from "./entries";
 import {
   blobRef,
   generationOfKey,
@@ -11,11 +12,13 @@ import {
   generationRef,
   isGenerationOf,
   type ObjectRef,
+  objectRefKey,
 } from "./keys";
 import {
   checkNotPurging,
   emptyState,
   entryOf,
+  MAX_CANDIDATES,
   mutateState,
   nextRevision,
   type Plan,
@@ -47,24 +50,42 @@ async function generationsOf(c: RepoContext, upload: StaleUpload): Promise<strin
   return found;
 }
 
+/** Those of the upload's blobs that are stored: some may never have been uploaded. */
+async function uploadedBlobs(c: RepoContext, upload: StaleUpload): Promise<ObjectRef[]> {
+  const refs = [...new Set(upload.blobs)].map((hex) => blobRef(hex, upload.uploadId));
+  const heads = await mapLimit(c.concurrency, refs, (ref) =>
+    c.bucket.head(objectRefKey(c.adapter.eco, c.name, ref)),
+  );
+  return refs.filter((_, i) => heads[i] !== null);
+}
+
+/**
+ * What became of the records of an upload. `recorded`: the state document has them.
+ * `unavailable`: there are manifests but no state document. Whether one of them was live is then
+ * unknown – the state may be missing from a restored backup – so nothing may be condemned before
+ * the state exists again. `full`: the document has too many candidates for more; collection has to
+ * catch up first.
+ */
+export type Recovery = "recorded" | "unavailable" | "full";
+
 /**
  * Hands what an upload left behind over to garbage collection, with one state write: the
  * manifests of its commits that did not succeed are condemned, and unless one succeeded its
- * blobs become candidates. The staging record may be removed only if this returns `true`.
- *
- * It returns `false` when there are manifests but no state document. Whether one of them was
- * live is then unknown – the state may be missing from a restored backup – so nothing may be
- * condemned before the state exists again.
+ * blobs become candidates. The staging record may be removed only if this returns `recorded`;
+ * otherwise nothing was changed. Its upload URLs have long expired, so a blob that is not there
+ * will not come.
  *
  * A commit of the upload may still be running: it then finds its manifest condemned, or takes
  * its blobs back from the candidates.
  */
-export async function recoverUpload(c: RepoContext, upload: StaleUpload): Promise<boolean> {
+export async function recoverUpload(c: RepoContext, upload: StaleUpload): Promise<Recovery> {
   const { uploadId, version } = upload;
   const generations = await generationsOf(c, upload);
-  return mutateState<boolean>(c, async (state): Promise<Plan<boolean>> => {
+  /** Looked for only when needed; most uploads were committed. */
+  let uploaded: Promise<ObjectRef[]> | undefined;
+  return mutateState<Recovery>(c, async (state): Promise<Plan<Recovery>> => {
     checkNotPurging(state);
-    if (state === null && (await hasManifests(c))) return { keep: false };
+    if (state === null && (await hasManifests(c))) return { keep: "unavailable" };
     const base: RepositoryState = state ?? emptyState(c.newId());
     const live = entryOf(base.versions, version)?.gen;
     const isCommitted = live !== undefined && isGenerationOf(live, uploadId);
@@ -75,17 +96,18 @@ export async function recoverUpload(c: RepoContext, upload: StaleUpload): Promis
       .map((gen) => generationRef(version, gen))
       .filter(isNew);
     // A commit that succeeded has recorded the uploads it did not need.
-    const blobs = isCommitted
-      ? []
-      : [...new Set(upload.blobs)].map((hex) => blobRef(hex, uploadId)).filter(isNew);
-    if (dead.length + blobs.length === 0) return { keep: true };
+    const blobs = isCommitted ? [] : (await (uploaded ??= uploadedBlobs(c, upload))).filter(isNew);
+    if (dead.length + blobs.length === 0) return { keep: "recorded" };
+    if (Object.keys(base.candidates).length + blobs.length > MAX_CANDIDATES) {
+      return { keep: "full" };
+    }
     return {
       write: {
         ...base,
         candidates: withEntries(base.candidates, blobs, nextRevision(state)),
         condemned: [...base.condemned, ...dead],
       },
-      result: true,
+      result: "recorded",
     };
   });
 }

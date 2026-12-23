@@ -734,6 +734,14 @@ one repository completely with `sreg oci gc` (`--dry-run` to see what it would d
 `POST /api/v1/packages/oci/<name>/gc`; it is needed only after a version with a damaged manifest
 was deleted, or after a repository was recovered ([Backups](#9-backups)).
 
+Two structured warnings in the Worker's log (`npx wrangler tail`, or Workers Logs) name a
+repository that needs attention; the panel does not show them:
+
+- `repository_collection_stopped`: a manifest of the version in `version` cannot be read, so
+  nothing in this repository is collected. Restore the manifest from a backup or delete the version;
+- `repository_candidates_over_limit`: more than 10,000 objects wait for collection. This settles by
+  itself unless collection has stopped.
+
 **Retention of untagged versions.** Publishing only a manual tag (`sreg oci publish image.tar
 acme/api:edge`) creates a version without a name, and when the tag moves on, the old one stays
 behind untagged. Such versions are kept until somebody removes them:

@@ -212,11 +212,11 @@ describe("a commit that crashed, its repetition, the cron", () => {
   });
 
   it.each([
-    [3, { schedules: 48, pruned: 681, states: 1092, longest: 33 }],
-    [4, { schedules: 96, pruned: 1211, states: 2011, longest: 40 }],
-    [5, { schedules: 96, pruned: 1211, states: 2011, longest: 40 }],
-    [6, { schedules: 96, pruned: 1211, states: 2011, longest: 40 }],
-    [7, { schedules: 96, pruned: 1211, states: 2011, longest: 40 }],
+    [3, { schedules: 48, pruned: 705, states: 1120, longest: 35 }],
+    [4, { schedules: 96, pruned: 1235, states: 2039, longest: 42 }],
+    [5, { schedules: 96, pruned: 1235, states: 2039, longest: 42 }],
+    [6, { schedules: 96, pruned: 1235, states: 2039, longest: 42 }],
+    [7, { schedules: 96, pruned: 1235, states: 2039, longest: 42 }],
   ])("after %i of its 8 calls: nothing is lost and nothing is left", (calls, counts) =>
     holds(crashedAfter(calls), counts),
   );
@@ -228,7 +228,7 @@ describe("a commit that crashed, its repetition, the cron", () => {
   };
 
   it("or that is merely slow: it is published completely or withdrawn", () =>
-    holds(slow, { schedules: 48, pruned: 681, states: 1092, longest: 33 }));
+    holds(slow, { schedules: 48, pruned: 705, states: 1120, longest: 35 }));
 
   // Two complete cron runs next to the commit hold as well, but take 192,258 states. Here the
   // second run finds no candidate past its grace period, so it only deletes what is condemned,
@@ -247,7 +247,7 @@ describe("a commit that crashed, its repetition, the cron", () => {
         },
         check: (end) => clean(end, { P }),
       },
-      { schedules: 1072, pruned: 32974, states: 32062, longest: 38 },
+      { schedules: 1072, pruned: 33025, states: 32101, longest: 39 },
     ));
 
   it("control: without `swept` the slow commit publishes a version without layers", () =>
@@ -266,7 +266,7 @@ describe("a commit that crashed, its repetition, the cron", () => {
           ...(await leftovers(bucket, [UPLOAD_P])).filter((p) => !p.includes(`${P}-P0000001`)),
         ],
       },
-      { schedules: 192, pruned: 1409, states: 1964, longest: 33 },
+      { schedules: 192, pruned: 1457, states: 2016, longest: 35 },
     ));
 
   it("control: outliving the recovery does leave them", () =>

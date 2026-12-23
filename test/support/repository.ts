@@ -320,7 +320,7 @@ export async function invariant(
 
 /** The cron's treatment of a stale upload: its record goes once the state knows its objects. */
 export async function recoverStaged(c: RepoContext, upload: StaleUpload): Promise<void> {
-  if (!(await recoverUpload(c, upload))) return;
+  if ((await recoverUpload(c, upload)) !== "recorded") return;
   await c.bucket.delete(`_staging/${upload.uploadId}/meta.json`);
 }
 

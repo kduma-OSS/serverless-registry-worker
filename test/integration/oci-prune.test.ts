@@ -7,7 +7,7 @@ import { issueLoginToken } from "../../src/core/auth";
 import { cleanup } from "../../src/core/cron";
 import type { Grant } from "../../src/core/grants";
 import { pruneRepository } from "../../src/core/repository/operations";
-import { MAX_CANDIDATES } from "../../src/core/repository/scan";
+import { MAX_CANDIDATES } from "../../src/core/repository/state";
 import { record } from "../../src/core/repository/state";
 import { readPackagesMeta } from "../../src/core/storage";
 import { ociAdapter } from "../../src/adapters/oci";

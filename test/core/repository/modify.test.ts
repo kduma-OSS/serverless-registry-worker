@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   deleteVersion,
   removeTag,
@@ -6,7 +6,11 @@ import {
   setYanked,
   type VersionPredicate,
 } from "../../../src/core/repository/modify";
-import { AmbiguousWriteError, type RepoContext } from "../../../src/core/repository/state";
+import {
+  AmbiguousWriteError,
+  MAX_CANDIDATES,
+  type RepoContext,
+} from "../../../src/core/repository/state";
 import { MemoryBucket, type MemoryFaults } from "../../support/memoryBucket";
 import {
   blob,
@@ -198,6 +202,31 @@ describe("removeTag", () => {
 });
 
 describe("deleteVersion", () => {
+  it("is not refused by a full list of candidates, but says so", async () => {
+    const warnings: unknown[] = [];
+    vi.spyOn(console, "warn").mockImplementation((line) => void warnings.push(JSON.parse(line)));
+    const bucket = await repository();
+    const refs = Array.from({ length: MAX_CANDIDATES }, (_, i): [string, number] => [
+      `sha256/${i.toString(16).padStart(64, "0")}/${uploadId("C")}`,
+      1,
+    ]);
+    await patchState(bucket, () => ({ candidates: Object.fromEntries(refs) }));
+    await remove(context(bucket), allows);
+    expect(Object.keys((await stateOf(bucket)).candidates)).toHaveLength(MAX_CANDIDATES + 2);
+    expect(warnings).toEqual([
+      {
+        event: "repository_candidates_over_limit",
+        repository: "oci/acme/api",
+        candidates: MAX_CANDIDATES + 2,
+        limit: MAX_CANDIDATES,
+      },
+    ]);
+    // Only a write that adds some does.
+    await setYanked(context(bucket), { version: "1.1", yanked: true, allows });
+    expect(warnings).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
   it("records the blobs and the manifest, then removes the manifest and its entries", async () => {
     const store = await repository();
     const { bucket, calls } = recording(store);

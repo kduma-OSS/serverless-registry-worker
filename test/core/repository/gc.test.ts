@@ -177,7 +177,12 @@ describe("collect", () => {
       const bucket = await repository(3);
       await damageIt(bucket);
       const before = await stateOf(bucket);
-      expect(await run(bucket)).toEqual({ outcome: "unreadable", deleted: 0, condemned: 0 });
+      expect(await run(bucket)).toEqual({
+        outcome: "unreadable",
+        deleted: 0,
+        condemned: 0,
+        unreadable: "v1",
+      });
       expect(await stateOf(bucket)).toEqual(before);
       expect(await bucket.head(ORPHAN_KEY)).not.toBeNull();
       // Deleting the version is the way out.
@@ -191,7 +196,12 @@ describe("collect", () => {
       const bucket = await repository(2);
       await bucket.put(key, "{");
       await patchState(bucket, () => ({ condemned: [ORPHAN_REF], candidates: { [LAYER_A]: 1 } }));
-      expect(await run(bucket)).toEqual({ outcome: "unreadable", deleted: 1, condemned: 0 });
+      expect(await run(bucket)).toEqual({
+        outcome: "unreadable",
+        deleted: 1,
+        condemned: 0,
+        unreadable: "v1",
+      });
     });
 
     it("does not stop the scan when the version has just been deleted", async () => {
