@@ -1272,10 +1272,12 @@ elsewhere:
     made while images are published, copy `oci/state/` first: a version published
     during the backup is then only unknown to it, not incomplete. (A version deleted during the
     backup has to be deleted again after the restore.)
-  - **Do not restore `oci/gc/`**, and delete what is there when you restore into a bucket that
-    was in use. This matters: a scan of a state document that was rebuilt since is ignored, but one that
-    began before the backup and went on after it is believed. It describes versions as they were
-    later, and collection could delete what the restored versions need.
+  - **Do not restore `oci/gc/`**, and when you restore into a bucket that was in use, delete what is
+    there before you copy `oci/state/`. A scan that is stored there can describe the versions as they
+    were after the backup, and collection could delete what the restored versions need. The reindex
+    discards such a scan, so one that was restored by mistake is harmless once the reindex has run,
+    but not before: the hourly cron or a delete may collect in between. Run the reindex right after
+    the copy, and do not copy while the cron is running (it starts on the hour).
   - **Keep the objects byte-identical and under the same keys.** A version manifest records
     the exact object of every blob (`oci/blobs/<repository>/sha256/<hex>/<upload id>`), and
     clients verify every blob against its digest. Do not let the tool recompress, transform
@@ -1291,10 +1293,13 @@ elsewhere:
     wrong bytes is never reused for a new version, but it is served, and clients refuse it by its
     digest – also for a new version that has a good copy of the same layer. Restore the right bytes,
     or delete every version from before the restore that contains the layer.
-  - **Run `sreg oci gc` for each repository, a day or more after the last publish in the backup.** The
-    hourly cron finds repositories with garbage by a metadata flag on the state document. A tool that
-    restores only the bytes loses it, and the reindex does not set it again, so the cron would leave
-    old garbage alone until the next change of the repository.
+  - **Run the reindex also when the index was restored, too.** The hourly cron finds repositories with
+    garbage, or with an unfinished delete, by a metadata flag on the state document. A tool that
+    restores only the bytes loses it, and the reindex sets it again. (For a repository whose delete
+    was unfinished the reindex answers `429`; the cron then completes the delete.) What the state
+    document does not know, such as the blobs of uploads that were never committed, only
+    `sreg oci gc` finds; run it for each repository a day or more after the last publish in the
+    backup if you want that space back.
 
   With [retention](#docker-and-oci-images) enabled, check the manual tags before the cron runs: a
   recovered repository (one whose state document was rebuilt by the reindex) has lost them, so

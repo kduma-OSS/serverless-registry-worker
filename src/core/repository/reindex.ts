@@ -6,6 +6,9 @@
  * the delete has removed them, so it looks at the state once more afterwards and takes back what
  * it wrote for a generation that is not live any more.
  *
+ * It also makes a state document that was restored from a backup fit for garbage collection again
+ * ({@link renewCollection}).
+ *
  * The recovery cannot tell which manifests were live. It adopts the newest generation of each
  * version whose objects are all there; yanks and manual tags are lost, and a publish or a delete
  * that was interrupted may turn out as completed or undone. Nothing is deleted: what is not
@@ -30,6 +33,7 @@ import {
   checkNotPurging,
   emptyState,
   entryOf,
+  hasPendingWork,
   type LiveVersion,
   mutateState,
   nextRevision,
@@ -71,10 +75,36 @@ export async function reindexStep(
     if (cursor !== null && !("recovery" in cursor)) startAgain();
     return recoverStep(c, cursor?.recovery ?? null, budget);
   }
-  checkNotPurging(state);
   // Another recovery may have ended meanwhile; what it adopted is indexed from the beginning.
   const from = cursor === null || "recovery" in cursor ? null : cursor;
+  // Before the refusal: an interrupted delete, too, goes on only if the cron can find it.
+  if (from === null) await renewCollection(c);
+  checkNotPurging(state);
   return entriesStep(c, state, from, budget);
+}
+
+/**
+ * Lets garbage collection start afresh. After a restore two things may be wrong: the state
+ * document has lost the metadata by which the cron finds repositories with work, and the scratch
+ * file has a scan of what came after the backup, which would condemn what the restored versions
+ * need.
+ *
+ * Writing the document sets the metadata. Its candidates count as added by this write, so the
+ * verdict of every scan that started before it is void, also of one that a collection holds in
+ * memory now and stores again after the delete below. That delete is for a scan that started at a
+ * revision the restored document has yet to reach. If it hits a scan that has only just begun,
+ * the next collection begins another.
+ *
+ * A recovery needs none of this: its document is new, and so is the epoch.
+ */
+async function renewCollection(c: RepoContext): Promise<void> {
+  await mutateState<null>(c, async (state): Promise<Plan<null>> => {
+    if (state === null || !hasPendingWork(state)) return { keep: null };
+    const refs = Object.keys(state.candidates);
+    const candidates = withEntries(state.candidates, refs, nextRevision(state));
+    return { write: { ...state, candidates }, result: null };
+  });
+  await c.bucket.delete(gcScratchKey(c.adapter.eco, c.name));
 }
 
 function startAgain(): never {

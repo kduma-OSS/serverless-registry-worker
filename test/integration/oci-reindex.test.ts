@@ -2,6 +2,7 @@
 
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { collectRepositories } from "../../src/core/cron";
 import type { Grant } from "../../src/core/grants";
 import { readPackagesMeta } from "../../src/core/storage";
 import { layerBlob, singleArch } from "../fixtures/oci/images";
@@ -161,6 +162,34 @@ describe("reindex of a repository", () => {
     }
     expect((await send("DELETE", BASE, admin)).status).toBe(200);
     expect(outcome(await reindex())).toBe("404 not_found");
+  });
+});
+
+describe("a repository restored from a backup of the bytes only", () => {
+  it("is collected by the cron again after a reindex, by a new scan", async () => {
+    await send("DELETE", `${BASE}/1.0.0`, admin);
+    // The backup: 1.1.0 is live, and it needs one of the candidates.
+    const shared = (await keysOf(env.R2_BUCKET, `oci/blobs/acme__api/sha256/${SHARED.hex}/`))[0];
+    const ref = shared?.slice("oci/blobs/acme__api/".length) ?? "";
+    const state = await stateOf(env.R2_BUCKET);
+    expect(state.candidates).toHaveProperty([ref]);
+    await env.R2_BUCKET.put(STATE_KEY, JSON.stringify(state));
+    const scan = {
+      epoch: state.epoch,
+      start: state.revision,
+      after: "1.1.0",
+      unreferenced: Object.keys(state.candidates),
+      unowned: [],
+      links: [],
+    };
+    await env.R2_BUCKET.put("oci/gc/acme__api.json", JSON.stringify(scan));
+
+    expect(await collectRepositories(env, LATER)).toBe(0);
+    expect((await reindex()).status).toBe(200);
+    // The manifest of 1.0.0, its root, config and layer; not the layer that 1.1.0 shares.
+    expect(await collectRepositories(env, LATER)).toBe(4);
+    expect(await damage(env.R2_BUCKET)).toEqual([]);
+    expect(await stateOf(env.R2_BUCKET)).toMatchObject({ candidates: {}, condemned: [] });
   });
 });
 

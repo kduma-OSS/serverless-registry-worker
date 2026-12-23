@@ -14,6 +14,7 @@ import {
   patchState,
   publish,
   putBlob,
+  recording,
   STATE_KEY,
   stateOf,
   UNLIMITED,
@@ -78,6 +79,101 @@ describe("a reindex", () => {
     const bucket = await repository();
     await patchState(bucket, () => ({ purge: { id: "p" } }));
     await expect(run(bucket)).rejects.toMatchObject({ code: "rate_limited" });
+  });
+});
+
+describe("a reindex after a restore", () => {
+  const LAYER_REF = `sha256/${LAYER.hex}/${uploadId("A", 48)}`;
+  const work = async (bucket: R2Bucket) => (await bucket.head(STATE_KEY))?.customMetadata?.work;
+
+  /** Puts the state document back as a tool does that copies only the bytes. */
+  async function restoreBytes(bucket: R2Bucket): Promise<void> {
+    await bucket.put(STATE_KEY, await ((await bucket.get(STATE_KEY)) as R2ObjectBody).text());
+  }
+
+  /** The end of a scan that began at `start` and never saw the versions there are. */
+  async function putStaleScan(bucket: R2Bucket, start: number): Promise<void> {
+    const { epoch } = await stateOf(bucket);
+    const scan = { epoch, start, after: "1.2", unreferenced: [LAYER_REF], unowned: [], links: [] };
+    await bucket.put(SCRATCH, JSON.stringify(scan));
+  }
+
+  /** The versions share a layer that is a candidate, as after the delete of another version. */
+  async function withCandidate(): Promise<MemoryBucket> {
+    const bucket = await repository();
+    await patchState(bucket, () => ({ candidates: { [LAYER_REF]: 1 } }));
+    return bucket;
+  }
+
+  it.each([
+    ["candidates", { candidates: { [LAYER_REF]: 1 } }],
+    ["condemned objects", { condemned: [`sha256/${"0".repeat(64)}/${uploadId("Z", 48)}`] }],
+  ])("lets the cron find %s again and changes nothing else", async (_, pending) => {
+    const bucket = await repository();
+    await patchState(bucket, () => pending);
+    await restoreBytes(bucket);
+    expect(await work(bucket)).toBeUndefined();
+    const before = await stateOf(bucket);
+    await run(bucket, EXHAUSTED);
+    expect(await work(bucket)).toBe("1");
+    const revision = before.revision + 1;
+    const candidates = Object.fromEntries(
+      Object.keys(before.candidates).map((ref) => [ref, revision]),
+    );
+    // One write, although there were several steps.
+    expect(await stateOf(bucket)).toEqual({ ...before, revision, candidates });
+  });
+
+  it("lets the cron find an interrupted delete again, although it is refused", async () => {
+    const bucket = await repository();
+    await patchState(bucket, () => ({ purge: { id: "p" } }));
+    await restoreBytes(bucket);
+    await expect(run(bucket)).rejects.toMatchObject({ code: "rate_limited" });
+    expect(await work(bucket)).toBe("1");
+    expect((await stateOf(bucket)).purge).toEqual({ id: "p" });
+  });
+
+  it("control: collection believes a scan from after the backup", async () => {
+    const bucket = await withCandidate();
+    await putStaleScan(bucket, 1);
+    await collect(context(bucket, "g", LATER), UNLIMITED);
+    expect(await damage(bucket)).toContain("1.0: layer is lost");
+  });
+
+  it("voids that scan, also one from a revision still to come", async () => {
+    for (const ahead of [0, 5]) {
+      const bucket = await withCandidate();
+      await putStaleScan(bucket, (await stateOf(bucket)).revision + ahead);
+      await run(bucket);
+      expect(await keysOf(bucket, SCRATCH)).toEqual([]);
+      await patchState(bucket, ({ revision }) => ({ revision: revision + ahead }));
+      await collect(context(bucket, "g", LATER), UNLIMITED);
+      expect(await damage(bucket)).toEqual([]);
+      expect((await stateOf(bucket)).candidates).toEqual({});
+    }
+  });
+
+  it("voids it for a collection that is about to condemn by it", async () => {
+    const bucket = await withCandidate();
+    await putStaleScan(bucket, 1);
+    let writes = 0;
+    const gated = recording(bucket, async (call) => {
+      if (call === `put ${STATE_KEY}` && ++writes === 1) await run(bucket);
+    });
+    await collect(context(gated.bucket, "g", LATER), UNLIMITED);
+    expect(writes).toBeGreaterThan(0);
+    expect(await damage(bucket)).toEqual([]);
+  });
+
+  it("needs no such write when the state document is rebuilt", async () => {
+    const bucket = await withCandidate();
+    await putStaleScan(bucket, 1);
+    await bucket.delete(STATE_KEY);
+    await run(bucket);
+    expect(await work(bucket)).toBeUndefined();
+    await patchState(bucket, () => ({ candidates: { [LAYER_REF]: 1 } }));
+    await collect(context(bucket, "g", LATER), UNLIMITED);
+    expect(await damage(bucket)).toEqual([]);
   });
 });
 

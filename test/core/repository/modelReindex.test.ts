@@ -5,23 +5,30 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { type ReindexCursor, reindexStep } from "../../../src/core/repository/reindex";
+import { collect } from "../../../src/core/repository/gc";
 import { type ScanCursor, scanStep } from "../../../src/core/repository/scan";
 import type { Scenario } from "../../support/explore";
 import type { Program } from "../../support/gate";
 import { MemoryBucket } from "../../support/memoryBucket";
 import {
+  catches,
   clean,
   commit,
   failure,
   gc,
   holds,
+  LAYER,
   LIVE_0,
+  NO_SINCE,
+  OLD,
   P,
   publishFirst,
+  ref,
   remove,
   REUSED,
   ROOT_0,
   ROOT_1,
+  ROOT_2,
   upload,
   UPLOAD_P,
 } from "../../support/model";
@@ -32,9 +39,12 @@ import {
   keysOf,
   LATER,
   leftovers,
+  patchState,
+  publish,
   STATE_KEY,
   stateOf,
   UNLIMITED,
+  uploadId,
 } from "../../support/repository";
 
 vi.setConfig({ testTimeout: 180_000 });
@@ -72,7 +82,7 @@ describe("a reindex", () => {
         actors: { R: reindex("R"), D: remove("D", "1.0"), G: gc("G") },
         check: (end) => clean(end, {}),
       },
-      { schedules: 49, pruned: 2188, states: 2037, longest: 25 },
+      { schedules: 356, pruned: 12513, states: 11738, longest: 31 },
     ));
 
   it("and a commit that shares a layer, and a delete", () =>
@@ -86,8 +96,38 @@ describe("a reindex", () => {
         },
         check: (end) => clean(end, { P }, [UPLOAD_P]),
       },
-      { schedules: 36, pruned: 1131, states: 1129, longest: 25 },
+      { schedules: 85, pruned: 2988, states: 2946, longest: 28 },
     ));
+});
+
+describe("a reindex after a restore that left a scan from after the backup", () => {
+  const LAYER_REF = ref(LAYER, OLD);
+  const scenario: Scenario = {
+    setup: async (bucket) => {
+      await publishFirst(bucket);
+      await publish(bucket, "1.1", uploadId("B", 48), [ROOT_1]);
+      await publish(bucket, "1.2", uploadId("C", 48), [ROOT_2]);
+      await patchState(bucket, () => ({ candidates: { [LAYER_REF]: 1 } }));
+      // 1.0, which needs the layer, was deleted after the backup, before the scan came by.
+      const { epoch, revision: start } = await stateOf(bucket);
+      const unreferenced = [LAYER_REF];
+      const stale = { epoch, start, after: "1.0", unreferenced, unowned: [], links: [] };
+      await bucket.put("oci/gc/acme__api.json", JSON.stringify(stale));
+    },
+    actors: {
+      R: reindex("R"),
+      // One page, so it goes on with the scan and stores it, before or after the reindex.
+      G: (bucket) => collect(context(bucket, "G", LATER), { exhausted: () => true }, 1),
+    },
+    // Collects to the end, with the scan that is stored then.
+    check: (end) => clean(end, {}),
+  };
+
+  it("and a collection that stores the scan again: the layer is kept", () =>
+    holds(scenario, { schedules: 9, pruned: 199, states: 330, longest: 19 }));
+
+  it("control: without `since` deleting the scan is not enough", () =>
+    catches(scenario, NO_SINCE, /layer is lost/));
 });
 
 describe("the full scan", () => {
