@@ -157,7 +157,9 @@ export default {
     let problem;
     try {
       problem = await bucketProblem(env);
-    } catch {
+    } catch (err) {
+      // Only the message: no request data, no secrets.
+      console.error("Bucket check failed:", err instanceof Error ? err.message : "unknown error");
       return fail(new ValidationError("internal_error"));
     }
     let migrated: boolean;
@@ -166,7 +168,8 @@ export default {
       // No migration runs in a bucket that is not the installation's own.
       try {
         migrated = await isSchemaCurrent(env);
-      } catch {
+      } catch (err) {
+        console.error("Schema check failed:", err instanceof Error ? err.message : "unknown error");
         return fail(new ValidationError("internal_error"));
       }
     } else {
