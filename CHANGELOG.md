@@ -27,6 +27,9 @@ out breaking changes and changes that require a data migration in their own sect
 - The Composer client configuration (the package pages, private and public, and the message for
   a new secret's owner) has a "Cooldown (Composer 2.11+)" snippet: a `config.policy.cooldown`
   whose `ignore` exempts the listed packages by exact name.
+- The npm, cargo and NuGet client configurations have "Cooldown" snippets too: npm 11.17+, pnpm
+  10.16+, Yarn 4.10+ and Bun 1.3+ exempt the listed packages by exact name, Cargo 1.100+ exempts
+  the registry, and the .NET SDK 11+ delays only nuget.org.
 - cargo sparse index lines have `pubtime` (`2026-10-28T10:12:00Z`, yanked lines included), which
   Cargo's `min-publish-age` compares against.
 - `docs/spec.md` (Publishing) lists the field each ecosystem fills from `published` for
