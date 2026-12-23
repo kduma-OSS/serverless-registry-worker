@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { commitGeneration } from "../../../src/core/repository/commit";
 import { entriesOf, readGeneration } from "../../../src/core/repository/entries";
-import { type Budget, collect } from "../../../src/core/repository/gc";
+import { type Budget, collect, ORPHAN_PAGE } from "../../../src/core/repository/gc";
 import { generationRef } from "../../../src/core/repository/keys";
 import { deleteVersion, setTag } from "../../../src/core/repository/modify";
 import { hasOwner, referrersOf } from "../../../src/core/repository/referrers";
@@ -22,6 +22,7 @@ import {
   patchState,
   publish,
   putBlob,
+  recording,
   STATE_KEY,
   stateOf,
   UNLIMITED,
@@ -226,6 +227,40 @@ describe("the cascade", () => {
     expect(runs).toBeGreaterThan(1);
     expect(await versions()).toEqual(["2.0"]);
     expect(await damage(bucket)).toEqual([]);
+  });
+
+  it("deletes many referrers in pages, by the verdict of one scan", async () => {
+    // At most 16 for each subject.
+    const subjects = await Promise.all(Array.from({ length: 7 }, (_, i) => blob(`subject ${i}`)));
+    for (const [i, subject] of subjects.entries()) {
+      await publish(bucket, `2.${i}`, nextUpload(), [subject]);
+      for (let n = 0; n < 16; n++) {
+        const referrer = await blob(`referrer ${i} ${n}`);
+        await publish(bucket, `r${i}-${n}`, nextUpload(), [referrer], of(subject));
+      }
+    }
+    const c = context(bucket, "d");
+    for (const i of subjects.keys()) await deleteVersion(c, { version: `2.${i}`, allows });
+    const left = async () => (await versions()).filter((version) => version.startsWith("r"));
+    expect(await left()).toHaveLength(112);
+
+    // Together with the blobs of the deleted images.
+    const condemned = subjects.length + ORPHAN_PAGE;
+    expect(await collect(c, UNLIMITED)).toMatchObject({ outcome: "more", condemned });
+    const rest = await left();
+    expect(rest).toHaveLength(112 - ORPHAN_PAGE);
+
+    // One of them gets an owner before the next page.
+    const [kept = ""] = rest;
+    const subject = subjects[Number(kept[1])] ?? OTHER;
+    await publish(bucket, "3.0", nextUpload(), [subject]);
+    const saved = rest.filter((version) => version[1] === kept[1]);
+    const { bucket: recorded, calls } = recording(bucket);
+    await collect({ ...c, bucket: recorded }, UNLIMITED);
+    expect(await left()).toEqual(saved);
+    // The versions that stay were not read again.
+    expect(calls.filter((call) => call.startsWith("get oci/pkg/acme__api/1.0/"))).toEqual([]);
+    expect(await leftovers(bucket, [])).toEqual([]);
   });
 
   it("is taken back by the commit of a new owner", async () => {

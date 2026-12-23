@@ -59,6 +59,12 @@ export const SCAN_PAGE = 50;
 /** Condemned generations deleted between two looks at the budget. */
 const SWEEP_PAGE = 20;
 
+/**
+ * Referrers without an owner deleted with one state write. Each costs a read of its manifest, and
+ * the deletes of many versions can leave thousands of them.
+ */
+export const ORPHAN_PAGE = 100;
+
 /** Limits a run. Asked between two pieces of work, of which at least one is always done. */
 export interface Budget {
   exhausted(): boolean;
@@ -196,11 +202,13 @@ interface Verdict {
   condemned: number;
   /** Whether candidates that are due remain for another scan. */
   undecided: boolean;
+  /** Whether there are more referrers to delete by the verdict of this scan. */
+  left: boolean;
 }
 
 /**
  * The end of a scan: condemns what it found unreferenced, forgets what is referenced, and deletes
- * the nominated referrers that have no owner.
+ * the nominated referrers that have no owner, {@link ORPHAN_PAGE} at most.
  */
 function condemn(c: RepoContext, scan: Scan): Promise<Verdict> {
   const unreferenced = new Set(scan.unreferenced);
@@ -218,7 +226,7 @@ function condemn(c: RepoContext, scan: Scan): Promise<Verdict> {
   };
   return mutateState<Verdict>(c, async (state) => {
     if (state === null || state.purge !== undefined || state.epoch !== scan.epoch) {
-      return { keep: { condemned: 0, undecided: false } };
+      return { keep: { condemned: 0, undecided: false, left: false } };
     }
     const undecided = Object.entries(state.candidates).some(
       ([ref, since]) => since > scan.start && isDue(c, state, ref),
@@ -227,11 +235,12 @@ function condemn(c: RepoContext, scan: Scan): Promise<Verdict> {
     const decided = Object.entries(state.candidates).filter(([, since]) => since <= scan.start);
     const nominated = decided.flatMap(([ref]) => nominatedReferrer(state, ref) ?? []);
     const lost = withoutOwner(state, scan, nominated);
-    const doomed: Doomed[] = [];
-    for (const { version, live } of lost) {
-      const next = await doom(version, live);
-      if (next !== null) doomed.push(next);
-    }
+    const page = lost.slice(0, ORPHAN_PAGE);
+    const doomed = (
+      await mapLimit(c.concurrency, page, ({ version, live }) => doom(version, live))
+    ).filter((next) => next !== null);
+    // A damaged one stays, and only a new scan reports it.
+    const left = lost.length > page.length && doomed.length === page.length;
     const orphans = new Set(lost.map(({ version, live }) => generationRef(version, live.gen)));
     const referenced = decided
       .map(([ref]) => ref)
@@ -246,7 +255,7 @@ function condemn(c: RepoContext, scan: Scan): Promise<Verdict> {
           nominatedReferrer(state, ref) === null,
       );
     if (referenced.length + condemned.length + doomed.length === 0) {
-      return { keep: { condemned: 0, undecided: undecided || lost.length > 0 } };
+      return { keep: { condemned: 0, undecided: undecided || lost.length > 0, left } };
     }
     const next: RepositoryState = {
       ...state,
@@ -259,6 +268,7 @@ function condemn(c: RepoContext, scan: Scan): Promise<Verdict> {
         condemned: condemned.length + doomed.length,
         // The blobs of deleted referrers have become candidates only now.
         undecided: undecided || lost.length > 0,
+        left,
       },
     };
   });
@@ -313,8 +323,11 @@ async function scan(
     };
     if (i < pages.length - 1) await saveScan(c, current);
   }
-  const { condemned, undecided } = await condemn(c, current);
-  if (loaded !== null || pages.length > 1) {
+  const { condemned, undecided, left } = await condemn(c, current);
+  if (left) {
+    // The next call goes on with them; what was committed since has taken its own off the list.
+    await saveScan(c, current);
+  } else if (loaded !== null || pages.length > 1) {
     await c.bucket.delete(gcScratchKey(c.adapter.eco, c.name));
   }
   return { outcome: undecided ? "more" : "done", condemned };
