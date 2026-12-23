@@ -151,6 +151,26 @@ describe("accepted images", () => {
     ]);
   });
 
+  it("keeps the known fields of a platform alone", async () => {
+    const platform = {
+      os: "windows",
+      architecture: "amd64",
+      "os.version": "10.0.26100.1742",
+      "os.features": ["win32k"],
+    };
+    const entry = descriptor(ROOT, { platform: { ...platform, note: "x".repeat(1000) } });
+    const { manifest } = await prepare(initBody(await index([entry], SINGLE.blobs), "1.4.2"));
+    expect(manifest.native.manifests).toMatchObject([{ platform }]);
+    expect((manifest.native.manifests as Json[])[0]?.platform).toEqual(platform);
+  });
+
+  it("accepts media types of 255 characters", async () => {
+    const mediaType = `${"a".repeat(127)}/${"b".repeat(127)}`;
+    const of = await variant({ layers: [descriptor(LAYER, { mediaType })] });
+    const { mediaTypes } = await prepare(initBody(of, "1.4.2"));
+    expect(mediaTypes[`sha256-${LAYER.hex}`]).toBe(mediaType);
+  });
+
   it("falls back to the media type of the config for a Helm chart", async () => {
     const { manifest, kind } = await prepare(initBody(await helmChart(), "0.1.0"));
     expect(kind).toBe("image");
@@ -367,6 +387,37 @@ describe("refused manifests", () => {
     ["the layers of schema 1", { fsLayers: [] }, "must not have `fsLayers`"],
     ["a sha512 layer", { layers: [{ ...layer, digest: `sha512:${HEX}${HEX}` }] }, "sha256 digest"],
     ["a layer without media type", { layers: [{ ...layer, mediaType: "" }] }, "mediaType"],
+    [
+      "a layer whose type is no media type",
+      { layers: [{ ...layer, mediaType: "tar" }] },
+      "RFC 6838",
+    ],
+    [
+      "a layer type with parameters",
+      { layers: [{ ...layer, mediaType: "text/plain; charset=utf-8" }] },
+      "RFC 6838",
+    ],
+    [
+      "a layer type with a control character",
+      { layers: [{ ...layer, mediaType: "text/plain\n" }] },
+      "RFC 6838",
+    ],
+    [
+      "a layer type that is too long",
+      { layers: [{ ...layer, mediaType: `text/${"x".repeat(128)}` }] },
+      "RFC 6838",
+    ],
+    [
+      "a config whose type is no media type",
+      { config: { ...descriptor(CONFIG), mediaType: "/json" } },
+      "RFC 6838",
+    ],
+    ["an artifact type that is no media type", { artifactType: "sbom" }, "RFC 6838"],
+    [
+      "an artifact type that is too long",
+      { artifactType: `application/${"x".repeat(300)}` },
+      "RFC 6838",
+    ],
     ["a layer without size", { layers: [{ ...layer, size: "7" }] }, "size in bytes"],
     ["a negative size", { layers: [{ ...layer, size: -1 }] }, "size in bytes"],
     ["a null layer", { layers: [null] }, "layers[0] must be a descriptor"],
@@ -398,6 +449,20 @@ describe("refused manifests", () => {
 
   it("a malformed platform", async () => {
     const of = await index([descriptor(ROOT, { platform: { os: "linux" } })], SINGLE.blobs);
+    expect(await refusal(initBody(of, "1.4.2"))).toContain("platform");
+  });
+
+  it.each<[string, Json]>([
+    ["a long architecture", { architecture: "x".repeat(256) }],
+    ["a long variant", { variant: "x".repeat(256) }],
+    ["a variant that is no string", { variant: 7 }],
+    ["a long os.version", { "os.version": "x".repeat(256) }],
+    ["a long feature", { "os.features": ["win32k", "x".repeat(256)] }],
+    ["too many features", { "os.features": Array.from({ length: 65 }, (_, i) => `f${i}`) }],
+    ["features that are no list", { "os.features": "win32k" }],
+  ])("a platform with %s", async (_, fields) => {
+    const platform = { os: "windows", architecture: "amd64", ...fields };
+    const of = await index([descriptor(ROOT, { platform })], SINGLE.blobs);
     expect(await refusal(initBody(of, "1.4.2"))).toContain("platform");
   });
 

@@ -1532,6 +1532,11 @@ Rules per ecosystem:
     size and digest; a descriptor that occurs more than once is counted once;
   - an index may name one manifest for several platforms, but not twice for the same platform
     (two entries without a `platform` count as the same);
+  - every `mediaType` and `artifactType` follows the grammar of RFC 6838, 4.2 (`type/subtype`
+    without parameters, at most 127 characters each); an empty `artifactType` counts as none;
+  - `architecture`, `os`, `os.version` and `variant` of a `platform` are at most 255 characters
+    each, and `os.features` and `features` at most 64 strings of that length; other fields of it
+    are not kept in the metadata;
   - the `annotations` of one manifest or descriptor are at most 256 KiB, and the metadata the
     Worker keeps of a version (the annotations, types and platforms of its manifests, with an
     entry's annotations merged over those of its manifest) at most 1 MiB, both as JSON in UTF-8;

@@ -25,6 +25,16 @@ const MANIFEST_TYPES: Readonly<Record<string, "image" | "index">> = {
   "application/vnd.docker.distribution.manifest.list.v2+json": "index",
 };
 
+/**
+ * RFC 6838, 4.2, as the OCI image specification demands it of every media type: no parameters,
+ * and at most 127 characters on either side of the slash, 255 in all.
+ */
+const MEDIA_TYPE_RE =
+  /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
+/** Characters of a platform's fields, and features it may name. */
+const MAX_PLATFORM_TEXT = 255;
+const MAX_FEATURES = 64;
+
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
 export type FileRole = "manifest" | "config" | "layer";
@@ -127,21 +137,47 @@ function parseAnnotations(value: unknown, where: string): Record<string, string>
   return value as Record<string, string>;
 }
 
+function parseMediaType(value: unknown, where: string): string {
+  return typeof value === "string" && MEDIA_TYPE_RE.test(value)
+    ? value
+    : invalid(`${where} must be a media type (RFC 6838) of at most 255 characters.`);
+}
+
+/** The fields the image specification defines; others are not kept. */
 function parsePlatform(value: unknown, where: string): Fields | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value) || typeof value.os !== "string" || typeof value.architecture !== "string") {
     return invalid(`${where}.platform must have an \`os\` and an \`architecture\`.`);
   }
-  return value;
+  const platform: Fields = {};
+  const isText = (v: unknown) => typeof v === "string" && v.length <= MAX_PLATFORM_TEXT;
+  for (const field of ["architecture", "os", "os.version", "variant"]) {
+    const text = value[field];
+    if (text === undefined || text === null) continue;
+    if (!isText(text)) {
+      invalid(`${where}.platform.${field} must be at most ${MAX_PLATFORM_TEXT} characters.`);
+    }
+    platform[field] = text;
+  }
+  for (const field of ["os.features", "features"]) {
+    const list = value[field];
+    if (list === undefined || list === null) continue;
+    if (!Array.isArray(list) || list.length > MAX_FEATURES || !list.every(isText)) {
+      invalid(
+        `${where}.platform.${field} must be at most ${MAX_FEATURES} strings of at most ` +
+          `${MAX_PLATFORM_TEXT} characters.`,
+      );
+    }
+    platform[field] = list;
+  }
+  return platform;
 }
 
 function parseDescriptor(value: unknown, where: string): Descriptor {
   if (!isRecord(value)) return invalid(`${where} must be a descriptor.`);
-  const { digest, mediaType, size } = value;
+  const { digest, size } = value;
   if (!isDigest(digest)) return invalid(`${where}.digest must be a sha256 digest.`);
-  if (typeof mediaType !== "string" || mediaType === "") {
-    return invalid(`${where}.mediaType must be a non-empty string.`);
-  }
+  const mediaType = parseMediaType(value.mediaType, `${where}.mediaType`);
   if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
     return invalid(`${where}.size must be a size in bytes.`);
   }
@@ -202,7 +238,11 @@ async function parseManifest(value: unknown, where: string): Promise<GraphManife
     json.subject === undefined || json.subject === null
       ? undefined
       : parseDescriptor(json.subject, `${name}: subject`).digest;
-  const type = artifactType === "" ? undefined : artifactType;
+  // Some tools write an empty one for none.
+  const type =
+    artifactType === undefined || artifactType === ""
+      ? undefined
+      : parseMediaType(artifactType, `${name}: artifactType`);
   const effectiveType = type ?? config?.mediaType;
   return {
     digest,
