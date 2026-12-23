@@ -28,7 +28,8 @@ export default defineConfig({
   ],
   test: {
     setupFiles: ["./test/setup.ts"],
-    // scripts/ holds Node scripts with their own `node --test` tests.
-    exclude: [...configDefaults.exclude, "scripts/**"],
+    // scripts/ holds Node scripts with their own `node --test` tests; test/e2e/ runs against a
+    // real deployment, by hand.
+    exclude: [...configDefaults.exclude, "scripts/**", "test/e2e/**"],
   },
 });

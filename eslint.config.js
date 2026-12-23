@@ -3,7 +3,7 @@ import { defineConfig } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  { ignores: ["node_modules/", ".wrangler/", "dist/", "coverage/"] },
+  { ignores: ["node_modules/", ".wrangler/", "dist/", "coverage/", "test/e2e/oci/.cache/"] },
   js.configs.recommended,
   tseslint.configs.strict,
   tseslint.configs.stylistic,

@@ -41,7 +41,8 @@ src/
   pages/                # HTML rendering for the landing page and admin panel (template strings)
 public/                 # static assets served through Workers Static Assets (CSS, minimal vanilla JS)
 test/                   # vitest + @cloudflare/vitest-pool-workers tests (core, adapters, pages,
-                        # integration) and fixtures
+                        # integration) and fixtures; test/e2e/oci is a harness an operator runs
+                        # by hand against a real deployment (not part of `npm test`)
 docs/                   # specification, API contract, deployment guide
 .github/workflows/      # CI (check, lint, test), the release workflow, and for installations: deploy,
                         # update (from upstream) and configure (bindings)
