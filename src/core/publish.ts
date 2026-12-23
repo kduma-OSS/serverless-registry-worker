@@ -18,9 +18,16 @@ import type {
 } from "../adapters/types";
 import { isEco } from "../adapters/types";
 import type { Env } from "../env";
+import { removeVersions } from "./admin";
 import { requireRole, type Identity } from "./auth";
-import { appendWindowHours, maxUploadBytes, presignConfig } from "./config";
-import { channelFromRef, isValidChannel, parseDevVersion, type DevVersion } from "./devbuild";
+import { appendWindowHours, devRetentionDays, maxUploadBytes, presignConfig } from "./config";
+import {
+  channelFromRef,
+  expiredDevBuilds,
+  isValidChannel,
+  parseDevVersion,
+  type DevVersion,
+} from "./devbuild";
 import { ValidationError } from "./errors";
 import { devBuildOf } from "./grantVersions";
 import { foldCase, isAllowed } from "./grants";
@@ -32,6 +39,7 @@ import {
   encodePackageName,
   headStaged,
   isManifest,
+  listVersionNames,
   mayShareKeys,
   manifestExists,
   manifestKey,
@@ -49,7 +57,7 @@ import {
   type StagingMeta,
   type StagingResult,
 } from "./storage";
-import { settlePackage, writeRepairMarker } from "./settle";
+import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
 import { rfc3339 } from "./time";
 
 export type PublishEnv = Pick<
@@ -59,6 +67,7 @@ export type PublishEnv = Pick<
   | "ECOSYSTEMS"
   | "MAX_UPLOAD_BYTES"
   | "APPEND_WINDOW_HOURS"
+  | "DEV_RETENTION_DAYS"
   | "S3_ENDPOINT"
   | "S3_ACCESS_KEY_ID"
   | "S3_SECRET_ACCESS_KEY"
@@ -652,22 +661,99 @@ async function revertAppend(env: PublishEnv, m: Manifest, files: readonly Manife
   );
 }
 
+/** What the retention of dev builds did before the rebuild of a commit. */
+interface Expired {
+  /** Whether versions were deleted, or may have been (a failure, an earlier attempt). */
+  removed: boolean;
+  /** The index file keys of the deleted versions. */
+  indexKeys: string[];
+  /** The repair marker that precedes the deletes, to drop once the rebuild succeeded. */
+  markerKey?: string | undefined;
+}
+
+const NOTHING_EXPIRED: Expired = { removed: false, indexKeys: [] };
+
+/**
+ * The retention of dev builds (see "Dev builds" in docs/spec.md), run by the commit of a dev
+ * build before its rebuild: deletes the dev builds of the package, of every dev channel, that
+ * {@link expiredDevBuilds} names at `now`, never the version committed. Only the manifests of
+ * the dev builds are read. It is a system action: no `delete` grant is consulted.
+ *
+ * Never throws, since the version is stored and its publication must not depend on old builds:
+ * - a failure to list or read the builds deletes nothing and is dropped; the next commit of a
+ *   dev build of the package selects again;
+ * - a failure while deleting may have removed some builds. `removeVersions` wrote a repair
+ *   marker before the first delete (and tries to leave a fresh one), and `removed` makes the
+ *   rebuild of this commit cover whatever is gone. What is left expires at a later commit.
+ * Nothing is logged: the builds are found again, and the marker records the package.
+ *
+ * `resumed` is a commit finished by a retry: the attempt before it may have deleted builds and
+ * failed in its rebuild, so the result says `removed` even when nothing is left to delete, and
+ * the retry clears their entries of the dependency graph without waiting for the repair.
+ */
+async function expireDevBuilds(
+  env: PublishEnv,
+  adapter: Adapter,
+  manifest: Manifest,
+  publicUrl: string,
+  now: Date,
+  resumed: boolean,
+): Promise<Expired> {
+  const days = devRetentionDays(env);
+  if (days === 0 || parseDevVersion(manifest.version) === null) return NOTHING_EXPIRED;
+  const nothing: Expired = resumed ? { removed: true, indexKeys: [] } : NOTHING_EXPIRED;
+  const { eco, name } = manifest;
+  let victims: Manifest[];
+  try {
+    const others = (await listVersionNames(env, eco, name)).filter(
+      (version) => version !== manifest.version && parseDevVersion(version) !== null,
+    );
+    if (others.length === 0) return nothing;
+    const read = await Promise.all(others.map((version) => readManifest(env, eco, name, version)));
+    // The prefix may hold another package's versions (`@a/b__c`, `@a__b/c`): those are not ours.
+    const builds = read.filter((m): m is Manifest => m !== null && ownsManifest(adapter, name, m));
+    // The committed build takes part, so that an older build of its channel is not the newest.
+    const expired = new Set(expiredDevBuilds([manifest, ...builds], now, days));
+    victims = builds.filter((m) => expired.has(m.version));
+  } catch {
+    return nothing;
+  }
+  if (victims.length === 0) return nothing;
+  try {
+    const removed = await removeVersions(env, adapter, name, victims, publicUrl, now);
+    return { removed: true, indexKeys: removed.indexKeys, markerKey: removed.markerKey };
+  } catch {
+    return {
+      removed: true,
+      indexKeys: victims.flatMap((m) => indexKeysOf(adapter, m, publicUrl)),
+    };
+  }
+}
+
+/**
+ * The rebuild of a commit. With `expired.removed` it also covers the dev builds the retention
+ * deleted: the whole package's entries of the dependency graph are replaced instead of the
+ * committed version's alone, and the marker that preceded the deletes is dropped afterwards.
+ */
 async function settleCommitted(
   env: PublishEnv,
   adapter: Adapter,
   manifest: Manifest,
   publicUrl: string,
   now: Date,
+  expired: Expired = NOTHING_EXPIRED,
 ): Promise<void> {
   await settlePackage(env, adapter, manifest.name, { publicUrl }, now, {
     target: { version: manifest.version },
-    deps: "target",
+    deps: expired.removed ? "all" : "target",
     touch: true,
-    indexKeys: indexKeysOf(adapter, manifest, publicUrl),
+    indexKeys: [...indexKeysOf(adapter, manifest, publicUrl), ...expired.indexKeys],
     // The manifest is written: a failed rebuild must always leave a marker, because a refused
     // retry (4xx) is not repeated by the CLI and the repair is then the only recovery.
     marker: "always",
   });
+  const { markerKey } = expired;
+  if (markerKey !== undefined) await tryWrite(() => deleteRepairMarker(env, markerKey));
 }
 
 function indexKeysOf(adapter: Adapter, manifest: Manifest, publicUrl: string): string[] {
@@ -766,7 +852,10 @@ async function finishCommit(
     }
   }
   if (manifest !== null) {
-    await settleCommitted(env, adapter, manifest, publicUrl, now);
+    // Before the rebuild, so that one rebuild covers the new version and the expired builds;
+    // here rather than in `commit`, so that a resumed commit finishes an interrupted retention.
+    const expired = await expireDevBuilds(env, adapter, manifest, publicUrl, now, mode.fillOnly);
+    await settleCommitted(env, adapter, manifest, publicUrl, now, expired);
   } else {
     await settlePackage(env, adapter, where.name, { publicUrl }, now, {
       target: { version: where.version },

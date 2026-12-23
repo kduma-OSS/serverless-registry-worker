@@ -237,6 +237,7 @@ as set in the dashboard and, for one that is not set, the default the Worker use
 | `APPEND_WINDOW_HOURS`            | `24`                                           | how long after publishing files may still be appended to a generic version                                                                        |
 | `TOKEN_PREFIX`                   | empty                                          | a fixed prefix such as `srg_` in front of every issued token, so leaked tokens can be found with grep; existing tokens keep working               |
 | `LOGIN_TOKEN_EXTENDED_TTL_HOURS` | `24`                                           | how long a pull token lasts when it is approved with "extended validity" (1 to 720); otherwise a pull token lasts one hour                        |
+| `DEV_RETENTION_DAYS`             | `7`                                            | days a dev build is kept (0 to 3650); `0` keeps every dev build (see below)                                                                       |
 | `MAX_PUBLISH_SCOPES`             | `20`                                           | most package versions one publish login token can approve (1 to 100); the approval link carries them too, so it is also capped at 8000 characters |
 | `CHECK_UPDATES`                  | `true`                                         | the Settings page compares the running version with the latest release on GitHub (once a day)                                                     |
 | `SHOW_VERSION`                   | `true`                                         | `false` hides the version in the page footer from visitors who are not signed in (see below)                                                      |
@@ -244,6 +245,17 @@ as set in the dashboard and, for one that is not set, the default the Worker use
 A value set in the dashboard stays in place across deploys and updates. Do not add a `vars`
 block to `wrangler.jsonc` for this: Wrangler re-applies every value in `vars` on each deploy,
 which would overwrite the dashboard and make updates conflict with your copy of the file.
+
+`DEV_RETENTION_DAYS` bounds the storage that dev builds (the versions CI publishes for every
+push and pull request) take. When a dev build of a package is published, the Worker deletes the
+dev builds of that package that are older than this many days, in all of its dev channels,
+except the newest build of each channel, so `dev-main` or a pull request's channel keeps
+resolving. Releases and other versions are never touched, and the publishing credential needs
+no `delete` grant for it. There is no scheduled cleanup: a package that no dev build is
+published to any more keeps the builds it has (delete them, or the package, from the panel), and
+a new value takes effect at the next dev build of each package. A lock file pinned to an exact
+dev build installs only while that build exists, so choose a value longer than you expect such
+pins to live, or `0` to keep every dev build and clean up by hand.
 
 `SHOW_VERSION=false` is cosmetic. The login, first-run, error and public repository pages then
 name no version in their footer, but signed-in users still see it, and `GET /api/v1/version`

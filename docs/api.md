@@ -146,6 +146,7 @@ the contract allows:
 | `ECOSYSTEMS`          | `composer,npm,cargo,generic,nuget,swift,maven` (all) | enabled ecosystems; a disabled one is treated as unknown: `<eco>` paths answer `404 not_found`, `eco` in `init` is `400 invalid_request`, listings omit it and every path of its read protocol (e.g. `/generic/…`, `/nuget/…`, `/swift/…`, `/maven/…`) answers `404 not_found` |
 | `MAX_UPLOAD_BYTES`    | `536870912` (512 MiB)                                | largest `size` of each file in `init`                                                                                                                                                                                                                                          |
 | `APPEND_WINDOW_HOURS` | `24`                                                 | how long after `published` files may still be appended to a version (6.4.1)                                                                                                                                                                                                    |
+| `DEV_RETENTION_DAYS`  | `7`                                                  | days a dev build is kept after `published`; the `commit` of a dev build deletes the older ones of the package, except the build each dev channel resolves to (6.4.2); `0` keeps them all; an integer from 0 to 3650, anything else means the default                           |
 | `MAX_PUBLISH_SCOPES`  | `20`                                                 | most `scopes` a publish login (2.6, 6.20) can name; 1 to 100, anything else means the default                                                                                                                                                                                  |
 | `TOKEN_PREFIX`        | empty                                                | optional token prefix (2.1)                                                                                                                                                                                                                                                    |
 | `SESSION_SECRET`      | none (a secret)                                      | HMAC key of the panel session cookie (2.3); while it is unset, a panel login answers `500 internal_error` naming the setting; rotating it invalidates every session                                                                                                            |
@@ -1806,6 +1807,15 @@ is resolved at `init`, when the files are declared, and written as resolved then
 that calls `commit` is held to rule 5 again, but changes nothing in `build`. Yank, unyank,
 reindex and `backfill-digests` keep it.
 
+Dev builds expire (docs/spec.md, "Dev builds", Retention). The `commit` of a dev build (6.5)
+deletes the dev builds of the same package, in every dev channel, whose `published` is more than
+`DEV_RETENTION_DAYS` days old (default 7; `0` turns this off), except the build each dev channel
+resolves to: its newest build that is not yanked, or its newest yanked one when all are yanked.
+Nothing else is ever deleted by it, and it is the registry's own action: the `delete` grants of
+the publishing credential are not consulted. An expired build answers `404 not_found` like a
+deleted version, so an exact dev build version (in a lock file, say) works only while the build
+exists; like a deleted version it can be published again.
+
 A dev build is never what a client gets without asking for one: it stays installable by its
 exact version and listed wherever every visible version is listed, but no "latest" of a read
 protocol names it while the credential sees any other version. The sections of the protocols say
@@ -1832,9 +1842,12 @@ manifest (an append adds its entries to `files` with a conditional write, retrie
 copies the files to their final keys, deleting each staged file once copied (computing the
 adapter's extra digests on the way, see below), records its result as pending, writes the
 computed digests into the manifest, rebuilds the package index (and npm dist-tags) and records
-the result as settled. When the copy fails, the commit deletes its manifest again (an append
-removes its file entries again) and rebuilds the package, because other requests may have
-indexed the provisional manifest in the meantime.
+the result as settled. The commit of a dev build first deletes the expired dev builds of the
+package (6.4.2), so that the one rebuild covers them; the response does not name them, and a
+failure to delete them never fails the commit (they are deleted by a later one). When the copy
+fails, the commit deletes its manifest again (an append removes its file entries again) and
+rebuilds the package, because other requests may have indexed the provisional manifest in the
+meantime.
 
 Extra digests: an adapter may declare a static list of algorithms (`digests`, any of `sha1`,
 `md5`, `sha512`) for ecosystems whose clients verify more than SHA-256. `init` records the

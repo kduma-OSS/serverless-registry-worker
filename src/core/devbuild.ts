@@ -189,6 +189,47 @@ export function newestDevBuilds(versions: Iterable<string>): Map<string, string>
   return new Map([...newest].map(([channel, { version }]) => [channel, version]));
 }
 
+/** What the retention needs to know of a version: its manifest has these fields. */
+export interface DevBuildAge {
+  version: string;
+  /** `manifest.published`: RFC 3339, set by the Worker at commit. */
+  published: string;
+  yanked: boolean;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PUBLISHED_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+/**
+ * The dev builds the retention removes at `now`, in the order given: those published more than
+ * `days` days ago (exactly `days` days is still kept), except the build each dev channel
+ * resolves to, which never expires: the newest build of the channel that is not yanked (by
+ * {@link compareDevBuilds}), or the newest yanked one when every build of the channel is
+ * yanked. A yanked build that is not the kept one expires like any other. Versions that are
+ * not dev builds are never returned, nor is a build whose `published` is not a timestamp (its
+ * age is unknown). `days` of `0` (or anything that is not a positive number) turns the
+ * retention off.
+ */
+export function expiredDevBuilds(
+  versions: Iterable<DevBuildAge>,
+  now: Date,
+  days: number,
+): string[] {
+  if (!(days > 0) || !Number.isFinite(days)) return [];
+  const builds = [...versions].filter((v) => isDevVersion(v.version));
+  const live = newestDevBuilds(builds.filter((v) => !v.yanked).map((v) => v.version));
+  const any = newestDevBuilds(builds.map((v) => v.version));
+  const kept = new Set([...any].map(([channel, version]) => live.get(channel) ?? version));
+  const limit = now.getTime() - days * DAY_MS;
+  return builds
+    .filter((v) => {
+      if (kept.has(v.version) || !PUBLISHED_RE.test(v.published)) return false;
+      const published = Date.parse(v.published);
+      return !Number.isNaN(published) && published < limit;
+    })
+    .map((v) => v.version);
+}
+
 /**
  * The item a "latest" or a headline names in a list sorted highest first: the first one that is
  * not a dev build, and the first dev build only when the list has nothing else, so that a dev
