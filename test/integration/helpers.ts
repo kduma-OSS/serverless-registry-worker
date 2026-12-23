@@ -64,9 +64,13 @@ export async function expectReadRedirect(
 }
 
 /** Compare the same resource and identity, including protocol-specific headers and errors. */
-export async function expectHeadParity(path: string, options: CallOptions = {}): Promise<Response> {
-  const get = await call("GET", path, options);
-  const head = await call("HEAD", path, options);
+export async function expectHeadParity(
+  path: string,
+  options: CallOptions = {},
+  send: typeof call = call,
+): Promise<Response> {
+  const get = await send("GET", path, options);
+  const head = await send("HEAD", path, options);
   expect(head.status, path).toBe(get.status);
   expect(await head.text(), path).toBe("");
   expect(head.headers.get("cache-control")).toBe("private, no-store");
@@ -81,6 +85,8 @@ export async function expectHeadParity(path: string, options: CallOptions = {}):
     "digest",
     "x-resolved-version",
     "x-resolved-file",
+    "docker-content-digest",
+    "oci-filters-applied",
     "retry-after",
   ]) {
     expect(head.headers.get(name), `${path} ${name}`).toBe(get.headers.get(name));

@@ -5,4 +5,6 @@ coverage
 .context
 package-lock.json
 test/fixtures
+test/e2e/oci/.cache
+test/e2e/oci/results
 test/core/qr.fixtures.json

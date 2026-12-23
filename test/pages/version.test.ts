@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assignPackages, createGroup } from "../../src/core/groups";
-import { versionPage, type VersionPageData } from "../../src/pages/version";
+import { type ImageData, versionPage, type VersionPageData } from "../../src/pages/version";
 
 const ctx = {
   host: "packages.example.com",
@@ -185,5 +185,84 @@ describe("the breadcrumb of a version page and its groups", () => {
 
   it("is unchanged without groups", () => {
     expect(crumbs(versionPage(ctx, data))).not.toContain("group-");
+  });
+});
+
+describe("versionPage of an oci version", () => {
+  const digest = (n: number) => `sha256:${String(n).repeat(64)}`;
+  const image = (extra: Partial<ImageData> = {}): VersionPageData => ({
+    ...data,
+    eco: "oci",
+    name: "acme/api",
+    oci: {
+      digest: digest(1),
+      mediaType: "application/vnd.oci.image.index.v1+json",
+      kind: "image",
+      tags: [],
+      manualTags: [],
+      details: { content: "image", annotations: {}, manifests: [] },
+      legacy: false,
+      referrers: [],
+      ...extra,
+    },
+  });
+
+  it("shows only what a single image has", () => {
+    const page = versionPage(ctx, image());
+    expect(page).toContain('<h2 id="image">Image</h2>');
+    expect(page).toContain(`<th scope="row">Digest</th><td><code>${digest(1)}</code></td>`);
+    for (const absent of ["Platforms", "Attestations", " tags</th>", "Referrers", "Annotations"]) {
+      expect(page).not.toContain(absent);
+    }
+  });
+
+  it("labels attestations as such and tells manual from automatic tags", () => {
+    const page = versionPage(
+      ctx,
+      image({
+        tags: ["1", "latest", "stable"],
+        manualTags: ["stable"],
+        details: {
+          content: "image",
+          annotations: {},
+          manifests: [
+            { digest: digest(2), platform: "linux/amd64" },
+            { digest: digest(3), attestation: { of: digest(2) } },
+            { digest: digest(4), attestation: {} },
+            { digest: digest(5) },
+          ],
+        },
+      }),
+    );
+    const row = (name: string) =>
+      new RegExp(`<th scope="row">${name}</th><td>(.*?)</td>`, "s").exec(page)?.[1] ?? "";
+    expect(row("Platforms")).toContain('<span class="badge">linux/amd64</span>');
+    expect(row("Platforms")).not.toContain(digest(3));
+    expect(row("Attestations")).toContain("attestation of linux/amd64</span>");
+    expect(row("Attestations")).toContain(digest(4));
+    expect(row("Other manifests")).toContain(digest(5));
+    expect(row("Automatic tags")).toContain('<span class="badge">latest</span>');
+    expect(row("Automatic tags")).not.toContain("stable");
+    expect(row("Manual tags")).toContain("stable");
+    expect(page).toContain("they can differ for another credential");
+  });
+
+  it("escapes annotations, types and names", () => {
+    const evil = "<script>x</script>";
+    const page = versionPage(ctx, {
+      ...image({
+        details: {
+          content: "artifact",
+          artifactType: evil,
+          annotations: { [evil]: evil },
+          manifests: [{ digest: digest(2), platform: evil }],
+        },
+        referrers: [{ digest: digest(3), size: 1, artifactType: evil, legacy: false }],
+      }),
+      name: evil,
+    });
+    expect(page).toContain('<h2 id="image">Artifact</h2>');
+    expect(page).toContain("Annotations</h2>");
+    expect(page).not.toContain(evil);
   });
 });

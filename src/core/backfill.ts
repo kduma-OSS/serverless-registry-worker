@@ -4,6 +4,7 @@ import type { Manifest } from "../adapters/types";
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
 import { ownsManifest } from "./identity";
+import { requireRepositoryVersion } from "./repository/operations";
 import { computeStoredDigests, isManifest, manifestKey, readManifest, updateJson } from "./storage";
 
 /** Fields that must still describe the same publication when the hashes are ready. */
@@ -23,9 +24,12 @@ function declaration(m: Manifest): string {
   });
 }
 
-/** The caller enforces admin access. Does not rebuild indexes or change archive bytes. */
+/**
+ * The caller enforces admin access. Does not rebuild indexes or change archive bytes. A no-op for
+ * a repository, whose files are named by their SHA-256 and have no other digests.
+ */
 export async function backfillDigests(
-  env: Pick<Env, "R2_BUCKET" | "ECOSYSTEMS">,
+  env: Pick<Env, "R2_BUCKET" | "AUTH" | "ECOSYSTEMS">,
   eco: string,
   rawName: string,
   rawVersion: string,
@@ -36,6 +40,11 @@ export async function backfillDigests(
   }
   const name = adapter.storedName?.(rawName) ?? rawName;
   const version = adapter.storedVersion?.(rawVersion) ?? rawVersion;
+  if (adapter.repository !== undefined) {
+    const target = { adapter, name, now: new Date(), publicUrl: "" };
+    await requireRepositoryVersion(env, target, version);
+    return { eco: adapter.eco, name, version, updated: false };
+  }
   const original = await readManifest(env, adapter.eco, name, version);
   if (original === null || !ownsManifest(adapter, name, original, version))
     throw new ValidationError("not_found");

@@ -13,12 +13,8 @@
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
 import { readSchemaVersion } from "./migrate";
-import {
-  hasPackagesMeta,
-  rebuildPackagesMeta,
-  readInstallationMarker,
-  writeInstallationMarker,
-} from "./storage";
+import { rebuildPackagesMeta } from "./packagesMeta";
+import { hasPackagesMeta, readInstallationMarker, writeInstallationMarker } from "./storage";
 
 export type BucketEnv = Pick<Env, "AUTH" | "R2_BUCKET">;
 

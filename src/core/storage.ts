@@ -17,6 +17,7 @@ import { DIGEST_ALGORITHMS, ECOS, isEco, isManifestFile } from "../adapters/type
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
 import { compareVersions, parseVersion } from "./semver";
+import { beganAfter } from "./upload";
 
 export type StorageEnv = Pick<Env, "R2_BUCKET">;
 
@@ -51,19 +52,22 @@ const FLAT_NAMES: ReadonlySet<Eco> = new Set<Eco>(["cargo", "nuget", "swift", "m
  * ecosystems `/` becomes `__`, so `@a__b/c` and `@a/b__c` share keys. A key decodes in more
  * than one way only when `__` occurs at more than one position, overlapping runs counted
  * (`___`, or `__` twice: `@a__b__c`, `a___b`); with a single position the `/` must be there.
- * Flat ecosystems encode nothing.
+ * Flat ecosystems encode nothing, and an OCI repository name never contains `__`, so every
+ * `__` of its key is a `/`.
  */
 export function mayShareKeys(eco: Eco, encoded: string): boolean {
-  return !FLAT_NAMES.has(eco) && /___|__.*__/.test(encoded);
+  return eco !== "oci" && !FLAT_NAMES.has(eco) && /___|__.*__/.test(encoded);
 }
 
 /**
  * Reverses {@link encodePackageName}. Composer and npm names contain exactly one `/`, so only
- * the first `__` is turned back into `/`; cargo, NuGet, swift (`scope.name`) and maven
+ * the first `__` is turned back into `/`; OCI repository names have any number of segments and
+ * no `__` of their own, so every one is; cargo, NuGet, swift (`scope.name`) and maven
  * (`group:artifact`) names never contain `/` and are returned as they are (they may contain
  * `__`). `.` and `:` are never encoded.
  */
 export function decodePackageName(encoded: string, eco?: Eco): string {
+  if (eco === "oci") return encoded.replaceAll(NAME_SEPARATOR, "/");
   return eco !== undefined && FLAT_NAMES.has(eco) ? encoded : encoded.replace(NAME_SEPARATOR, "/");
 }
 
@@ -163,7 +167,7 @@ export async function hasPackagesMeta(env: StorageEnv): Promise<boolean> {
 }
 
 /** Every object under a prefix, following list cursors. */
-async function listAll(env: StorageEnv, prefix: string): Promise<R2Object[]> {
+export async function listAll(env: StorageEnv, prefix: string): Promise<R2Object[]> {
   const objects: R2Object[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -607,7 +611,7 @@ export interface PackageMetaEntry {
 /**
  * `_meta/packages.json`: every package per ecosystem, keyed by the decoded name, e.g.
  * `{ "composer": { "acme/sdk": { "versions": 2, "updated": "2026-10-28T10:12:00Z" } },
- * "npm": {}, "cargo": {}, "generic": {}, "nuget": {}, "swift": {}, "maven": {} }`. It is derived data: {@link rebuildPackagesMeta}
+ * "npm": {}, "cargo": {}, "generic": {}, "nuget": {}, "swift": {}, "maven": {}, "oci": {} }`. It is derived data: `rebuildPackagesMeta`
  * recreates it from the listing of manifests.
  */
 export type PackagesMeta = Record<Eco, Record<string, PackageMetaEntry>>;
@@ -803,7 +807,10 @@ async function ownName(env: StorageEnv, key: string, encoded: string, eco: Eco):
 }
 
 /** The entries of one ecosystem computed from the listing of its manifests. */
-async function scanPackages(env: StorageEnv, eco: Eco): Promise<Record<string, PackageMetaEntry>> {
+export async function scanPackages(
+  env: StorageEnv,
+  eco: Eco,
+): Promise<Record<string, PackageMetaEntry>> {
   const prefix = `${eco}/pkg/`;
   const found = new Map<string, { versions: number; updated: Date }>();
   for (const object of await listAll(env, prefix)) {
@@ -826,17 +833,13 @@ async function scanPackages(env: StorageEnv, eco: Eco): Promise<Record<string, P
   return out;
 }
 
-/**
- * Recomputes `_meta/packages.json` from the listing of manifests (version count per package and
- * the newest manifest upload as `updated`), for one ecosystem or for all of them.
- */
-export async function rebuildPackagesMeta(env: StorageEnv, eco?: Eco): Promise<PackagesMeta> {
-  const ecos = eco === undefined ? ECOS : [eco];
-  const scanned = await Promise.all(ecos.map((e) => scanPackages(env, e)));
+/** Replaces all entries of some ecosystems. */
+export function replacePackagesMeta(
+  env: StorageEnv,
+  entries: readonly (readonly [Eco, Record<string, PackageMetaEntry>])[],
+): Promise<PackagesMeta> {
   return updateMeta(env, (meta) => {
-    ecos.forEach((e, i) => {
-      meta[e] = scanned[i] ?? {};
-    });
+    for (const [eco, packages] of entries) meta[eco] = packages;
   });
 }
 
@@ -1049,6 +1052,11 @@ export interface StagingMeta {
   append?: boolean;
   /** Extra digests the adapter declared at `init`, computed at `commit` (docs/api.md 6.5). */
   digests?: DigestAlgorithm[];
+  /**
+   * Repositories only: the rest of the prepared publish and the objects found by `init`, as
+   * `repository/publish.ts` needs them. `manifest` is then the normalised metadata.
+   */
+  repository?: Record<string, unknown>;
   /** `[<source>.]<project>` of the credential that called `init`. */
   publishedBy: string;
   /** RFC 3339. */
@@ -1098,6 +1106,7 @@ function isStagingMeta(value: unknown): value is StagingMeta {
     (value.digests === undefined ||
       (Array.isArray(value.digests) &&
         value.digests.every((d) => (DIGEST_ALGORITHMS as readonly unknown[]).includes(d)))) &&
+    (value.repository === undefined || isRecord(value.repository)) &&
     typeof value.publishedBy === "string" &&
     typeof value.createdAt === "string" &&
     typeof value.expires === "string"
@@ -1290,13 +1299,33 @@ export async function deleteStaging(env: StorageEnv, uploadId: string): Promise<
   );
 }
 
-/**
- * Upload ids whose staging prefix is older than `olderThan`: by `createdAt` of `meta.json`, or,
- * when the meta is missing or not JSON, by the newest `uploaded` of the prefix's objects. An
- * upload whose meta body cannot be read is skipped in this run (it is not counted as stale), so
- * that it cannot make the whole cleanup fail; the next run tries it again.
- */
+/** An upload whose staging area may be removed; `meta` is `null` when missing or malformed. */
+export interface StaleStaging {
+  uploadId: string;
+  meta: StagingMeta | null;
+}
+
+/** The upload ids of {@link listStaleUploads}. */
 export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promise<string[]> {
+  return (await listStaleUploads(env, olderThan)).stale.map(({ uploadId }) => uploadId);
+}
+
+/**
+ * The uploads whose staging prefix is older than `olderThan`, sorted by id: by `createdAt` of
+ * `meta.json`, or, when the meta is missing or not JSON, by the newest `uploaded` of the
+ * prefix's objects. An upload whose meta body cannot be read is skipped in this run (it is not
+ * counted as stale), so that it cannot make the whole cleanup fail; the next run tries it again.
+ *
+ * Every publish of the last day has a prefix, and each record is an R2 operation, of which an
+ * invocation has a limited number. So uploads whose id tells that they are younger are not looked
+ * at, and of the others only `limit`: first those after the id `after`, then from the beginning.
+ * `last` is the last of them if there are more.
+ */
+export async function listStaleUploads(
+  env: StorageEnv,
+  olderThan: Date,
+  { limit = Infinity, after }: { limit?: number; after?: string | undefined } = {},
+): Promise<{ stale: StaleStaging[]; last: string | undefined }> {
   const groups = new Map<string, { newest: Date; hasMeta: boolean }>();
   for (const object of await listAll(env, STAGING_PREFIX)) {
     const rest = object.key.slice(STAGING_PREFIX.length);
@@ -1308,8 +1337,13 @@ export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promis
     if (object.key === stagingMetaKey(uploadId)) group.hasMeta = true;
     groups.set(uploadId, group);
   }
-  const stale: string[] = [];
-  for (const [uploadId, group] of groups) {
+  const old = [...groups].filter(([uploadId]) => !beganAfter(uploadId, olderThan));
+  old.sort(([a], [b]) => (a < b ? -1 : 1));
+  const isNext = ([uploadId]: (typeof old)[number]) => after === undefined || uploadId > after;
+  const inOrder = [...old.filter(isNext), ...old.filter((upload) => !isNext(upload))];
+  const chosen = inOrder.slice(0, limit);
+  const stale: StaleStaging[] = [];
+  for (const [uploadId, group] of chosen) {
     let meta: StagingMeta | null = null;
     if (group.hasMeta) {
       try {
@@ -1320,7 +1354,7 @@ export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promis
     }
     const created = meta === null ? NaN : Date.parse(meta.createdAt);
     const age = Number.isNaN(created) ? group.newest.getTime() : created;
-    if (age < olderThan.getTime()) stale.push(uploadId);
+    if (age < olderThan.getTime()) stale.push({ uploadId, meta });
   }
-  return stale.sort();
+  return { stale, last: inOrder.length > limit ? chosen.at(-1)?.[0] : undefined };
 }

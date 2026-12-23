@@ -5,7 +5,7 @@
  */
 
 import { getAdapter } from "../adapters/index";
-import type { Adapter, Eco, Manifest, ManifestFile } from "../adapters/types";
+import type { Adapter, Eco, Manifest, ManifestFile, VersionKind } from "../adapters/types";
 import type { Env } from "../env";
 import { tokenPrefix } from "./config";
 import {
@@ -41,6 +41,7 @@ import {
   type LoginAuthRecord,
   type RoleGrants,
 } from "./auth";
+import type { AccessIdentity } from "./closure";
 import { ValidationError } from "./errors";
 import { parseGroupDisplay, type GroupDisplay } from "./groups";
 import { syncGhRepoIndex } from "./ghindex";
@@ -48,6 +49,13 @@ import { validateGrants } from "./grants";
 import { planIssueAction, type IssueAction } from "./grantIssues";
 import { parseResolveMigrationIssues, reconcileMigrationIssues } from "./grantStorage";
 import { ownsManifest } from "./identity";
+import {
+  deleteRepository,
+  deleteRepositoryVersion,
+  reindexRepository,
+  type ReindexResponse,
+  yankRepositoryVersion,
+} from "./repository/operations";
 import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
 import {
   deleteVersion as deleteVersionObjects,
@@ -73,11 +81,29 @@ export interface PackageVersion {
   published: string;
   yanked: boolean;
   files: ManifestFile[];
+  /** Only for a version of an `oci` package, and there always. */
+  oci?: OciVersion;
+}
+
+/** What the API tells about a version of an `oci` package (docs/api.md 5 and 6.6). */
+export interface OciVersion {
+  /** Digest (`sha256:<hex>`) and media type of the root manifest. */
+  digest: string;
+  mediaType: string;
+  kind: VersionKind;
+  /** The tags that resolve to the version for the caller, sorted. */
+  tags: string[];
 }
 
 /** The API view of a version manifest. */
-export function toPackageVersion(m: Manifest): PackageVersion {
-  return { version: m.version, published: m.published, yanked: m.yanked, files: m.files };
+export function toPackageVersion(m: Manifest, oci?: OciVersion): PackageVersion {
+  return {
+    version: m.version,
+    published: m.published,
+    yanked: m.yanked,
+    files: m.files,
+    ...(oci === undefined ? {} : { oci }),
+  };
 }
 
 function notFound(message = "Not found."): ValidationError {
@@ -149,6 +175,12 @@ async function deleteMarkerBestEffort(env: PackageAdminEnv, markerKey: string): 
   }
 }
 
+/**
+ * Whoever yanks a version without a login of its own, e.g. in a test. Which tags the answer names
+ * depends on what the caller may read, and this one reads nothing.
+ */
+const NOBODY: AccessIdentity = { project: "", roles: [], grants: emptyGrants() };
+
 /** Sets `manifest.yanked` of a version and rebuilds everything derived from the manifests. */
 async function setYanked(
   env: PackageAdminEnv,
@@ -158,10 +190,16 @@ async function setYanked(
   yanked: boolean,
   now: Date,
   publicUrl: string,
+  identity: AccessIdentity,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
   const adapter = requireAdapter(env, eco);
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    const target = { adapter, name, now, publicUrl };
+    const { manifest, oci } = await yankRepositoryVersion(env, target, version, yanked, identity);
+    return { eco: adapter.eco, name, ...toPackageVersion(manifest, oci) };
+  }
   let changed = false;
   const manifest = await updateJson<Manifest>(
     env,
@@ -199,8 +237,9 @@ export async function yank(
   rawVersion: string,
   now: Date,
   publicUrl: string,
+  identity: AccessIdentity = NOBODY,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
-  return setYanked(env, eco, rawName, rawVersion, true, now, publicUrl);
+  return setYanked(env, eco, rawName, rawVersion, true, now, publicUrl, identity);
 }
 
 /** `POST /api/v1/packages/<eco>/<name>/<version>/unyank` (idempotent): the reverse of yank. */
@@ -211,8 +250,9 @@ export async function unyank(
   rawVersion: string,
   now: Date,
   publicUrl: string,
+  identity: AccessIdentity = NOBODY,
 ): Promise<{ eco: Eco; name: string } & PackageVersion> {
-  return setYanked(env, eco, rawName, rawVersion, false, now, publicUrl);
+  return setYanked(env, eco, rawName, rawVersion, false, now, publicUrl, identity);
 }
 
 /** `DELETE /api/v1/packages/<eco>/<name>/<version>`: the version can be published again. */
@@ -227,6 +267,10 @@ export async function deleteVersion(
   const adapter = requireAdapter(env, eco);
   const version = requireVersion(adapter, rawVersion);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    await deleteRepositoryVersion(env, { adapter, name, now, publicUrl }, version);
+    return { eco: adapter.eco, name, version, deleted: true };
+  }
   const manifest = await readManifest(env, adapter.eco, name, version);
   if (manifest === null || !ownsManifest(adapter, name, manifest, version)) {
     throw notFound("Version not found.");
@@ -267,6 +311,10 @@ export async function deletePackage(
 ): Promise<{ eco: Eco; name: string; deletedVersions: string[] }> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    const deletedVersions = await deleteRepository(env, { adapter, name, now, publicUrl });
+    return { eco: adapter.eco, name, deletedVersions };
+  }
   // Another package may share the keys (`@a/b__c`, `@a__b/c`): only this package's own
   // manifests are deleted, and the other's versions and files stay. A pure alias owns none and
   // has no meta entry, so it is not found.
@@ -307,7 +355,8 @@ export async function deletePackage(
 
 /**
  * `POST /api/v1/packages/<eco>/<name>/reindex`: rebuilds the index and the package's entries
- * of the dependency graph from the manifests.
+ * of the dependency graph from the manifests. For a repository it is one step of that; `body`
+ * may have the cursor of the one before.
  */
 export async function reindex(
   env: PackageAdminEnv,
@@ -315,9 +364,13 @@ export async function reindex(
   rawName: string,
   now: Date,
   publicUrl: string,
-): Promise<{ eco: Eco; name: string; manifests: number }> {
+  body: Record<string, unknown> = {},
+): Promise<{ eco: Eco; name: string; manifests: number } | ReindexResponse> {
   const adapter = requireAdapter(env, eco);
   const name = storedName(adapter, rawName);
+  if (adapter.repository !== undefined) {
+    return reindexRepository(env, { adapter, name, now, publicUrl }, body);
+  }
   // settlePackage leaves out the manifests of another package under the same keys. A name that
   // owns none of them is not found, but the settle first hands the shared index files to the
   // single other package under the keys (built from its own manifests, written with

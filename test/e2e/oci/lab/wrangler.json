@@ -1,0 +1,9 @@
+{
+  "$schema": "../../../../node_modules/wrangler/config-schema.json",
+  "name": "sreg-e2e-lab",
+  "main": "worker.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": { "directory": "../../../../public", "binding": "ASSETS" },
+  "kv_namespaces": [{ "binding": "AUTH", "id": "auth" }],
+  "r2_buckets": [{ "binding": "R2_BUCKET", "bucket_name": "serverless-registry" }]
+}

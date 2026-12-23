@@ -17,6 +17,7 @@ import {
   readCredentialView,
   reindex,
   removeCredential,
+  requireAdapter,
   updateGrants,
   unyank,
   yank,
@@ -36,6 +37,15 @@ import {
   type KindHint,
 } from "./core/auth";
 import { acceptBucket, bucketProblem } from "./core/bucket";
+import {
+  hiddenEcos,
+  type HiddenEcos,
+  requireCompleteGrants,
+  requireKnownEco,
+  visible,
+  visibleCredential,
+  visibleGrants,
+} from "./core/clientFilter";
 import { identityMayModify } from "./core/modify";
 import { publicUrl } from "./core/config";
 import { createLoginSession, opsAllow, pollLoginSession } from "./core/login";
@@ -60,6 +70,13 @@ import {
   type PublicRepository,
 } from "./core/public";
 import { commit, init } from "./core/publish";
+import {
+  deleteTag,
+  pruneRepository,
+  putTag,
+  scanRepository,
+  type RepositoryTarget,
+} from "./core/repository/operations";
 import { compareVersions, parseVersion } from "./core/semver";
 import type { Env } from "./env";
 import { Router, type Params } from "./router";
@@ -90,6 +107,9 @@ export function apiRest(path: string): string | null {
   return null;
 }
 
+/** The one endpoint that names its ecosystem in the body. */
+const INIT_PATH = `${API_PREFIX}/publish/init`;
+
 /** Headers on every `/api/v1` response. */
 export const API_HEADERS: Readonly<Record<string, string>> = {
   "x-min-client-version": MIN_CLIENT_VERSION,
@@ -114,6 +134,8 @@ export interface ApiContext {
   now: Date;
   /** `PUBLIC_URL`, or the request's origin when it is not set. */
   publicUrl: string;
+  /** The ecosystems the client is too old to know (docs/api.md section 3). */
+  hidden: HiddenEcos;
   /** Outgoing requests (GitHub); injectable for tests. */
   fetch: typeof fetch;
 }
@@ -234,6 +256,13 @@ function requireMayModify(
   }
 }
 
+/** The package of the path, for the endpoints that only repositories have. */
+function repositoryTarget(c: ApiContext): RepositoryTarget {
+  const adapter = requireAdapter(c.env, p(c, "eco"));
+  const name = adapter.storedName?.(p(c, "name")) ?? p(c, "name");
+  return { adapter, name, now: c.now, publicUrl: c.publicUrl };
+}
+
 /**
  * The operations that moved to `/api/v2` in Worker 0.6.0 (docs/api.md 1.1): method, path after
  * the prefix, and the route. They are registered under `/api/v2` as they are and under `/api/v1`
@@ -246,7 +275,12 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
     {
       auth: ADMIN,
       handler: async (c) =>
-        ok(await publicAccessView(c.env, await readPublicAccess(c.env, { fresh: true }))),
+        ok(
+          visibleGrants(
+            c.hidden,
+            await publicAccessView(c.env, await readPublicAccess(c.env, { fresh: true })),
+          ),
+        ),
     },
   ],
   [
@@ -255,6 +289,9 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
     {
       auth: ADMIN,
       handler: async (c) => {
+        if (c.hidden.size > 0) {
+          requireCompleteGrants(c.hidden, (await readPublicAccess(c.env, { fresh: true })).grants);
+        }
         const { grants, group_display } = parsePublicAccessBody(c.body);
         const access = await replacePublicGrants(
           c.env,
@@ -262,7 +299,7 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
           parseResolveMigrationIssues(c.body),
           group_display,
         );
-        return ok(await writtenPublicAccessView(c.env, access));
+        return ok(visibleGrants(c.hidden, await writtenPublicAccessView(c.env, access)));
       },
     },
   ],
@@ -272,8 +309,11 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
     {
       auth: ADMIN,
       handler: async (c) => {
+        if (c.hidden.size > 0) {
+          requireCompleteGrants(c.hidden, (await readPublicAccess(c.env, { fresh: true })).grants);
+        }
         const access = await replacePublicGrants(c.env, [], []);
-        return ok({ ...access, dependencies: [] });
+        return ok(visibleGrants(c.hidden, { ...access, dependencies: [] }));
       },
     },
   ],
@@ -282,8 +322,10 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
     "/public-repositories",
     {
       auth: ADMIN,
-      handler: async (c) =>
-        ok({ repositories: await readPublicRepositories(c.env, { fresh: true }) }),
+      handler: async (c) => {
+        const repositories = await readPublicRepositories(c.env, { fresh: true });
+        return ok({ repositories: repositories.map((r) => visibleGrants(c.hidden, r)) });
+      },
     },
   ],
   [
@@ -294,7 +336,7 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
       handler: async (c) => {
         const repository = await createPublicRepository(c.env, c.body, new URL(c.publicUrl).host);
         return created({
-          repository,
+          repository: visibleGrants(c.hidden, repository),
           dependencies: await repositoryDependencies(c.env, repository),
         });
       },
@@ -307,7 +349,10 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
       auth: ADMIN,
       handler: async (c) => {
         const repository = await requireRepository(c.env, p(c, "id"));
-        return ok({ repository, dependencies: await repositoryDependencies(c.env, repository) });
+        return ok({
+          repository: visibleGrants(c.hidden, repository),
+          dependencies: await repositoryDependencies(c.env, repository),
+        });
       },
     },
   ],
@@ -322,6 +367,7 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
         if (current === undefined) {
           throw new ValidationError("not_found", "Public repository not found.");
         }
+        requireCompleteGrants(c.hidden, current.grants);
         const repository = parseRepositoryBody(
           c.body,
           repositories,
@@ -332,7 +378,10 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
           c.env,
           repositories.map((r) => (r.id === repository.id ? repository : r)),
         );
-        return ok({ repository, dependencies: await repositoryDependencies(c.env, repository) });
+        return ok({
+          repository: visibleGrants(c.hidden, repository),
+          dependencies: await repositoryDependencies(c.env, repository),
+        });
       },
     },
   ],
@@ -358,27 +407,53 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
   [
     "GET",
     "/credentials",
-    { auth: ADMIN, handler: async (c) => ok(await listCredentialViews(c.env)) },
+    {
+      auth: ADMIN,
+      handler: async (c) => {
+        const { credentials } = await listCredentialViews(c.env);
+        return ok({ credentials: credentials.map((view) => visibleCredential(c.hidden, view)) });
+      },
+    },
   ],
   [
     "POST",
     "/credentials",
     {
       auth: ADMIN,
-      handler: async (c) => created(await createCredential(c.env, c.body, c.now)),
+      handler: async (c) => {
+        const { credential, ...secret } = await createCredential(c.env, c.body, c.now);
+        return created({ credential: visibleCredential(c.hidden, credential), ...secret });
+      },
     },
   ],
   [
     "GET",
     "/credentials/:project",
-    { auth: ADMIN, handler: async (c) => ok(await readCredentialView(c.env, p(c, "project"))) },
+    {
+      auth: ADMIN,
+      handler: async (c) =>
+        ok(visibleCredential(c.hidden, await readCredentialView(c.env, p(c, "project")))),
+    },
   ],
   [
     "PATCH",
     "/credentials/:project",
     {
       auth: ADMIN,
-      handler: async (c) => ok(await updateGrants(c.env, p(c, "project"), c.body)),
+      handler: async (c) => {
+        const project = p(c, "project");
+        if (c.hidden.size > 0) {
+          const { read_grants, publish_grants, yank_grants, delete_grants } =
+            await readCredentialView(c.env, project);
+          requireCompleteGrants(c.hidden, [
+            ...read_grants,
+            ...publish_grants,
+            ...yank_grants,
+            ...delete_grants,
+          ]);
+        }
+        return ok(visibleCredential(c.hidden, await updateGrants(c.env, project, c.body)));
+      },
     },
   ],
   [
@@ -414,7 +489,13 @@ const routes = new Router<ApiRoute>()
     auth: "any",
     ops: "any",
     handler: (c) => {
-      const { roles, grants, scopes, ops } = c.identity;
+      const { roles, scopes, ops } = c.identity;
+      const grants = {
+        read: visible(c.hidden, c.identity.grants.read),
+        publish: visible(c.hidden, c.identity.grants.publish),
+        yank: visible(c.hidden, c.identity.grants.yank),
+        delete: visible(c.hidden, c.identity.grants.delete),
+      };
       return ok({
         project: c.identity.project,
         kind: primaryKind(roles),
@@ -427,8 +508,8 @@ const routes = new Router<ApiRoute>()
           ...(roles.includes("delete") ? { delete: grants.delete } : {}),
         },
         include_public: roles.includes("read") && includesPublicGrants(c.identity.record),
-        ...(scopes === undefined ? {} : { scopes }),
-        ...(ops === undefined ? {} : { ops }),
+        ...(scopes === undefined ? {} : { scopes: visible(c.hidden, scopes) }),
+        ...(ops === undefined ? {} : { ops: visible(c.hidden, ops) }),
       });
     },
   })
@@ -452,17 +533,25 @@ const routes = new Router<ApiRoute>()
         : ok({ status: "approved", ...result.issued });
     },
   })
-  .add("POST", "/api/v1/publish/init", {
+  .add("POST", INIT_PATH, {
     auth: PUBLISHERS,
     handler: async (c) => ok(await init(c.env, c.identity, c.body, c.now)),
   })
   .add("POST", "/api/v1/publish/commit", {
     auth: PUBLISHERS,
-    handler: async (c) => created(await commit(c.env, c.identity, c.body, c.now, c.publicUrl)),
+    handler: async (c) =>
+      created(
+        await commit(c.env, c.identity, c.body, c.now, c.publicUrl, (eco) =>
+          requireKnownEco(c.hidden, eco),
+        ),
+      ),
   })
   .add("GET", "/api/v1/packages", {
     auth: READERS,
-    handler: async (c) => ok(await listPackages(c.env, c.identity)),
+    handler: async (c) => {
+      const { packages } = await listPackages(c.env, c.identity);
+      return ok({ packages: visible(c.hidden, packages) });
+    },
   })
   .add("GET", "/api/v1/packages/:eco/:name", {
     auth: READERS,
@@ -473,7 +562,10 @@ const routes = new Router<ApiRoute>()
     ops: { op: "yank", version: true },
     handler: async (c) => {
       requireMayModify(c, "yank", p(c, "eco"), p(c, "name"), p(c, "version"));
-      return ok(await yank(c.env, p(c, "eco"), p(c, "name"), p(c, "version"), c.now, c.publicUrl));
+      const { env, now, publicUrl, identity } = c;
+      return ok(
+        await yank(env, p(c, "eco"), p(c, "name"), p(c, "version"), now, publicUrl, identity),
+      );
     },
   })
   .add("POST", "/api/v1/packages/:eco/:name/:version/unyank", {
@@ -481,8 +573,9 @@ const routes = new Router<ApiRoute>()
     ops: { op: "unyank", version: true },
     handler: async (c) => {
       requireMayModify(c, "unyank", p(c, "eco"), p(c, "name"), p(c, "version"));
+      const { env, now, publicUrl, identity } = c;
       return ok(
-        await unyank(c.env, p(c, "eco"), p(c, "name"), p(c, "version"), c.now, c.publicUrl),
+        await unyank(env, p(c, "eco"), p(c, "name"), p(c, "version"), now, publicUrl, identity),
       );
     },
   })
@@ -506,12 +599,34 @@ const routes = new Router<ApiRoute>()
   })
   .add("POST", "/api/v1/packages/:eco/:name/reindex", {
     auth: ADMIN,
-    handler: async (c) => ok(await reindex(c.env, p(c, "eco"), p(c, "name"), c.now, c.publicUrl)),
+    handler: async (c) =>
+      ok(await reindex(c.env, p(c, "eco"), p(c, "name"), c.now, c.publicUrl, c.body)),
+  })
+  .add("POST", "/api/v1/packages/:eco/:name/gc", {
+    auth: ADMIN,
+    handler: async (c) => ok(await scanRepository(c.env, repositoryTarget(c), c.body)),
+  })
+  .add("POST", "/api/v1/packages/:eco/:name/prune", {
+    auth: DELETERS,
+    // No login is approved for this, so a login token may not do it (`ops`).
+    handler: async (c) => {
+      requireMayModify(c, "delete", p(c, "eco"), p(c, "name"));
+      return ok(await pruneRepository(c.env, repositoryTarget(c), c.body));
+    },
   })
   .add("POST", "/api/v1/packages/:eco/:name/:version/backfill-digests", {
     auth: ADMIN,
     handler: async (c) =>
       ok(await backfillDigests(c.env, p(c, "eco"), p(c, "name"), p(c, "version"))),
+  })
+  .add("PUT", "/api/v1/packages/:eco/:name/tags/:tag", {
+    auth: PUBLISHERS,
+    handler: async (c) =>
+      ok(await putTag(c.env, repositoryTarget(c), c.identity, p(c, "tag"), c.body)),
+  })
+  .add("DELETE", "/api/v1/packages/:eco/:name/tags/:tag", {
+    auth: PUBLISHERS,
+    handler: async (c) => ok(await deleteTag(c.env, repositoryTarget(c), c.identity, p(c, "tag"))),
   })
   .add("POST", "/api/v1/credentials/:project/secrets", {
     auth: ADMIN,
@@ -539,14 +654,23 @@ for (const [method, rest, route] of MOVED) {
 // New in `/api/v2`, so there is no retired `/api/v1` route to answer for it.
 routes.add("PATCH", `${API_PREFIX_V2}/public-access`, {
   auth: ADMIN,
+  // It leaves the grants alone, so a client that does not see all of them may do it, too.
   handler: async (c) =>
-    ok(await writtenPublicAccessView(c.env, await patchPublicAccess(c.env, c.body))),
+    ok(
+      visibleGrants(
+        c.hidden,
+        await writtenPublicAccessView(c.env, await patchPublicAccess(c.env, c.body)),
+      ),
+    ),
 });
 
-/** Section 3: `400` for a malformed `X-Client-Version`, `426` below the minimum. */
-function checkClientVersion(request: Request): void {
+/**
+ * Section 3: `400` for a malformed `X-Client-Version`, `426` below the minimum. Returns the
+ * version, `null` for a client that names none.
+ */
+function checkClientVersion(request: Request): string | null {
   const header = request.headers.get("x-client-version");
-  if (header === null) return;
+  if (header === null) return null;
   const value = header.trim();
   if (!CLIENT_VERSION_RE.test(value) || parseVersion(value) === null) {
     throw new ValidationError("invalid_request", "X-Client-Version must be a semver version.");
@@ -556,6 +680,20 @@ function checkClientVersion(request: Request): void {
       "client_too_old",
       `This registry requires sreg ${MIN_CLIENT_VERSION} or newer.`,
     );
+  }
+  return value;
+}
+
+/** The ecosystem of a path below `/api/v1/packages/<eco>/`, whether a route has it or not. */
+function ecoOfPath(path: string): string | null {
+  const prefix = `${API_PREFIX}/packages/`;
+  if (!path.startsWith(prefix)) return null;
+  const [eco = "", ...below] = path.slice(prefix.length).split("/");
+  if (below.length === 0) return null;
+  try {
+    return decodeURIComponent(eco);
+  } catch {
+    return null;
   }
 }
 
@@ -645,7 +783,9 @@ async function dispatch(
   now: Date,
   fetcher: typeof fetch,
 ): Promise<Response> {
-  if (url.pathname !== `${API_PREFIX}/version`) checkClientVersion(request);
+  const exempt = url.pathname === `${API_PREFIX}/version`;
+  const hidden = hiddenEcos(exempt ? null : checkClientVersion(request));
+  requireKnownEco(hidden, ecoOfPath(url.pathname));
 
   const match = routes.match(request.method, url.pathname);
   if (match === null) throw new ValidationError("not_found");
@@ -653,6 +793,7 @@ async function dispatch(
 
   // A retired route answers `410` whatever the body is.
   const body = route.retired === true ? {} : await readBody(request);
+  if (url.pathname === INIT_PATH) requireKnownEco(hidden, body.eco);
 
   let identity = ANONYMOUS;
   if (route.auth !== "none") {
@@ -683,6 +824,7 @@ async function dispatch(
     identity,
     now,
     publicUrl: publicUrl(env, request),
+    hidden,
     fetch: fetcher,
   });
   return jsonResponse(result.body, result.status, API_HEADERS);

@@ -1,4 +1,3 @@
-import { getAdapter } from "./adapters/index";
 import { API_HEADERS, apiRest, handleApi, isApiPath } from "./api";
 import { bucketMismatchError, bucketProblem } from "./core/bucket";
 import { cleanup } from "./core/cron";
@@ -9,12 +8,12 @@ import type { Env } from "./env";
 import { publicUrl } from "./core/config";
 import { readPublicRepositories, repositoryForHost, type PublicRepository } from "./core/public";
 import {
+  adapterOfPath,
   nativeError,
   handleNative,
   handlePublic,
   handlePublicSite,
   isPublicPath,
-  publicEcoOf,
 } from "./native";
 import { handlePanel, handlePublicSitePanel } from "./panel";
 import { SCHEMA_VERSION } from "./version";
@@ -76,8 +75,7 @@ async function route(
   if (site !== null) return routePublicSite(request, env, url, site);
   if (isApiPath(url.pathname)) return handleApi(request, env, url);
   if (isPublicPath(url.pathname)) return handlePublic(request, env, url);
-  const eco = url.pathname.split("/")[1] ?? "";
-  const adapter = getAdapter(env, eco);
+  const adapter = adapterOfPath(env, url.pathname);
   if (adapter !== null) return handleNative(request, env, adapter, url);
   return (await handlePanel(request, env, url, { waitUntil })) ?? serveAsset(request, env);
 }
@@ -95,8 +93,7 @@ function usesBucket(env: Env, url: URL, site: PublicRepository | null): boolean 
     const rest = apiRest(url.pathname) ?? "";
     return rest === "/packages" || rest.startsWith("/packages/") || rest.startsWith("/publish/");
   }
-  const eco = publicEcoOf(url.pathname) ?? url.pathname.split("/")[1] ?? "";
-  return getAdapter(env, eco) !== null;
+  return adapterOfPath(env, url.pathname) !== null;
 }
 
 /** Seconds a client is told to wait before retrying while the data migrates. */
@@ -141,10 +138,7 @@ export default {
     const site = await publicSiteFor(env, request, url);
     // Errors before routing still need the native cache policy and HEAD handling.
     function fail(error: ValidationError, extra: Record<string, string> = {}) {
-      const adapter = getAdapter(
-        env,
-        publicEcoOf(url.pathname) ?? url.pathname.split("/")[1] ?? "",
-      );
+      const adapter = adapterOfPath(env, url.pathname);
       if (adapter !== null || isPublicPath(url.pathname)) {
         return nativeError(request, adapter, error, extra);
       }
@@ -163,7 +157,9 @@ export default {
     let problem;
     try {
       problem = await bucketProblem(env);
-    } catch {
+    } catch (err) {
+      // Only the message: no request data, no secrets.
+      console.error("Bucket check failed:", err instanceof Error ? err.message : "unknown error");
       return fail(new ValidationError("internal_error"));
     }
     let migrated: boolean;
@@ -172,7 +168,8 @@ export default {
       // No migration runs in a bucket that is not the installation's own.
       try {
         migrated = await isSchemaCurrent(env);
-      } catch {
+      } catch (err) {
+        console.error("Schema check failed:", err instanceof Error ? err.message : "unknown error");
         return fail(new ValidationError("internal_error"));
       }
     } else {

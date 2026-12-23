@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ADAPTERS } from "../../src/adapters/index";
-import { ECOS } from "../../src/adapters/types";
+import { DEFAULT_ECOS } from "../../src/adapters/types";
 import type { Grant } from "../../src/core/grants";
 import {
   QR_IMAGE_MARKER,
@@ -115,6 +115,27 @@ describe("the message for a key secret", () => {
     expect(message).toContain(
       "Maven: all artifacts in subgroups of com.acme at any depth (versions 1.*)",
     );
+  });
+
+  it("describes oci grants, which open no dependencies", () => {
+    const message = text({
+      grants: {
+        read: [
+          { eco: "oci", package: "acme/**", versions: "1.*", transitive: true },
+          { eco: "oci", package: "acme/*", versions: "*", transitive: true },
+        ],
+        publish: [],
+        yank: [],
+        delete: [],
+      },
+    });
+    expect(message).toContain("OCI: every repository below acme/ at any depth (versions 1.*)");
+    expect(message).toContain("OCI: every package whose name starts with acme/ (all versions)");
+    expect(message).not.toContain("depend on");
+    expect(message).toContain("Using OCI packages");
+    expect(message).toContain("docker pull ");
+    expect(message).toContain("--password-stdin");
+    expect(message).not.toContain("podman");
   });
 
   it("reads a full expression clause by clause", () => {
@@ -263,7 +284,7 @@ describe("the message for a login secret", () => {
 
 describe("every ecosystem", () => {
   it("has a configuration in the message of a read key", () => {
-    const grants: Grant[] = ECOS.map((eco) => ({
+    const grants: Grant[] = DEFAULT_ECOS.map((eco) => ({
       eco,
       package: eco === "maven" ? "org.acme:lib" : "acme-pkg",
       versions: "*",
@@ -272,7 +293,7 @@ describe("every ecosystem", () => {
       input({ grants: { read: grants, publish: [], yank: [], delete: [] } }),
     );
     const found = headings(blocks).filter((h) => h.startsWith("Using "));
-    expect(found).toHaveLength(ECOS.length);
+    expect(found).toHaveLength(DEFAULT_ECOS.length);
     for (const block of blocks) if (block.t === "code") expect(block.text.trim()).not.toBe("");
   });
 

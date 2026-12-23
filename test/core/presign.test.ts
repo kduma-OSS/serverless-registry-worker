@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   amzDate,
+  deriveSigningKey,
   presignGet,
   presignPut,
   presignRead,
@@ -274,5 +275,35 @@ describe("presignRead", () => {
     expect(new URL(get.url).searchParams.get("response-content-disposition")).toBe(
       'attachment; filename="a.zip"',
     );
+  });
+});
+
+describe("deriveSigningKey", () => {
+  it("gives the same signatures as deriving the key for every URL", async () => {
+    const signingKey = await deriveSigningKey(R2.secretAccessKey, NOW);
+    for (const key of ["a", "b/c"]) {
+      const put = {
+        ...R2,
+        key,
+        contentLength: 7,
+        sha256Base64: sha256HexToBase64(SHA256_HEX),
+        now: NOW,
+      };
+      expect((await presignPut({ ...put, signingKey })).url).toBe((await presignPut(put)).url);
+    }
+  });
+
+  it("cannot sign for another day", async () => {
+    const signingKey = await deriveSigningKey(R2.secretAccessKey, new Date("2026-10-27T23:59:59Z"));
+    await expect(
+      presignPut({
+        ...R2,
+        key: "a",
+        contentLength: 7,
+        sha256Base64: sha256HexToBase64(SHA256_HEX),
+        now: NOW,
+        signingKey,
+      }),
+    ).rejects.toThrow(TypeError);
   });
 });

@@ -20,6 +20,7 @@ import {
   setupStatus,
   showVersion,
   tokenPrefix,
+  untaggedRetentionDays,
   type PresignEnv,
 } from "../../src/core/config";
 import { ValidationError } from "../../src/core/errors";
@@ -120,10 +121,21 @@ describe("maxUploadBytes", () => {
 });
 
 describe("enabledEcosystems", () => {
-  it("enables every ecosystem by default", () => {
+  it("enables every ecosystem but oci by default", () => {
     const all = ["composer", "npm", "cargo", "generic", "nuget", "swift", "maven"];
-    expect(enabledEcosystems(env)).toEqual(all);
+    expect(enabledEcosystems({})).toEqual(all);
     expect(enabledEcosystems({ ECOSYSTEMS: " " })).toEqual(all);
+  });
+
+  it("enables oci only when it is named", () => {
+    expect(enabledEcosystems({ ECOSYSTEMS: "" })).not.toContain("oci");
+    expect(enabledEcosystems({ ECOSYSTEMS: "OCI" })).toEqual(["oci"]);
+    expect(enabledEcosystems({ ECOSYSTEMS: "oci,npm" })).toEqual(["npm", "oci"]);
+  });
+
+  it("names the default list in the settings", () => {
+    const setting = setupStatus({}).find((item) => item.name === "ECOSYSTEMS");
+    expect(setting?.default).toBe("composer,npm,cargo,generic,nuget,swift,maven");
   });
 
   it("parses a list, ignoring unknown names, case and duplicates", () => {
@@ -192,6 +204,21 @@ describe("defaults of unset settings", () => {
   });
 });
 
+describe("untaggedRetentionDays", () => {
+  it("is off when unset, and for anything that is not a number of days", () => {
+    for (const value of [undefined, "", " ", "0", "-1", "1.5", "30d", "off", "true", "36501"]) {
+      const env = value === undefined ? {} : { OCI_UNTAGGED_RETENTION_DAYS: value };
+      expect(untaggedRetentionDays(env), String(value)).toBeNull();
+    }
+  });
+
+  it("is a number of days", () => {
+    expect(untaggedRetentionDays({ OCI_UNTAGGED_RETENTION_DAYS: "1" })).toBe(1);
+    expect(untaggedRetentionDays({ OCI_UNTAGGED_RETENTION_DAYS: " 30 " })).toBe(30);
+    expect(untaggedRetentionDays({ OCI_UNTAGGED_RETENTION_DAYS: "36500" })).toBe(36500);
+  });
+});
+
 describe("tokenPrefix", () => {
   it("returns the configured prefix", () => {
     expect(tokenPrefix({ TOKEN_PREFIX: "srg_" })).toBe("srg_");
@@ -241,6 +268,7 @@ describe("setupStatus", () => {
       "ECOSYSTEMS",
       "MAX_UPLOAD_BYTES",
       "APPEND_WINDOW_HOURS",
+      "OCI_UNTAGGED_RETENTION_DAYS",
       "TOKEN_PREFIX",
       "LOGIN_TOKEN_EXTENDED_TTL_HOURS",
       "MAX_PUBLISH_SCOPES",

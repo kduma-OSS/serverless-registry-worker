@@ -29,10 +29,12 @@ export interface Env {
   CHECK_UPDATES?: string;
   /** Anything but `"true"` hides the version in the footer of pages without a signed-in user. */
   SHOW_VERSION?: string;
-  /** Comma-separated enabled ecosystems, e.g. `composer,npm,cargo,generic,nuget,swift,maven`. */
+  /** Comma-separated enabled ecosystems, e.g. `composer,npm,cargo`; `oci` must be named. */
   ECOSYSTEMS?: string;
   /** How long after publishing files may still be appended to a generic version, in hours. */
   APPEND_WINDOW_HOURS?: string;
+  /** Age in days at which the cron prunes untagged versions of `oci`; unset: never. */
+  OCI_UNTAGGED_RETENTION_DAYS?: string;
   /** Fixed prefix of issued tokens; unset or empty for none. */
   TOKEN_PREFIX?: string;
   /** Validity of an extended pull login token, in hours (default 24). */

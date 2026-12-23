@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { ADAPTERS } from "../../src/adapters/index";
-import type { Eco, Snippet } from "../../src/adapters/types";
+import type { Eco, Snippet, VersionPin } from "../../src/adapters/types";
 import { firstAlternatives } from "../../src/pages/handover";
 
 const BASE = "https://packages.example.com";
+
+const CLIENT_ADAPTERS = (Object.keys(ADAPTERS) as Eco[]).map(
+  (eco) => [eco, ADAPTERS[eco]] as const,
+);
 
 /** One package name per ecosystem, in its own syntax. */
 const NAMES: Readonly<Record<Eco, string>> = {
@@ -14,6 +18,7 @@ const NAMES: Readonly<Record<Eco, string>> = {
   nuget: "Acme.Sdk",
   swift: "acme.networking",
   maven: "com.acme:sdk",
+  oci: "acme/api",
 };
 
 /** The groups of alternatives and their variants, in order, per ecosystem. */
@@ -53,6 +58,7 @@ const GROUPS: Readonly<Record<Eco, Record<string, string[]>>> = {
   maven: {
     "Build tool": ["Maven", "Maven", "Gradle", "Environment variables", "Environment variables"],
   },
+  oci: { Client: ["Docker", "Podman", "Kubernetes", "Helm", "ORAS", "Environment variables"] },
 };
 
 function groupsOf(snippets: { group?: string; variant?: string }[]): Record<string, string[]> {
@@ -64,7 +70,7 @@ function groupsOf(snippets: { group?: string; variant?: string }[]): Record<stri
 }
 
 describe("client configuration snippets", () => {
-  for (const [eco, adapter] of Object.entries(ADAPTERS) as [Eco, (typeof ADAPTERS)[Eco]][]) {
+  for (const [eco, adapter] of CLIENT_ADAPTERS) {
     it(`${eco}: describe every snippet and group the alternatives`, () => {
       const snippets = adapter.clientConfig(BASE, "shop:secret", [NAMES[eco]]);
       expect(snippets.length).toBeGreaterThan(0);
@@ -82,6 +88,7 @@ describe("client configuration snippets", () => {
       const text = env.map((s) => s.body).join("\n");
       if (eco === "cargo") expect(text).toContain("CARGO_REGISTRIES_SREG_TOKEN=shop:secret");
       else if (eco === "composer") expect(text).toContain("export COMPOSER_AUTH='{");
+      else if (eco === "oci") expect(text).toContain('"${REGISTRY_TOKEN#*:}" | docker login');
       else
         expect(text).toMatch(
           /\$REGISTRY_TOKEN|\$\{REGISTRY_TOKEN\}|%REGISTRY_TOKEN%|env\.REGISTRY_TOKEN|getenv\("REGISTRY_TOKEN"\)/,
@@ -108,9 +115,10 @@ describe("version snippets", () => {
       "<groupId>com.acme</groupId>\n  <artifactId>sdk</artifactId>\n  <version>1.2.3</version>",
       'implementation("com.acme:sdk:1.2.3")\n',
     ],
+    oci: ["docker pull packages.example.com/acme/api:1.2.3\n"],
   };
 
-  for (const [eco, adapter] of Object.entries(ADAPTERS) as [Eco, (typeof ADAPTERS)[Eco]][]) {
+  for (const [eco, adapter] of CLIENT_ADAPTERS) {
     it(`${eco}: pin the version, with a description`, () => {
       const snippets = adapter.versionSnippets?.(`${BASE}/`, NAMES[eco], VERSION) ?? [];
       expect(snippets.length).toBeGreaterThan(0);
@@ -120,6 +128,48 @@ describe("version snippets", () => {
       expect(text).not.toContain("secret");
     });
   }
+
+  it("oci: fit the snippets to what the version is and how it can be found", () => {
+    const digest = `sha256:${"ab".repeat(32)}`;
+    const repository = "packages.example.com/acme/api";
+    const bodies = (pin: Partial<VersionPin>, version = VERSION) =>
+      ADAPTERS.oci
+        .versionSnippets?.(BASE, "acme/api", version, false, undefined, {
+          digest,
+          yanked: false,
+          kind: "image",
+          content: "image",
+          ...pin,
+        })
+        .map((s) => s.body);
+    const byName = `docker pull ${repository}:1.2.3\n`;
+    const byDigest = `docker pull ${repository}@${digest}\n`;
+    const verify = `cosign verify --key cosign.pub ${repository}@${digest}\n`;
+    expect(bodies({})).toEqual([byName, byDigest, verify]);
+    expect(bodies({ yanked: true })).toEqual([byDigest, verify]);
+    expect(bodies({ kind: "untagged" })).toEqual([byDigest, verify]);
+    expect(bodies({ content: "artifact" })).toEqual([
+      `oras pull ${repository}:1.2.3\n`,
+      `oras pull ${repository}@${digest}\n`,
+      verify,
+    ]);
+    // Helm writes the "+" of a chart version as "_" in a tag.
+    expect(bodies({ content: "chart" }, "0.1.0_build.5")).toEqual([
+      `helm pull oci://${repository} --version 0.1.0+build.5\n`,
+      `helm pull oci://${repository}@${digest}\n`,
+    ]);
+    expect(bodies({ kind: "referrer" })).toEqual([
+      `oras manifest fetch --pretty ${repository}@${digest}\n`,
+    ]);
+  });
+
+  it("oci: sign in with the parts of the token, never on the command line of docker", () => {
+    const [docker] = ADAPTERS.oci.clientConfig(BASE, "acme.shop:s3cret", []);
+    expect(docker?.body).toBe(
+      "printf '%s' 's3cret' | docker login packages.example.com --username acme.shop --password-stdin\n" +
+        "docker pull packages.example.com/acme/api:<tag>\n",
+    );
+  });
 
   it("maven: offers Maven and Gradle as alternatives", () => {
     const snippets = ADAPTERS.maven.versionSnippets?.(BASE, "com.acme:sdk", VERSION) ?? [];
@@ -133,22 +183,40 @@ describe("version snippets", () => {
 describe("anonymous snippets of the public package pages", () => {
   const TOKEN = "shop:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e";
 
-  it.each(Object.keys(NAMES) as Eco[])("%s points at /public and carries no credential", (eco) => {
-    const snippets = ADAPTERS[eco].clientConfig(BASE, null, [NAMES[eco]]);
-    expect(snippets.length).toBeGreaterThan(0);
-    const text = snippets.map((s) => s.body).join("\n");
-    expect(text).toContain(`${BASE}/public`);
-    // Every registry URL of a client configuration is the public entry point.
-    for (const match of text.matchAll(/https:\/\/packages\.example\.com(\/[^\s"'<)]*)?/g)) {
-      const path = match[1] ?? "";
-      if (path === "") continue; // sreg's REGISTRY_URL is the registry itself.
-      expect(path.startsWith("/public/"), `${eco}: ${match[0]}`).toBe(true);
-    }
-    expect(text).not.toMatch(
-      /token|_auth|password|credentials|Authorization|http-basic|bearer|login/i,
+  it.each((Object.keys(NAMES) as Eco[]).filter((eco) => eco !== "oci"))(
+    "%s points at /public and carries no credential",
+    (eco) => {
+      const snippets = ADAPTERS[eco].clientConfig(BASE, null, [NAMES[eco]]);
+      expect(snippets.length).toBeGreaterThan(0);
+      const text = snippets.map((s) => s.body).join("\n");
+      expect(text).toContain(`${BASE}/public`);
+      // Every registry URL of a client configuration is the public entry point.
+      for (const match of text.matchAll(/https:\/\/packages\.example\.com(\/[^\s"'<)]*)?/g)) {
+        const path = match[1] ?? "";
+        if (path === "") continue; // sreg's REGISTRY_URL is the registry itself.
+        expect(path.startsWith("/public/"), `${eco}: ${match[0]}`).toBe(true);
+      }
+      expect(text).not.toMatch(
+        /token|_auth|password|credentials|Authorization|http-basic|bearer|login/i,
+      );
+      const withToken = ADAPTERS[eco].clientConfig(BASE, TOKEN, [NAMES[eco]]);
+      expect(withToken.map((s) => s.body).join("\n")).not.toContain(`${BASE}/public`);
+    },
+  );
+
+  it("oci: has none under /public, and needs only the host on a host of its own", () => {
+    const { clientConfig, versionSnippets } = ADAPTERS.oci;
+    expect(clientConfig(BASE, null, ["acme/api"])).toEqual([]);
+    expect(versionSnippets?.(BASE, "acme/api", "1.0.0", true)).toEqual([]);
+    const text = clientConfig(BASE, null, ["acme/api"], "")
+      .map((s) => s.body)
+      .join("");
+    expect(text).toContain("docker pull packages.example.com/acme/api:<tag>\n");
+    expect(text).toContain("helm pull oci://packages.example.com/acme/api --version <version>\n");
+    expect(text).not.toMatch(/login|password|token|\/public/i);
+    expect(versionSnippets?.(BASE, "acme/api", "1.0.0", true, "")[0]?.body).toBe(
+      "docker pull packages.example.com/acme/api:1.0.0\n",
     );
-    const withToken = ADAPTERS[eco].clientConfig(BASE, TOKEN, [NAMES[eco]]);
-    expect(withToken.map((s) => s.body).join("\n")).not.toContain(`${BASE}/public`);
   });
 
   it("gives generic version snippets for the public feed without a token", () => {
@@ -160,7 +228,7 @@ describe("anonymous snippets of the public package pages", () => {
 });
 
 describe("confusion warnings", () => {
-  const NAMED: Record<Exclude<Eco, "generic">, string> = {
+  const NAMED: Record<Exclude<Eco, "generic" | "oci">, string> = {
     composer: "acme",
     npm: "@acme",
     cargo: "acme-core",
@@ -169,7 +237,7 @@ describe("confusion warnings", () => {
     maven: "com.acme",
   };
 
-  it.each(Object.keys(NAMED) as Exclude<Eco, "generic">[])(
+  it.each(Object.keys(NAMED) as Exclude<Eco, "generic" | "oci">[])(
     "%s: names what to reserve, with and without packages",
     (eco) => {
       const warning = ADAPTERS[eco].confusionWarning?.([NAMES[eco], NAMES[eco]]);

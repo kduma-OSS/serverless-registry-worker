@@ -181,6 +181,42 @@ describe("packagePage", () => {
     );
   });
 
+  it("keeps what has no name of its own apart in an oci package", () => {
+    const version = (name: string, kind: "image" | "untagged" | "referrer") => ({
+      version: name,
+      published: "2026-12-22T12:00:00Z",
+      yanked: false,
+      files: [file],
+      oci: { digest: `sha256:${file.sha256}`, mediaType: "m", kind, tags: [] },
+    });
+    const view: PackageView = {
+      eco: "oci",
+      name: "acme/api",
+      versions: [
+        version("sha256-x.sig", "referrer"),
+        version("1.0.0", "image"),
+        version("untagged-x", "untagged"),
+      ],
+    };
+    const page = packagePage(ctx, { view, snippets: [], admin: true });
+    expect(page).toContain('· highest <span class="version">1.0.0</span>');
+    expect(page).toContain("Yank acme/api 1.0.0? Its name and tags stop working;");
+    expect(page).not.toMatch(/lockfiles/i);
+    const order = [">1.0.0</a>", "Untagged versions (1)", ">untagged-x</a>", "referrers (1)"];
+    const at = [...order, ">sha256-x.sig</a>"].map((text) => page.indexOf(text));
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(at).not.toContain(-1);
+
+    const only = packagePage(ctx, {
+      view: { ...view, versions: view.versions.slice(2) },
+      snippets: [],
+      noAnonymousPull: true,
+    });
+    expect(only).toContain("No version has a name of its own.");
+    expect(only).not.toContain("· highest");
+    expect(only).toContain("they need a credential");
+  });
+
   it("shows alternatives in one chooser with the first variant selected", () => {
     const page = packagePage(ctx, { view: sdk, snippets });
     expect(page.match(/<fieldset class="chooser"/g)).toHaveLength(1);

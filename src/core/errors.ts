@@ -8,6 +8,9 @@ export type ErrorCode =
   | "upload_mismatch"
   | "artifact_mismatch"
   | "version_changed"
+  | "tag_conflict"
+  | "upload_stale"
+  | "referrer_limit"
   | "upload_incomplete"
   | "version_closed"
   | "file_exists"
@@ -20,6 +23,7 @@ export type ErrorCode =
   | "provider_unavailable"
   | "bucket_mismatch"
   | "migration_in_progress"
+  | "repository_unavailable"
   | "gone";
 
 /** HTTP status of every error code. */
@@ -32,6 +36,9 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   upload_mismatch: 409,
   artifact_mismatch: 409,
   version_changed: 409,
+  tag_conflict: 409,
+  upload_stale: 409,
+  referrer_limit: 409,
   upload_incomplete: 400,
   version_closed: 409,
   file_exists: 409,
@@ -44,6 +51,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   provider_unavailable: 503,
   bucket_mismatch: 503,
   migration_in_progress: 503,
+  repository_unavailable: 503,
   gone: 410,
 };
 
@@ -56,6 +64,9 @@ const DEFAULT_MESSAGES: Readonly<Record<ErrorCode, string>> = {
   upload_mismatch: "The uploaded object does not match the declaration.",
   artifact_mismatch: "The stored artifact does not match its declared size or SHA-256.",
   version_changed: "The version changed while its digests were being computed; try again.",
+  tag_conflict: "The tag conflicts with the versions of this repository.",
+  upload_stale: "An object of this upload was removed in the meantime; start the publish again.",
+  referrer_limit: "The subject already has the maximum number of referrers.",
   upload_incomplete: "A declared file has not been uploaded.",
   version_closed: "Files can no longer be added to this version.",
   file_exists: "A file with this name already exists in this version.",
@@ -68,6 +79,8 @@ const DEFAULT_MESSAGES: Readonly<Record<ErrorCode, string>> = {
   provider_unavailable: "The credential provider is unavailable.",
   bucket_mismatch: "The R2 bucket is not the one this registry used before.",
   migration_in_progress: "The registry is migrating its data; try again in a moment.",
+  repository_unavailable:
+    "The state document of this repository is missing; an administrator has to reindex it.",
   gone: "This operation has moved to a newer API version.",
 };
 

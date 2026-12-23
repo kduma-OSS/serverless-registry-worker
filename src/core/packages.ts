@@ -24,7 +24,6 @@ import { compileGrants, type CompiledGrants, type Grant } from "./grants";
 import { ownsManifest } from "./identity";
 import { withPublicGrants } from "./public";
 import {
-  listManifests,
   encodePackageName,
   listVersionNames,
   mayShareKeys,
@@ -32,6 +31,7 @@ import {
   readPackagesMeta,
   type DepsGraph,
 } from "./storage";
+import { isUnreadableRepository, type LoadedVersion, loadVersions, tagReader } from "./versions";
 
 export type PackagesEnv = Pick<Env, "R2_BUCKET" | "ECOSYSTEMS" | "AUTH">;
 
@@ -127,21 +127,23 @@ function mayList(identity: AccessIdentity, listing: CompiledGrants, name: string
   return hasRole(identity, "admin") || listing.packageGranted(name);
 }
 
-/** The manifests of a package the caller may see, lowest version first; yanked ones included. */
-function visibleManifests(
+/** The versions of a package the caller may see, lowest first; yanked ones included. */
+function visibleVersions(
   identity: AccessIdentity,
   listing: CompiledGrants,
-  manifests: readonly Manifest[],
-): Manifest[] {
-  return manifests.filter((m) => hasRole(identity, "admin") || listing.allows(m.name, m.version));
+  versions: readonly LoadedVersion[],
+): LoadedVersion[] {
+  return versions.filter(
+    ({ manifest: m }) => hasRole(identity, "admin") || listing.allows(m.name, m.version),
+  );
 }
 
 /**
  * The name a listing shows: the adapter's display name from the manifest of the highest
  * visible version (NuGet and Swift: the casing it was published with), else the stored name.
  */
-function listedName(adapter: Adapter, name: string, visible: readonly Manifest[]): string {
-  const highest = visible[visible.length - 1];
+function listedName(adapter: Adapter, name: string, visible: readonly LoadedVersion[]): string {
+  const highest = visible.at(-1)?.manifest;
   if (highest === undefined || adapter.displayName === undefined) return name;
   return adapter.displayName(highest);
 }
@@ -272,17 +274,15 @@ async function packageView(
   graph: DependencyGraph | null,
   identity: AccessIdentity,
   name: string,
+  reads: (name: string, version: string) => boolean,
 ): Promise<PackageView> {
-  // Manifests under the same R2 keys that belong to another package (an alias) are not its own.
-  const manifests = (await listManifests(env, adapter.eco, name, adapter.compareVersions)).filter(
-    (m) => ownsManifest(adapter, name, m),
-  );
+  const versions = await loadVersions(env, adapter, name, reads);
   const listing = compileListing(identity, adapter);
-  const visible = visibleManifests(identity, listing, manifests);
+  const visible = visibleVersions(identity, listing, versions);
   const view: PackageView = {
     eco: adapter.eco,
     name: listedName(adapter, name, visible),
-    versions: visible.map(toPackageVersion).reverse(),
+    versions: visible.map(({ manifest, oci }) => toPackageVersion(manifest, oci)).reverse(),
   };
   if (hasRole(identity, "read") && view.versions.length > 0) {
     const names = view.versions.map((v) => v.version);
@@ -314,10 +314,22 @@ export async function listPackages(
       .sort(byteOrder);
     if (names.length === 0) continue;
     const graph = await graphFor(env, identity, adapter);
+    const reads = await tagReader(env, identity, adapter);
     const views = await Promise.all(
-      names.map((name) => packageView(env, adapter, graph, identity, name)),
+      names.map(async (name) => {
+        try {
+          return await packageView(env, adapter, graph, identity, name, reads);
+        } catch (err) {
+          // A repository that has to be reindexed must not hide all other packages.
+          if (!isUnreadableRepository(err)) throw err;
+          console.error(`Left ${adapter.eco} ${name} out of a list:`, (err as Error).message);
+          return null;
+        }
+      }),
     );
-    packages.push(...views.filter((view) => view.versions.length > 0));
+    packages.push(
+      ...views.filter((view) => view !== null).filter((view) => view.versions.length > 0),
+    );
   }
   return { packages };
 }
@@ -341,7 +353,8 @@ export async function getPackage(
   const stored = adapter.storedName?.(name) ?? name;
   if (!mayList(identity, compileListing(identity, adapter), stored)) throw notFound;
   const graph = await graphFor(env, identity, adapter);
-  const view = await packageView(env, adapter, graph, identity, stored);
+  const reads = await tagReader(env, identity, adapter);
+  const view = await packageView(env, adapter, graph, identity, stored, reads);
   if (view.versions.length === 0) throw notFound;
   return view;
 }
@@ -384,14 +397,18 @@ export async function listPackageSummaries(
         // Keys encode `/` as `__`, so in a slash-named ecosystem a name with `_` can share its
         // prefix with another package: only the manifests that name this package count, which
         // costs reading them. Any other prefix belongs to one package, and listing it is enough.
+        // The versions of a repository are in its state document, which is a single read.
+        const repository = adapter.repository !== undefined;
         let owned: Manifest[] | undefined;
         let all = stored;
-        if (all === undefined && mayShare(adapter, name)) {
+        if (all === undefined && (repository || mayShare(adapter, name))) {
           try {
-            const listed = await listManifests(env, adapter.eco, name, adapter.compareVersions);
-            owned = listed.filter((m) => ownsManifest(adapter, name, m));
+            owned = (await loadVersions(env, adapter, name, () => false)).map((v) => v.manifest);
             all = owned.map((m) => m.version);
-          } catch {
+          } catch (err) {
+            // Without its state document nobody knows which versions a repository has.
+            if (repository && isUnreadableRepository(err)) return null;
+            if (repository) throw err;
             // A display path: a manifest whose body cannot be read must not fail the whole
             // list. Fall back to the version names and the guarded read of the top manifest.
             owned = undefined;
@@ -410,7 +427,11 @@ export async function listPackageSummaries(
           let manifest = owned?.find((m) => m.version === top) ?? null;
           if (owned === undefined) {
             try {
-              manifest = await readManifest(env, adapter.eco, name, top);
+              manifest = repository
+                ? ((await loadVersions(env, adapter, name, () => false))
+                    .map((v) => v.manifest)
+                    .find((m) => m.version === top) ?? null)
+                : await readManifest(env, adapter.eco, name, top);
             } catch {
               // A display path: a body that cannot be read leaves the package listed with its
               // fallback data, as a missing manifest does, instead of failing the whole list.
@@ -419,7 +440,7 @@ export async function listPackageSummaries(
             // A manifest of another package under a shared prefix is as good as missing.
             if (manifest !== null && !ownsManifest(adapter, name, manifest, top)) manifest = null;
           }
-          if (manifest !== null) listed = listedName(adapter, name, [manifest]);
+          if (manifest !== null) listed = listedName(adapter, name, [{ manifest }]);
           yanked = manifest?.yanked ?? false;
         }
         const dependency =

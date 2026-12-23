@@ -94,6 +94,23 @@
     });
   }
 
+  // A call that may work in steps: it is repeated with the `cursor` of the answer until there is
+  // none, and what the steps have to tell the user is shown once, at the end.
+  function apiSteps(method, url, body, damaged) {
+    return api(method, url, body).then(function (data) {
+      const unreadable = (damaged || []).concat(data.damaged || []);
+      if (typeof data.cursor === "string") {
+        return apiSteps(method, url, { cursor: data.cursor }, unreadable);
+      }
+      const notes = typeof data.message === "string" ? [data.message] : [];
+      if (unreadable.length > 0) {
+        notes.push("Versions with a missing or damaged manifest: " + unreadable.join(", ") + ".");
+      }
+      if (notes.length > 0) alert(notes.join("\n\n"));
+      return data;
+    });
+  }
+
   // A confirmation from `data-confirm`, or the name from `data-confirm-name`: typed into the
   // form's `data-confirm-input`, or into a prompt.
   function confirmed(element) {
@@ -439,7 +456,7 @@
     if (apiButton) {
       if (!confirmed(apiButton)) return;
       apiButton.disabled = true;
-      api(apiButton.getAttribute("data-api-method"), apiButton.getAttribute("data-api-url"))
+      apiSteps(apiButton.getAttribute("data-api-method"), apiButton.getAttribute("data-api-url"))
         .then(function () {
           after(apiButton);
         })

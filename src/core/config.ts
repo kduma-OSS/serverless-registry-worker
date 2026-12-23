@@ -6,7 +6,7 @@
  * re-applied on every deploy and overwrite the one set in the dashboard.
  */
 
-import { ECOS, type Eco } from "../adapters/types";
+import { DEFAULT_ECOS, ECOS, type Eco } from "../adapters/types";
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
 
@@ -30,6 +30,12 @@ export const DEFAULT_MAX_PUBLISH_SCOPES = 20;
 
 /** Highest accepted `MAX_PUBLISH_SCOPES`: the scopes travel inside the token, in a header. */
 export const MAX_PUBLISH_SCOPES_CEILING = 100;
+
+/** What the settings show while `OCI_UNTAGGED_RETENTION_DAYS` is unset. */
+export const NO_UNTAGGED_RETENTION = "off";
+
+/** Highest accepted `OCI_UNTAGGED_RETENTION_DAYS` (100 years). */
+const MAX_RETENTION_DAYS = 36500;
 
 /** Whether update checks run when `CHECK_UPDATES` is unset or blank. */
 export const DEFAULT_CHECK_UPDATES = true;
@@ -107,11 +113,12 @@ export function maxUploadBytes(env: Pick<Env, "MAX_UPLOAD_BYTES">): number {
 
 /**
  * The ecosystems enabled by `ECOSYSTEMS` (comma-separated, case-insensitive, unknown names
- * ignored), in the canonical order; every ecosystem when the variable is missing or blank.
+ * ignored), in the canonical order; {@link DEFAULT_ECOS} (every ecosystem but `oci`) when the
+ * variable is missing or blank.
  */
 export function enabledEcosystems(env: Pick<Env, "ECOSYSTEMS">): Eco[] {
   const raw = env.ECOSYSTEMS?.trim() ?? "";
-  if (raw === "") return [...ECOS];
+  if (raw === "") return [...DEFAULT_ECOS];
   const named = new Set(raw.split(",").map((part) => part.trim().toLowerCase()));
   return ECOS.filter((eco) => named.has(eco));
 }
@@ -146,6 +153,20 @@ export function maxPublishScopes(env: Pick<Env, "MAX_PUBLISH_SCOPES">): number {
   if (!/^\d+$/.test(raw)) return DEFAULT_MAX_PUBLISH_SCOPES;
   const value = Number(raw);
   return value >= 1 && value <= MAX_PUBLISH_SCOPES_CEILING ? value : DEFAULT_MAX_PUBLISH_SCOPES;
+}
+
+/**
+ * `OCI_UNTAGGED_RETENTION_DAYS` as a number: the age in days at which the cron prunes untagged
+ * versions. `null` turns that off: when unset, and also for anything but a whole number from 1
+ * to 36500, because a mistake must not delete anything.
+ */
+export function untaggedRetentionDays(
+  env: Pick<Env, "OCI_UNTAGGED_RETENTION_DAYS">,
+): number | null {
+  const raw = env.OCI_UNTAGGED_RETENTION_DAYS?.trim() ?? "";
+  if (!/^\d+$/.test(raw)) return null;
+  const value = Number(raw);
+  return value >= 1 && value <= MAX_RETENTION_DAYS ? value : null;
 }
 
 /** `TOKEN_PREFIX`, or the default (no prefix) when the variable is unset. */
@@ -184,6 +205,7 @@ export type SetupName =
   | "ECOSYSTEMS"
   | "MAX_UPLOAD_BYTES"
   | "APPEND_WINDOW_HOURS"
+  | "OCI_UNTAGGED_RETENTION_DAYS"
   | "TOKEN_PREFIX"
   | "LOGIN_TOKEN_EXTENDED_TTL_HOURS"
   | "MAX_PUBLISH_SCOPES"
@@ -261,7 +283,7 @@ const SETUP_ROWS: readonly SetupRow[] = [
     name: "ECOSYSTEMS",
     level: "optional",
     secret: false,
-    default: ECOS.join(","),
+    default: DEFAULT_ECOS.join(","),
     purpose: "The enabled ecosystems.",
     howTo: "Unset: every ecosystem is enabled.",
     docsAnchor: "optional-variables",
@@ -282,6 +304,15 @@ const SETUP_ROWS: readonly SetupRow[] = [
     default: String(DEFAULT_APPEND_WINDOW_HOURS),
     purpose: "How long after publishing files may still be appended to a generic version.",
     howTo: "Unset: 24 hours.",
+    docsAnchor: "optional-variables",
+  },
+  {
+    name: "OCI_UNTAGGED_RETENTION_DAYS",
+    level: "optional",
+    secret: false,
+    default: NO_UNTAGGED_RETENTION,
+    purpose: "The age in days at which the hourly cleanup deletes untagged OCI versions.",
+    howTo: "Unset: off, untagged versions are kept until they are deleted or pruned by hand.",
     docsAnchor: "optional-variables",
   },
   {

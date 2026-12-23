@@ -59,6 +59,24 @@ describe("errorResponse", () => {
     expect(response.headers.get("www-authenticate")).toBe('Bearer realm="serverless-registry"');
   });
 
+  it("adds a default Retry-After to 429, which the caller can override", () => {
+    const error = new ValidationError("rate_limited");
+    expect(errorResponse(error).headers.get("retry-after")).toBe("10");
+    expect(errorResponse(error, { "retry-after": "3" }).headers.get("retry-after")).toBe("3");
+    expect(errorResponse(new ValidationError("upload_stale")).headers.has("retry-after")).toBe(
+      false,
+    );
+  });
+
+  it.each(["tag_conflict", "upload_stale", "referrer_limit"] as const)(
+    "answers %s with 409",
+    async (code) => {
+      const response = errorResponse(new ValidationError(code));
+      expect(response.status).toBe(409);
+      expect((await response.json<{ error: string }>()).error).toBe(code);
+    },
+  );
+
   it("hides unexpected errors behind internal_error", async () => {
     const response = errorResponse(new Error("secret detail"));
     expect(response.status).toBe(500);

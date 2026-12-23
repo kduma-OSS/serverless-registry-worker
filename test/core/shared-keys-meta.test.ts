@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { Manifest } from "../../src/adapters/types";
 import { upgradePackageEntries } from "../../src/core/cron";
 import { listPackageSummaries } from "../../src/core/packages";
+import { rebuildPackagesMeta } from "../../src/core/packagesMeta";
 import {
   addPackageToMeta,
   manifestKey,
   readPackagesMeta,
-  rebuildPackagesMeta,
   writeManifest,
 } from "../../src/core/storage";
 import { identityOf } from "../records";

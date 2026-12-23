@@ -709,8 +709,8 @@ describe("matchesGrantVersions: worked examples on every ecosystem", () => {
     });
   }
 
-  it("the table covers all seven ecosystems with real versions", () => {
-    expect(ECOS).toHaveLength(7);
+  it("the table covers all eight ecosystems with real versions", () => {
+    expect(ECOS).toHaveLength(8);
     for (const eco of ECOS) {
       const stable = TABLE.flatMap(([, rows]) => rows).filter(([v]) => sameClass(eco, v));
       expect(stable.length).toBeGreaterThan(20);
@@ -781,6 +781,72 @@ describe("matchesGrantVersions: worked examples on every ecosystem", () => {
     expect(matches("npm", "1.2.0-*", "1.2.0-0")).toBe(true);
     expect(matches("npm", "1.2.0-*", "1.20.0-beta.1")).toBe(false);
     expect(matches("npm", "1.2.0-*", "11.2.0-beta.1")).toBe(false);
+  });
+});
+
+describe("matchesGrantVersions: oci", () => {
+  // The columns follow docs/api.md 5.1.5; every version name is matched against every expression.
+  const NAMES = [
+    "1.4.2",
+    "v1.4.2",
+    "1.4.2_20261220",
+    "1.4.2-alpine",
+    "1.4.2-rc.1",
+    "v1.4.2-rc.1_5",
+    "1.5.0",
+    "2.0.0",
+    "2026-12-20",
+    "main-abc123",
+    "main",
+    `untagged-sha256-${"a".repeat(64)}`,
+    `sha256-${"b".repeat(64)}.sig`,
+  ];
+  const STABLE_142 = ["1.4.2", "v1.4.2", "1.4.2_20261220"];
+  const RC = ["1.4.2-rc.1", "v1.4.2-rc.1_5"];
+  const PRE_142 = ["1.4.2-alpine", ...RC];
+
+  it.each<[string, string[]]>([
+    ["*", NAMES],
+    ["1.*", [...STABLE_142, "1.5.0"]],
+    ["1.4.*", STABLE_142],
+    ["1.* @pre", [...STABLE_142, ...PRE_142, "1.5.0"]],
+    ["1.4.2-*", PRE_142],
+    ["1.4.2-rc.*", RC],
+    ["1.4.2-alpine.*", []],
+    [">=1.4.2", [...STABLE_142, "1.5.0", "2.0.0"]],
+    [">=v1.4.2_7 <=1.4.2", STABLE_142],
+    [">1.4.2", ["1.5.0", "2.0.0"]],
+    ["<1.4.2", []],
+    [">=1.4.2-b <1.5.0", [...STABLE_142, ...RC]],
+    [">=0.0.0 @pre", [...STABLE_142, ...PRE_142, "1.5.0", "2.0.0"]],
+    ["=1.4.2", ["1.4.2"]],
+    ["=v1.4.2", ["v1.4.2"]],
+    ["=1.4.2_20261220", ["1.4.2_20261220"]],
+    ["=1.4.2-alpine", ["1.4.2-alpine"]],
+    ["=main", ["main"]],
+    ["=2026-12-20", ["2026-12-20"]],
+    [`=untagged-sha256-${"a".repeat(64)}`, [`untagged-sha256-${"a".repeat(64)}`]],
+    ["2.* || =main", ["2.0.0", "main"]],
+  ])("%s", (expression, expected) => {
+    const found = NAMES.filter((name) => matches("oci", expression, name));
+    expect(found.sort()).toEqual([...expected].sort());
+    expect(format("oci", expression)).toBe(expression);
+  });
+
+  it.each([
+    ">=main",
+    "<2026-12-20",
+    ">=1.0.0 <main",
+    "=1.4",
+    "=latest",
+    "=v1",
+    "=1.4.2+5",
+    "main-*",
+    "v1.*",
+    "v1.4.2-*",
+    "main",
+  ])("rejects %s", (expression) => {
+    expect(parseGrantVersions(expression, ADAPTERS.oci).ok).toBe(false);
   });
 });
 

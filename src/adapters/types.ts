@@ -4,7 +4,7 @@
  */
 
 /** Supported ecosystems. */
-export type Eco = "composer" | "npm" | "cargo" | "generic" | "nuget" | "swift" | "maven";
+export type Eco = "composer" | "npm" | "cargo" | "generic" | "nuget" | "swift" | "maven" | "oci";
 
 /** All ecosystems, in a stable order. */
 export const ECOS: readonly Eco[] = [
@@ -15,7 +15,14 @@ export const ECOS: readonly Eco[] = [
   "nuget",
   "swift",
   "maven",
+  "oci",
 ];
+
+/**
+ * The ecosystems an installation without an `ECOSYSTEMS` list serves: all but `oci`, which has
+ * to be named.
+ */
+export const DEFAULT_ECOS: readonly Eco[] = ECOS.filter((eco) => eco !== "oci");
 
 /** Narrows an arbitrary value to {@link Eco}. */
 export function isEco(value: unknown): value is Eco {
@@ -292,6 +299,24 @@ export interface ConfigRoute {
   kind: "config";
 }
 
+/** Which part of a sorted list a request asks for: at most `n` entries, those after `last`. */
+export interface PageQuery {
+  n?: number;
+  last?: string;
+}
+
+/**
+ * A read of a repository ({@link RepositorySupport}), which the kernel resolves with the caller's
+ * grants. `reference` is a version, a tag or a digest; digests are `sha256:<hex>`, and any other
+ * value is one that nothing has.
+ */
+export type RepositoryRoute = { kind: "repository"; name: string } & (
+  | { view: "manifest"; reference: string }
+  | { view: "blob"; digest: string }
+  | { view: "tags"; page: PageQuery }
+  | { view: "referrers"; digest: string; artifactType?: string }
+);
+
 /** Every native read route accepts both methods and selects the same resource for each. */
 export function isReadMethod(method: string): method is "GET" | "HEAD" {
   return method === "GET" || method === "HEAD";
@@ -299,7 +324,13 @@ export function isReadMethod(method: string): method is "GET" | "HEAD" {
 
 /** Any route of a native read protocol. */
 export type NativeRoute =
-  IndexRoute | ArchiveRoute | ListingRoute | StaticRoute | WhoamiRoute | ConfigRoute;
+  | IndexRoute
+  | ArchiveRoute
+  | ListingRoute
+  | StaticRoute
+  | WhoamiRoute
+  | ConfigRoute
+  | RepositoryRoute;
 
 /** A ready-to-paste client configuration snippet for the home page. */
 export interface Snippet {
@@ -357,9 +388,115 @@ export interface Dependency {
   constraint: string;
 }
 
+/**
+ * What a version of a repository is (docs/spec.md, "OCI module"): one with a name of its own, one
+ * without, or an artifact attached to another manifest.
+ */
+export type VersionKind = "image" | "untagged" | "referrer";
+
+/** What {@link RepositorySupport.prepare} makes of a declaration. */
+export interface PreparedPublish {
+  /** Every file has one of the roles `manifest`, `config` and `layer`; `published` is empty. */
+  manifest: Manifest;
+  kind: VersionKind;
+  /** Manual tags to point at the version. */
+  tags: string[];
+  /** Digest of the manifest a referrer refers to. */
+  subject?: string;
+  root: { digest: string; mediaType: string; size: number };
+  /** By file name. */
+  mediaTypes: Record<string, string>;
+}
+
+/** What a version of a repository holds, by the type its publisher gave it. */
+export type VersionContent = "image" | "chart" | "artifact";
+
+/** What the stored metadata says about a version of a repository, for the panel. */
+export interface VersionDetails {
+  content: VersionContent;
+  /** The type of an artifact or chart; absent for an image. */
+  artifactType?: string;
+  /** Those of the root manifest, as the publisher wrote them: untrusted text. */
+  annotations: Record<string, string>;
+  /** The manifests an index names, in its order; `[]` for a version of one manifest. */
+  manifests: VersionPart[];
+}
+
+/** One manifest of an index. */
+export interface VersionPart {
+  digest: string;
+  /** The platform it is the image of, e.g. `linux/arm64/v8`. */
+  platform?: string;
+  /**
+   * It is no image but an attestation (provenance, SBOM); `of` is the digest of the manifest it is
+   * about, if it says so.
+   */
+  attestation?: { of?: string };
+}
+
+/**
+ * What an ecosystem whose versions share objects provides (docs/spec.md, "OCI module"). Its
+ * packages are repositories: the kernel stores them through `src/core/repository/`, and
+ * publishes them with `prepare` instead of {@link Adapter.parseManifest}.
+ */
+export interface RepositorySupport {
+  /**
+   * How many files a version may have, how many of them may be manifests, and how many referrers
+   * one manifest may have.
+   */
+  limits: { files: number; manifests: number; referrers: number };
+  /** Validates what the CLI sent in `init`; rejects with a `ValidationError`. */
+  prepare(input: PublishInit): Promise<PreparedPublish>;
+  /** Refuses a name that cannot be a manual tag with `invalid_request`. */
+  checkTagName(tag: string): void;
+  /**
+   * The version an automatic tag stands for among `versions`, or `null` when the name is not one
+   * or no version qualifies. The kernel passes the versions of kind `image` that the caller may
+   * read and that are not yanked, in any order.
+   */
+  resolveAutomatic(tag: string, versions: readonly string[]): string | null;
+  /** Every automatic tag that {@link resolveAutomatic} resolves, with its version. */
+  automaticTags(versions: readonly string[]): Record<string, string>;
+  /** The file entry of a root manifest, as `prepare` names it. */
+  rootFile(root: { readonly digest: string; readonly size: number }): ManifestFile;
+  /** What a stored version consists of. */
+  details(m: Manifest): VersionDetails;
+  /** Headers of a manifest or blob response that name its digest. */
+  contentHeaders(digest: string): Record<string, string>;
+  /**
+   * Body of a `tags` route: `names` are the versions and tags the caller can pull by, in byte
+   * order. JSON, or a {@link RawIndexBody} for more headers.
+   */
+  renderTags(route: RepositoryRoute & { view: "tags" }, names: readonly string[]): unknown;
+  /** Whether clients ask for a referrer by this version name; all others only have a digest. */
+  isReferrerName(version: string): boolean;
+  /** What the list of referrers says about one besides its digest, media type and size. */
+  referrerDetails(m: Manifest): Record<string, unknown>;
+  /** Body of a `referrers` route, from the descriptors of the referrers the caller may see. */
+  renderReferrers(
+    route: RepositoryRoute & { view: "referrers" },
+    descriptors: readonly Readonly<Record<string, unknown>>[],
+  ): unknown;
+}
+
+/** What a version of a repository stands for, and whether its name still finds it. */
+export interface VersionPin {
+  digest: string;
+  yanked: boolean;
+  kind: VersionKind;
+  content: VersionContent;
+}
+
 /** One ecosystem module (`src/adapters/<eco>/index.ts`). */
 export interface Adapter {
   eco: Eco;
+  /**
+   * First path segment of the native protocol where it is not `eco`: clients that know only the
+   * host of a registry ask for a fixed path. Such a protocol is not served under `/public`.
+   */
+  nativePrefix?: string;
+  /** `basic`: a `401` asks for Basic credentials only, without the Bearer challenge. */
+  challenge?: "basic";
   /** Validates and normalises what the CLI sent in `init`; throws `ValidationError`. */
   parseManifest(input: PublishInit): Manifest;
   /** R2 key of one file of a version. */
@@ -393,6 +530,8 @@ export interface Adapter {
    * `sha512`). The kernel computes them at `commit` and stores them as `files[].digests`.
    */
   digests?: readonly DigestAlgorithm[];
+  /** Present when the packages of the ecosystem are repositories. */
+  repository?: RepositorySupport;
   /** Rebuilds the index of one package from all its manifests (including yanked ones). */
   buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): IndexFile[];
   /** Read routing of the native protocol; `null` when the path is not handled. */
@@ -400,7 +539,7 @@ export interface Adapter {
   /**
    * Body of a {@link ListingRoute} for the packages the caller may see (sorted names). Only
    * adapters that answer listing routes implement it. May throw `ValidationError` (e.g.
-   * `not_found`).
+   * `not_found`). A {@link RawIndexBody} is sent verbatim, anything else as JSON.
    */
   buildListing?(packages: string[], ctx: ListingContext): unknown;
   /** Body of a {@link ConfigRoute}. Only adapters that answer config routes implement it. */
@@ -415,7 +554,7 @@ export interface Adapter {
    * Adjusts every native response of the ecosystem, errors included, before it is sent (e.g.
    * Swift's `Content-Version` header and problem details instead of the error body).
    */
-  finalizeResponse?(response: Response): Response | Promise<Response>;
+  finalizeResponse?(response: Response, request: Request): Response | Promise<Response>;
   /**
    * Native download URL of one file of a version (e.g. in the `commit` response); `null` for a
    * file without a download endpoint (NuGet symbols).
@@ -471,7 +610,7 @@ export interface Adapter {
   /**
    * Snippets that get exactly one version of a package (`name` as published), for the panel's
    * version page: an install command or a pinned dependency. They need no token; `anonymous`
-   * asks for the variant of the public entry point. Optional.
+   * asks for the variant of the public entry point; `pin` is there for a repository. Optional.
    */
   versionSnippets?(
     baseUrl: string,
@@ -479,6 +618,7 @@ export interface Adapter {
     version: string,
     anonymous?: boolean,
     publicPrefix?: string,
+    pin?: VersionPin,
   ): Snippet[];
   /** Whether a version satisfies a constraint in the ecosystem's syntax. */
   satisfies(version: string, constraint: string): boolean;

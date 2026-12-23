@@ -13,6 +13,7 @@ import { genericAdapter } from "./generic/index";
 import { mavenAdapter } from "./maven/index";
 import { npmAdapter } from "./npm/index";
 import { nugetAdapter } from "./nuget/index";
+import { ociAdapter } from "./oci/index";
 import { swiftAdapter } from "./swift/index";
 import { ECOS, isEco, type Adapter, type Eco } from "./types";
 
@@ -24,6 +25,7 @@ const FACTORIES: Readonly<Record<Eco, () => Adapter>> = {
   nuget: () => nugetAdapter,
   swift: () => swiftAdapter,
   maven: () => mavenAdapter,
+  oci: () => ociAdapter,
 };
 
 const created = new Map<Eco, Adapter>();
@@ -50,6 +52,14 @@ export const ADAPTERS: Readonly<Record<Eco, Adapter>> = Object.freeze(
 /** The adapter of `eco` when it names an ecosystem enabled by `ECOSYSTEMS`, else `null`. */
 export function getAdapter(env: Pick<Env, "ECOSYSTEMS">, eco: string): Adapter | null {
   return isEco(eco) && enabledEcosystems(env).includes(eco) ? ADAPTERS[eco] : null;
+}
+
+/**
+ * The enabled adapter whose native protocol is served under a first path segment, else `null`:
+ * its `nativePrefix`, or the name of the ecosystem when it has none.
+ */
+export function nativeAdapter(env: Pick<Env, "ECOSYSTEMS">, segment: string): Adapter | null {
+  return enabledAdapters(env).find((a) => (a.nativePrefix ?? a.eco) === segment) ?? null;
 }
 
 /** The adapters of the enabled ecosystems, in the canonical order. */

@@ -13,12 +13,8 @@ import { listCredentials } from "./auth";
 import { configuredPublicUrl } from "./config";
 import { rebuildGhRepoIndex } from "./ghindex";
 import { writeRepairMarker } from "./settle";
-import {
-  PACKAGES_META_KEY,
-  readPackagesMeta,
-  rebuildDepsGraph,
-  rebuildPackagesMeta,
-} from "./storage";
+import { rebuildPackagesMeta } from "./packagesMeta";
+import { PACKAGES_META_KEY, readPackagesMeta, rebuildDepsGraph } from "./storage";
 
 export type MigrateEnv = Pick<Env, "AUTH" | "R2_BUCKET" | "PUBLIC_URL">;
 

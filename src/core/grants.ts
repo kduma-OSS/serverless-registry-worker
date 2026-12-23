@@ -43,6 +43,14 @@ export function isTransitive(grant: Grant): boolean {
   return grant.transitive !== false;
 }
 
+/**
+ * Whether a grant opens anything beyond its own package: it is transitive and its ecosystem has
+ * dependencies. An OCI repository declares none, whatever the grant's flag says.
+ */
+export function opensDependencies(grant: Grant): boolean {
+  return grant.eco !== "oci" && isTransitive(grant);
+}
+
 /** A stored grant with `transitive` made explicit (`true` when it was absent). */
 export function normalizeGrant(grant: Grant): Grant {
   return { ...grant, transitive: isTransitive(grant) };
@@ -50,7 +58,7 @@ export function normalizeGrant(grant: Grant): Grant {
 
 /**
  * npm and Composer package names, NuGet ids and Swift package identifiers are
- * case-insensitive; cargo, generic and Maven names are compared as written.
+ * case-insensitive; cargo, generic, Maven and OCI names are compared as written.
  */
 export function foldCase(eco: Eco | undefined, value: string): string {
   return eco === "npm" || eco === "composer" || eco === "nuget" || eco === "swift"
@@ -78,7 +86,7 @@ function packageMatcher(pattern: string, eco?: Eco): ((name: string) => boolean)
 /**
  * Whether a grant pattern matches a package name. `*` alone matches every package; otherwise
  * a trailing `*` matches any sequence of characters without `/`. Pass `eco` to use the
- * ecosystem's case folding and additional patterns (Maven subgroups).
+ * ecosystem's case folding and additional patterns (Maven subgroups, OCI `acme/**`).
  */
 export function matchesPackage(pattern: string, name: string, eco?: Eco): boolean {
   return packageMatcher(pattern, eco)?.(name) ?? false;
@@ -214,7 +222,7 @@ export function validateGrant(value: unknown): Grant {
   if (!isEco(eco)) {
     throw new ValidationError(
       "invalid_request",
-      "Grant `eco` must be composer, npm, cargo, generic, nuget, swift or maven.",
+      "Grant `eco` must be composer, npm, cargo, generic, nuget, swift, maven or oci.",
     );
   }
   if (typeof pkg !== "string" || !isValidPackagePattern(pkg, eco)) {

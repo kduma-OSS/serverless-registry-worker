@@ -75,8 +75,12 @@ export function repositoryIssueAction(repository: string, id: string): string {
   return `${repositoryHref(repository)}/grant-issues/${encodeURIComponent(id)}`;
 }
 
-/** The URL an anonymous client of each ecosystem is configured with (docs/api.md 13.2). */
-export function publicEntryPoint(eco: Eco, base: string): string {
+/**
+ * What an anonymous client of each ecosystem is configured with (docs/api.md 13.2): a URL, or
+ * for `oci` the host, because its clients know nothing else; so there is none (`null`) under
+ * `/public`.
+ */
+export function publicEntryPoint(eco: Eco, base: string): string | null {
   switch (eco) {
     case "composer":
       return `${base}/composer`;
@@ -92,6 +96,10 @@ export function publicEntryPoint(eco: Eco, base: string): string {
       return `${base}/maven`;
     case "generic":
       return `${base}/generic/`;
+    case "oci": {
+      const { host, pathname } = new URL(base);
+      return pathname === "/" ? host : null;
+    }
   }
 }
 
@@ -265,10 +273,12 @@ ${issueForms("read", stored)}`;
  */
 /** The entry point of each ecosystem on one base, as a table (also on the public pages). */
 export function entryPointsTable(ecosystems: readonly Eco[], base: string): SafeHtml {
-  const rows = ecosystems.map(
-    (eco) =>
-      markup`<tr><th>${ECO_NAMES[eco]}</th><td><code>${publicEntryPoint(eco, base)}</code></td></tr>`,
-  );
+  const rows = ecosystems.flatMap((eco) => {
+    const url = publicEntryPoint(eco, base);
+    return url === null
+      ? []
+      : [markup`<tr><th>${ECO_NAMES[eco]}</th><td><code>${url}</code></td></tr>`];
+  });
   return markup`<table class="kv"><tbody>${rows}</tbody></table>`;
 }
 
@@ -495,7 +505,7 @@ export function publicRegistryPage(ctx: PageContext, data: RegistryPageData): st
   switch (tab) {
     case "grants":
       body = markup`${off ? markup`<p class="hint">Off until a grant is added.</p>` : ""}
-${grantSyntaxHelp()}
+${grantSyntaxHelp(data.ecosystems)}
 ${grantsForm(rows, target, stored)}
 ${inactiveGrants("read", stored, false)}
 ${grantTemplate(rowEcosystems(rows), false)}
