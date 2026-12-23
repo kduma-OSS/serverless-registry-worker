@@ -1,0 +1,159 @@
+/**
+ * Dev builds: versions published by CI for every push or pull request, dependency-free and
+ * ecosystem-agnostic. The `sreg` CLI implements the same rules and is tested on the same vectors
+ * (`test/core/devbuild.fixtures.json`).
+ *
+ * A dev build version is `<base>-alpha.0.<channel>.<number>.g<sha>`, for example
+ * `1.4.3-alpha.0.main.20261223101502.g3f2a1bc`: `base` is `MAJOR.MINOR.PATCH`, `number` is a
+ * decimal build number of at most 15 digits and `sha` is seven hex characters of the commit.
+ * The string alone decides whether a version is a dev build.
+ */
+
+/** Names a channel cannot take. */
+export const RESERVED_CHANNELS: readonly string[] = [
+  "latest",
+  "next",
+  "stable",
+  "prerelease",
+  "dev",
+];
+
+export interface DevVersion {
+  base: string;
+  channel: string;
+  number: string;
+  /** Seven lower-case hex characters, without the `g`. */
+  sha: string;
+}
+
+const CHANNEL_RE = /^[a-z][a-z0-9-]{0,39}$/;
+const CHANNEL_PATTERN_RE = /^[a-z0-9*-]{1,40}$/;
+const NUM = "(?:0|[1-9]\\d*)";
+const DEV_VERSION_RE = new RegExp(
+  `^(${NUM}\\.${NUM}\\.${NUM})-alpha\\.0\\.([a-z0-9-]+)\\.(0|[1-9]\\d{0,14})\\.g([0-9a-f]{7})$`,
+);
+const PULL_REF_RE = /^refs\/pull\/([1-9]\d*)\/(?:merge|head)$/;
+const BRANCH_PREFIX = "refs/heads/";
+/** Branch names that would pass for a generated channel: a pull request's or a hashed one. */
+const GENERATED_CHANNEL_RE = /^(?:pr-\d+|b-.*)$/;
+const SLUG_LENGTH = 28;
+
+/**
+ * Whether a string is a channel name. A channel is a single semver prerelease identifier, an
+ * npm dist-tag suffix and an R2-key-safe string at once: `^[a-z][a-z0-9-]{0,39}$`, not ending
+ * in `-` and not one of {@link RESERVED_CHANNELS}.
+ */
+export function isValidChannel(channel: string): boolean {
+  return CHANNEL_RE.test(channel) && !channel.endsWith("-") && !RESERVED_CHANNELS.includes(channel);
+}
+
+/** The parts of a dev build version; `null` for any other string. */
+export function parseDevVersion(version: string): DevVersion | null {
+  const m = DEV_VERSION_RE.exec(version);
+  if (!m) return null;
+  const [, base = "", channel = "", number = "", sha = ""] = m;
+  return isValidChannel(channel) ? { base, channel, number, sha } : null;
+}
+
+export function isDevVersion(version: string): boolean {
+  return parseDevVersion(version) !== null;
+}
+
+/** The dev build version of the parts; `null` when any part is invalid. */
+export function formatDevVersion(parts: DevVersion): string | null {
+  const { base, channel, number, sha } = parts;
+  const version = `${base}-alpha.0.${channel}.${number}.g${sha}`;
+  const parsed = parseDevVersion(version);
+  // Comparing the parts refuses a part that only reads as valid together with its neighbours.
+  const same =
+    parsed?.base === base &&
+    parsed.channel === channel &&
+    parsed.number === number &&
+    parsed.sha === sha;
+  return same ? version : null;
+}
+
+function slugify(branch: string): string {
+  return branch
+    .replace(/[A-Z]/g, (c) => c.toLowerCase())
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, SLUG_LENGTH)
+    .replace(/-$/, "");
+}
+
+async function hash8(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest, 0, 4), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * The channel of the builds of a git ref: `pr-<N>` for a pull request ref; for a branch its name
+ * when that is a channel not looking like a generated one (`pr-<N>`, `b-...`), otherwise
+ * `b-<slug>-<hash8>`: the slug keeps ASCII letters (lower-cased) and digits, and the hash is of
+ * the full ref. `null` for any other ref and for a pull request number too long for
+ * a channel.
+ */
+export async function channelFromRef(ref: string): Promise<string | null> {
+  const pull = PULL_REF_RE.exec(ref);
+  if (pull) {
+    const channel = `pr-${pull[1]}`;
+    return isValidChannel(channel) ? channel : null;
+  }
+  if (!ref.startsWith(BRANCH_PREFIX)) return null;
+  const branch = ref.slice(BRANCH_PREFIX.length);
+  if (branch === "") return null;
+  if (isValidChannel(branch) && !GENERATED_CHANNEL_RE.test(branch)) return branch;
+  const slug = slugify(branch);
+  const hash = await hash8(ref);
+  return slug === "" ? `b-${hash}` : `b-${slug}-${hash}`;
+}
+
+/** Whether a string is a channel pattern: a channel name or a glob with `*`. */
+export function isValidChannelPattern(pattern: string): boolean {
+  return CHANNEL_PATTERN_RE.test(pattern);
+}
+
+/**
+ * Whether a channel matches a pattern, `*` standing for any run of characters (also none);
+ * `false` when either is invalid. Each literal piece is searched for once, left to right.
+ */
+export function matchesChannelPattern(pattern: string, channel: string): boolean {
+  if (!isValidChannelPattern(pattern) || !isValidChannel(channel)) return false;
+  const [first = "", ...rest] = pattern.split("*");
+  const last = rest.pop();
+  if (last === undefined) return channel === first;
+  if (!channel.startsWith(first)) return false;
+  let at = first.length;
+  for (const piece of rest) {
+    const found = channel.indexOf(piece, at);
+    if (found === -1) return false;
+    at = found + piece.length;
+  }
+  return channel.length - last.length >= at && channel.endsWith(last);
+}
+
+function compareText(a: string, b: string): number {
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+/** Compares decimal numbers without leading zeros, of any length. */
+function compareDecimal(a: string, b: string): number {
+  return Math.sign(a.length - b.length) || compareText(a, b);
+}
+
+/**
+ * Orders two dev builds of the same channel, newest last: by base (major, minor, patch), then by
+ * build number, then by the sha text.
+ */
+export function compareDevBuilds(a: DevVersion, b: DevVersion): number {
+  const x = a.base.split(".");
+  const y = b.base.split(".");
+  return (
+    compareDecimal(x[0] ?? "", y[0] ?? "") ||
+    compareDecimal(x[1] ?? "", y[1] ?? "") ||
+    compareDecimal(x[2] ?? "", y[2] ?? "") ||
+    compareDecimal(a.number, b.number) ||
+    compareText(a.sha, b.sha)
+  );
+}

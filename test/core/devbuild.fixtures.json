@@ -1,0 +1,733 @@
+{
+  "channels": [
+    {
+      "channel": "main",
+      "valid": true
+    },
+    {
+      "channel": "develop",
+      "valid": true
+    },
+    {
+      "channel": "a",
+      "valid": true
+    },
+    {
+      "channel": "release-1",
+      "valid": true
+    },
+    {
+      "channel": "pr-123",
+      "valid": true
+    },
+    {
+      "channel": "pr-0",
+      "valid": true
+    },
+    {
+      "channel": "b-feature-foo-0ef438e3",
+      "valid": true
+    },
+    {
+      "channel": "a--b",
+      "valid": true
+    },
+    {
+      "channel": "latest-1",
+      "valid": true
+    },
+    {
+      "channel": "devel",
+      "valid": true
+    },
+    {
+      "channel": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": true
+    },
+    {
+      "channel": "",
+      "valid": false
+    },
+    {
+      "channel": "Main",
+      "valid": false
+    },
+    {
+      "channel": "MAIN",
+      "valid": false
+    },
+    {
+      "channel": "1main",
+      "valid": false
+    },
+    {
+      "channel": "-main",
+      "valid": false
+    },
+    {
+      "channel": "main-",
+      "valid": false
+    },
+    {
+      "channel": "a_b",
+      "valid": false
+    },
+    {
+      "channel": "a.b",
+      "valid": false
+    },
+    {
+      "channel": "a/b",
+      "valid": false
+    },
+    {
+      "channel": "a b",
+      "valid": false
+    },
+    {
+      "channel": "a*",
+      "valid": false
+    },
+    {
+      "channel": "zażółć",
+      "valid": false
+    },
+    {
+      "channel": "main\n",
+      "valid": false
+    },
+    {
+      "channel": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    },
+    {
+      "channel": "latest",
+      "valid": false
+    },
+    {
+      "channel": "next",
+      "valid": false
+    },
+    {
+      "channel": "stable",
+      "valid": false
+    },
+    {
+      "channel": "prerelease",
+      "valid": false
+    },
+    {
+      "channel": "dev",
+      "valid": false
+    }
+  ],
+  "versions": [
+    {
+      "version": "1.4.3-alpha.0.main.20261223101502.g3f2a1bc",
+      "parsed": {
+        "base": "1.4.3",
+        "channel": "main",
+        "number": "20261223101502",
+        "sha": "3f2a1bc"
+      }
+    },
+    {
+      "version": "0.0.0-alpha.0.pr-123.20261223101502.g9c0ffee",
+      "parsed": {
+        "base": "0.0.0",
+        "channel": "pr-123",
+        "number": "20261223101502",
+        "sha": "9c0ffee"
+      }
+    },
+    {
+      "version": "10.20.30-alpha.0.develop.0.g0000000",
+      "parsed": {
+        "base": "10.20.30",
+        "channel": "develop",
+        "number": "0",
+        "sha": "0000000"
+      }
+    },
+    {
+      "version": "1.0.0-alpha.0.release-1.1.gabcdef0",
+      "parsed": {
+        "base": "1.0.0",
+        "channel": "release-1",
+        "number": "1",
+        "sha": "abcdef0"
+      }
+    },
+    {
+      "version": "1.0.0-alpha.0.b-feature-login-3de6205b.999999999999999.g1234567",
+      "parsed": {
+        "base": "1.0.0",
+        "channel": "b-feature-login-3de6205b",
+        "number": "999999999999999",
+        "sha": "1234567"
+      }
+    },
+    {
+      "version": "2.0.0-alpha.0.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.42.g1234567",
+      "parsed": {
+        "base": "2.0.0",
+        "channel": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "number": "42",
+        "sha": "1234567"
+      }
+    },
+    {
+      "version": "",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.1",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-beta.1",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.1.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-beta.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.g123456",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.g12345678",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.gABCDEF0",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.g123456g",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.01.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.00.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1000000000000000.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.-1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.latest.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.dev.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.Main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-ALPHA.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main-.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.1main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.a.b.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0..1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0-alpha.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0.0-alpha.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "01.0.0-alpha.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.00.0-alpha.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.01-alpha.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.g1234567+build.1",
+      "parsed": null
+    },
+    {
+      "version": "v1.0.0-alpha.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": " 1.0.0-alpha.0.main.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.g1234567 ",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.main.1.g1234567\n",
+      "parsed": null
+    }
+  ],
+  "refs": [
+    {
+      "ref": "refs/heads/main",
+      "channel": "main"
+    },
+    {
+      "ref": "refs/heads/develop",
+      "channel": "develop"
+    },
+    {
+      "ref": "refs/heads/release-1",
+      "channel": "release-1"
+    },
+    {
+      "ref": "refs/heads/feature-foo",
+      "channel": "feature-foo"
+    },
+    {
+      "ref": "refs/heads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "channel": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "ref": "refs/heads/pr-fix",
+      "channel": "pr-fix"
+    },
+    {
+      "ref": "refs/heads/pr-12a",
+      "channel": "pr-12a"
+    },
+    {
+      "ref": "refs/heads/feature/login",
+      "channel": "b-feature-login-3de6205b"
+    },
+    {
+      "ref": "refs/heads/feature/foo",
+      "channel": "b-feature-foo-0ef438e3"
+    },
+    {
+      "ref": "refs/heads/Main",
+      "channel": "b-main-82c0992a"
+    },
+    {
+      "ref": "refs/heads/pr-12",
+      "channel": "b-pr-12-352a9b83"
+    },
+    {
+      "ref": "refs/heads/latest",
+      "channel": "b-latest-2a077007"
+    },
+    {
+      "ref": "refs/heads/next",
+      "channel": "b-next-389d986b"
+    },
+    {
+      "ref": "refs/heads/stable",
+      "channel": "b-stable-d0bb8fca"
+    },
+    {
+      "ref": "refs/heads/prerelease",
+      "channel": "b-prerelease-e1d86139"
+    },
+    {
+      "ref": "refs/heads/dev",
+      "channel": "b-dev-5a70b200"
+    },
+    {
+      "ref": "refs/heads/1.x",
+      "channel": "b-1-x-d5c1a416"
+    },
+    {
+      "ref": "refs/heads/2fa-login",
+      "channel": "b-2fa-login-818f2d96"
+    },
+    {
+      "ref": "refs/heads/release/1.2",
+      "channel": "b-release-1-2-7943b63a"
+    },
+    {
+      "ref": "refs/heads/release-",
+      "channel": "b-release-637ed95b"
+    },
+    {
+      "ref": "refs/heads/release-1/",
+      "channel": "b-release-1-fd096234"
+    },
+    {
+      "ref": "refs/heads/zażółć",
+      "channel": "b-za-510d0970"
+    },
+    {
+      "ref": "refs/heads/日本語",
+      "channel": "b-ee2257eb"
+    },
+    {
+      "ref": "refs/heads/_/_",
+      "channel": "b-45f9fad6"
+    },
+    {
+      "ref": "refs/heads/user_name/Fix__Bug",
+      "channel": "b-user-name-fix-bug-faa10bfa"
+    },
+    {
+      "ref": "refs/heads/dependabot/npm_and_yarn/types/node-22.0.0",
+      "channel": "b-dependabot-npm-and-yarn-type-07df471b"
+    },
+    {
+      "ref": "refs/heads/this-is-a-very-long-branch-name-that-goes-on-and-on-forever",
+      "channel": "b-this-is-a-very-long-branch-n-5ba18a33"
+    },
+    {
+      "ref": "refs/heads/abcdefghij-abcdefghij-abcde-fghij-xyz-12345",
+      "channel": "b-abcdefghij-abcdefghij-abcde-477d79a8"
+    },
+    {
+      "ref": "refs/pull/7/merge",
+      "channel": "pr-7"
+    },
+    {
+      "ref": "refs/pull/7/head",
+      "channel": "pr-7"
+    },
+    {
+      "ref": "refs/pull/123/merge",
+      "channel": "pr-123"
+    },
+    {
+      "ref": "refs/pull/07/merge",
+      "channel": null
+    },
+    {
+      "ref": "refs/pull/0/merge",
+      "channel": null
+    },
+    {
+      "ref": "refs/pull/x/merge",
+      "channel": null
+    },
+    {
+      "ref": "refs/pull//merge",
+      "channel": null
+    },
+    {
+      "ref": "refs/pull/7",
+      "channel": null
+    },
+    {
+      "ref": "refs/pull/7/other",
+      "channel": null
+    },
+    {
+      "ref": "refs/pull/7/merge/x",
+      "channel": null
+    },
+    {
+      "ref": "refs/pull/11111111111111111111111111111111111111/merge",
+      "channel": null
+    },
+    {
+      "ref": "refs/tags/v1.0.0",
+      "channel": null
+    },
+    {
+      "ref": "refs/tags/main",
+      "channel": null
+    },
+    {
+      "ref": "refs/remotes/origin/main",
+      "channel": null
+    },
+    {
+      "ref": "refs/heads/",
+      "channel": null
+    },
+    {
+      "ref": "refs/heads",
+      "channel": null
+    },
+    {
+      "ref": "heads/main",
+      "channel": null
+    },
+    {
+      "ref": "main",
+      "channel": null
+    },
+    {
+      "ref": "",
+      "channel": null
+    },
+    {
+      "ref": "Refs/heads/main",
+      "channel": null
+    },
+    {
+      "ref": "refs/heads/b-main-82c0992a",
+      "channel": "b-b-main-82c0992a-96da2b00"
+    },
+    {
+      "ref": "refs/heads/b-x",
+      "channel": "b-b-x-c8845f00"
+    },
+    {
+      "ref": "refs/heads/İstanbul",
+      "channel": "b-stanbul-a2996caa"
+    },
+    {
+      "ref": "refs/heads/Kelvin",
+      "channel": "b-elvin-4cf021d8"
+    },
+    {
+      "ref": "refs/heads/ÉCOLE",
+      "channel": "b-cole-4d0b61c0"
+    }
+  ],
+  "patterns": [
+    {
+      "pattern": "*",
+      "channel": "main",
+      "matches": true
+    },
+    {
+      "pattern": "*",
+      "channel": "pr-12",
+      "matches": true
+    },
+    {
+      "pattern": "main",
+      "channel": "main",
+      "matches": true
+    },
+    {
+      "pattern": "main",
+      "channel": "maint",
+      "matches": false
+    },
+    {
+      "pattern": "main",
+      "channel": "mai",
+      "matches": false
+    },
+    {
+      "pattern": "pr-*",
+      "channel": "pr-12",
+      "matches": true
+    },
+    {
+      "pattern": "pr-*",
+      "channel": "pr",
+      "matches": false
+    },
+    {
+      "pattern": "pr-*",
+      "channel": "b-pr-12-352a9b83",
+      "matches": false
+    },
+    {
+      "pattern": "release-*",
+      "channel": "release-1",
+      "matches": true
+    },
+    {
+      "pattern": "release-*",
+      "channel": "release",
+      "matches": false
+    },
+    {
+      "pattern": "*-hotfix",
+      "channel": "api-hotfix",
+      "matches": true
+    },
+    {
+      "pattern": "*-hotfix",
+      "channel": "api-hotfix-2",
+      "matches": false
+    },
+    {
+      "pattern": "*-hotfix",
+      "channel": "hotfix",
+      "matches": false
+    },
+    {
+      "pattern": "main*",
+      "channel": "main",
+      "matches": true
+    },
+    {
+      "pattern": "*main",
+      "channel": "main",
+      "matches": true
+    },
+    {
+      "pattern": "*ai*",
+      "channel": "main",
+      "matches": true
+    },
+    {
+      "pattern": "**",
+      "channel": "main",
+      "matches": true
+    },
+    {
+      "pattern": "m**n",
+      "channel": "main",
+      "matches": true
+    },
+    {
+      "pattern": "a*a",
+      "channel": "a",
+      "matches": false
+    },
+    {
+      "pattern": "a*a",
+      "channel": "aa",
+      "matches": true
+    },
+    {
+      "pattern": "ab*ba",
+      "channel": "aba",
+      "matches": false
+    },
+    {
+      "pattern": "a*b*c",
+      "channel": "axxbyyc",
+      "matches": true
+    },
+    {
+      "pattern": "a*b*c",
+      "channel": "acb",
+      "matches": false
+    },
+    {
+      "pattern": "*ab*ab*",
+      "channel": "xabx",
+      "matches": false
+    },
+    {
+      "pattern": "*ab*ab*",
+      "channel": "xababx",
+      "matches": true
+    },
+    {
+      "pattern": "*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b",
+      "channel": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "matches": false
+    },
+    {
+      "pattern": "",
+      "channel": "main",
+      "matches": false
+    },
+    {
+      "pattern": "Main",
+      "channel": "main",
+      "matches": false
+    },
+    {
+      "pattern": "ma?n",
+      "channel": "main",
+      "matches": false
+    },
+    {
+      "pattern": "m.*",
+      "channel": "main",
+      "matches": false
+    },
+    {
+      "pattern": "release/*",
+      "channel": "release-1",
+      "matches": false
+    },
+    {
+      "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "channel": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "matches": true
+    },
+    {
+      "pattern": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "channel": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "matches": false
+    },
+    {
+      "pattern": "*",
+      "channel": "latest",
+      "matches": false
+    },
+    {
+      "pattern": "latest",
+      "channel": "latest",
+      "matches": false
+    },
+    {
+      "pattern": "*",
+      "channel": "Main",
+      "matches": false
+    },
+    {
+      "pattern": "*",
+      "channel": "",
+      "matches": false
+    }
+  ]
+}
