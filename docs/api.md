@@ -3181,8 +3181,8 @@ Response `200`:
 ```
 
 Errors: `403 forbidden` (above), `404 not_found` (the repository does not exist, or it has no
-such tag that the credential may remove; an automatic tag cannot be removed and is `404` here), `426 client_too_old`, `429 rate_limited`,
-`503 repository_unavailable`.
+such tag that the credential may remove; an automatic tag cannot be removed and is `404` here),
+`426 client_too_old`, `429 rate_limited`, `503 repository_unavailable`.
 
 ### 6.33 `POST /api/v1/packages/oci/<name>/gc`
 
@@ -3225,7 +3225,11 @@ Response `200`:
 `scanned` is the number of manifests, blobs and index entries this step looked at, `candidates`
 the unreferenced objects it recorded and that were not recorded before (with `dryRun`: would
 record), and `deleted` the objects it deleted, index entries without a manifest included (with
-`dryRun`: the unreferenced ones a run could delete now). `cursor` is a string while the scan is not finished and `null` when it is;
+`dryRun`: those a run would delete now). Objects that are already marked for deletion count in the
+last step, also when an earlier delete has removed them. One thing a dry run cannot tell: referrers
+that are waiting for the decision whether they still have an owner, after an interrupted delete or
+a recovery, are not in its numbers. `cursor` is a string while the scan is not finished and `null`
+when it is;
 clients repeat the call with it, and with the same `dryRun`, until it is `null`. Errors:
 `400 invalid_request` (`dryRun` or `cursor` malformed), `404 not_found`, `426 client_too_old`,
 `429 rate_limited`, `500 internal_error` (above), `503 repository_unavailable`.

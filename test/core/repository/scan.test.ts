@@ -88,6 +88,46 @@ describe("the full scan", () => {
     }
   });
 
+  describe("a dry run reports what the run after it deletes", () => {
+    /** An object that nothing knows of, and an index entry whose manifest is gone. */
+    const litter = async (bucket: R2Bucket) => {
+      await putBlob(bucket, LOST, uploadId("K", 48));
+      const gone = `${uploadId("G", 48)}-G0000001`;
+      await bucket.put(`oci/index/acme__api/digests/${LOST.hex}/0.9/${gone}`, "");
+      await bucket.put(`oci/index/acme__api/referrers/${LOST.hex}/0.9/${gone}`, "");
+    };
+    it.each<[string, (bucket: MemoryBucket) => Promise<unknown>, number]>([
+      ["nothing else", () => Promise.resolve(), 3],
+      [
+        "a generation that nothing knows of",
+        (bucket) =>
+          patchState(bucket, ({ versions }) => ({
+            versions: withoutEntry(versions, "1.0"),
+            tags: {},
+          })),
+        // Its manifest and its two blobs; its entries go with the manifest and are not counted.
+        6,
+      ],
+      [
+        "a deleted version",
+        (bucket) => deleteVersion(context(bucket, "d"), { version: "1.0", allows: () => true }),
+        6,
+      ],
+    ])("with %s", async (_, change, expected) => {
+      for (const budget of [UNLIMITED, EXHAUSTED]) {
+        const bucket = await repository();
+        await litter(bucket);
+        await change(bucket);
+        const dry = await run(bucket, { dryRun: true, budget });
+        const wet = await run(bucket, { budget });
+        expect({ dry: dry.deleted, wet: wet.deleted }).toEqual({ dry: expected, wet: expected });
+        expect(dry.candidates).toBe(wet.candidates);
+        expect(await leftovers(bucket, [])).toEqual([]);
+        expect((await run(bucket, { dryRun: true, budget })).deleted).toBe(0);
+      }
+    });
+  });
+
   it("finds the objects of a version that was deleted with a damaged manifest", async () => {
     const bucket = await repository();
     const { gen } = (await stateOf(bucket)).versions["1.0"] ?? {};

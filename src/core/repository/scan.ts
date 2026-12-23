@@ -51,7 +51,10 @@ export interface ScanStep {
   readonly scanned: number;
   /** Objects recorded as candidates; with `dryRun`, those that would be. */
   readonly candidates: number;
-  /** Objects deleted; with `dryRun`, the unreferenced ones that a run could delete now. */
+  /**
+   * Objects deleted; with `dryRun`, those that a run would delete now, except nominated referrers
+   * without an owner, which only collection can tell.
+   */
   readonly deleted: number;
   /** `null` after the last step. */
   readonly next: ScanCursor | null;
@@ -102,9 +105,13 @@ export async function scanStep(
     const condemned = new Set(state.condemned);
     result.candidates = nominees(state, found.unreferenced).length;
     result.deleted += found.unreferenced.filter(
-      (ref) => condemned.has(ref) || isPastGrace(c, ref),
+      (ref) => !condemned.has(ref) && isPastGrace(c, ref),
     ).length;
-    if (next?.phase === "collect") next = null;
+    if (next?.phase === "collect") {
+      // Collection counts all that is condemned, also what a delete has removed already.
+      result.deleted += state.condemned.length;
+      next = null;
+    }
     return { scanned: found.scanned, ...result, next };
   }
   for (const keys of chunks(entries, DELETE_LIMIT)) await c.bucket.delete(keys);
