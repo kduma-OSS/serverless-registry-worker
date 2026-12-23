@@ -444,7 +444,7 @@ function cooldownSnippets(packages: string[]): Snippet[] {
     },
     {
       title: "Cooldown (pnpm 10.16+)",
-      description: `${holds}; minimumReleaseAge is in minutes. ${exempt} pnpm 11 holds back versions younger than one day even without this setting, so the exemption matters there.`,
+      description: `${holds}; minimumReleaseAge is in minutes. ${exempt} pnpm 11 and later hold back versions younger than one day even without this setting, so the exemption matters there.`,
       group,
       variant: "pnpm",
       filename: "pnpm-workspace.yaml",
