@@ -15,10 +15,11 @@ out breaking changes and changes that require a data migration in their own sect
   reach explicitly and through dependencies, and non-blocking warnings (a grant that matches
   nothing, a non-transitive grant that leaves a dependency closed, a dependency constraint that
   no stored version satisfies, or only yanked ones do). It writes nothing.
-- The Grants tab of a credential shows what its saved grants match and reach: a hint under each
-  grant with the number of packages and versions it matches, the warnings of the grant check
-  above the rows, and under the read grants a collapsed "Effective access" list of every package
-  they reach, explicitly and through dependencies.
+- The Grants tab of a credential links to a check of what its saved grants match and reach
+  (`?tab=grants&check=1`, computed only when asked for): a hint under each grant with the number
+  of packages and versions it matches, the warnings of the grant check above the rows, and under
+  the read grants a collapsed "Effective access" list of every package they reach, explicitly
+  and through dependencies.
 - A public registry can show the package groups in its list and in the breadcrumbs of its
   pages: **Settings** of each registry under **Public** has "Package groups" with Off (the
   default, as before), Full tree and Simplified. Simplified leaves out a single group around

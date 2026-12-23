@@ -1138,7 +1138,10 @@ async function renderCredential(
       : edit === null && editScope === undefined
         ? credentialTab(r.url.searchParams.get("tab"))
         : "secrets";
-  const analysis = tab === "grants" ? await analyseGrants(r.env, ctx, credential) : {};
+  // Only when asked for: a broad grant in a large registry may cost more CPU than a request has,
+  // and that must not take the page that edits the grants with it.
+  const asked = tab === "grants" && r.url.searchParams.get("check") === "1";
+  const analysis = asked ? await analyseGrants(r.env, ctx, credential) : {};
   const page = credentialPage(ctx, {
     credential,
     ecosystems: enabledEcosystems(r.env),

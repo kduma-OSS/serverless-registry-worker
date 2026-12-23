@@ -855,10 +855,15 @@ ${inactiveGrants(role, stored, true, `inactive-${role}-grants`)}`;
     feedback.notice === undefined
       ? ""
       : markup`<p class="notice" role="status">${feedback.notice}</p>`;
+  const analysisNote = failed
+    ? markup`<p class="hint" data-grants-analysis-failed>What these grants match and reach could not be computed right now.</p>`
+    : checks === undefined && shown.length > 0
+      ? markup`<p class="hint"><a href="${credentialHref(project)}?tab=grants&amp;check=1" data-grants-analyse>Check what the saved grants match and reach</a></p>`
+      : "";
   return markup`<section class="section" aria-labelledby="grants">
 <h2 id="grants">Grants</h2>
 ${notice}${errorMessage(feedback.error)}
-${note}${failed ? markup`<p class="hint" data-grants-analysis-failed>What these grants match and reach could not be computed right now.</p>` : ""}
+${note}${analysisNote}
 ${isAdminOnly(credential) ? "" : grantSyntaxHelp()}
 ${forms}
 <h3 id="roles">Roles</h3>
@@ -1051,7 +1056,10 @@ export interface CredentialPageData {
   editScope?: ScopeEdit;
   /** The notice or error of an action on a migration issue (the grants tab). */
   grants?: GrantsFeedback;
-  /** The analysis of the saved grants of each role the credential holds (`grants` tab only). */
+  /**
+   * The analysis of the saved grants of each role the credential holds (`grants` tab only);
+   * without it, and without {@link checksFailed}, the tab links to itself with `check=1`.
+   */
   checks?: Partial<Record<GrantRole, GrantCheck>>;
   /** The analysis was skipped or failed: the grants show without it, with a note. */
   checksFailed?: boolean;
