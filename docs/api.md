@@ -752,7 +752,7 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
   `com.acme.*:*` matches `com.acme.tools:sdk` and `com.acme.tools.dev:lib` but excludes
   `com.acme:sdk` and `com.acmex.tools:sdk`. The same length and whitespace limits apply.
 - `versions`: a version expression in the **shared grant syntax** (5.1.1), identical in all
-  seven ecosystems: `*` for every version, or one or more clauses separated by `||`, for
+  seven ecosystems: `*` for every version except dev builds, or one or more clauses separated by `||`, for
   example `1.*`, `1.2.* || 1.5.* @pre`, `>=2.0.0-rc.2 <3.0.0` or `=1.2.3`. The Worker parses it
   with the version rules of the grant's ecosystem (5.2), stores its canonical text and returns it as
   stored. An empty or missing `versions` in a request means `*`. An expression that is not
@@ -790,7 +790,7 @@ clause matches it; clauses never influence each other (each has its own prerelea
 
 | Clause                       | Example                                  | Matches                                                                                       |
 | ---------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------- |
-| everything                   | `*`                                      | every version, prereleases included; only valid as the whole expression                       |
+| everything                   | `*`                                      | every version, prereleases included, except dev builds; only valid as the whole expression    |
 | exact version                | `=1.2.3`, `=1.2.3-beta.1`                | exactly that version, as the registry stores it (5.1.5)                                       |
 | major line                   | `1.*`                                    | stable releases of `1.x`: `>=1.0.0 <2.0.0`                                                    |
 | minor line                   | `1.2.*`                                  | stable releases of `1.2.x`: `>=1.2.0 <1.3.0`                                                  |
@@ -805,6 +805,31 @@ clause matches it; clauses never influence each other (each has its own prerelea
 | alternatives                 | `1.2.* \|\| 1.5.*`                       | either line                                                                                   |
 | mixed                        | `1.* \|\| 2.* @pre`                      | stable `1.x`, and all of `2.x` with its prereleases                                           |
 | mixed                        | `1.* \|\| 2.0.0-beta.*`                  | stable `1.x`, and the beta channel of `2.0.0`                                                 |
+| dev builds                   | `dev:main`, `dev:pr-*`, `dev:*`          | the dev builds of that dev channel, of the channels matching the pattern, of every channel    |
+| mixed                        | `1.* \|\| dev:main`                      | stable `1.x`, and the dev builds of the dev channel `main`                                    |
+
+**Dev builds.** A dev build is a version of the form
+`<base>-alpha.0.<channel>.<number>.g<sha>` (`1.4.3-alpha.0.main.20261223101502.g3f2a1bc`,
+`0.0.0-alpha.0.pr-123.20261223101502.g9c0ffee`): `base` is `MAJOR.MINOR.PATCH`, `channel` the
+dev channel (`^[a-z][a-z0-9-]{0,39}$`, not ending in `-`, not one of the reserved names
+`latest`, `next`, `stable`, `prerelease`, `dev`, `true`, `false` and `dependency`), `number` a decimal number of at most 15 digits without a leading zero
+and `sha` seven lower-case hex characters. The version text alone, in its stored form (5.1.5),
+decides whether a version is a dev build, in every ecosystem and whatever the ecosystem's
+validator says. For grants:
+
+- a dev build matches only `dev:` clauses whose pattern matches its dev channel. It is matched
+  neither by `*`, nor by `@pre`, a prerelease pattern (`1.4.3-*`, `1.4.3-alpha.*`), an interval
+  or an exact clause (`=1.4.3-alpha.0.main.20261223101502.g3f2a1bc`);
+- a `dev:` clause matches no version that is not a dev build;
+- the rule is the same for `read`, `publish`, `yank` and `delete` grants and for the public
+  grants (6.24); `admin` needs no grant. Deleting a whole package (6.10) still needs exactly
+  `*`, and removes the dev builds of the package as well;
+- dev builds are never opened as dependencies (5.3): no declared constraint admits one into
+  the transitive closure, and "Add to public" (6.24) never lists or proposes one. A dev build
+  covered by a transitive grant opens its own dependencies like any version.
+
+A Worker older than this clause rejects `dev:` as invalid, and a stored grant that does not
+parse opens nothing.
 
 Lexical rules:
 
@@ -827,6 +852,14 @@ Lexical rules:
   stable version of the ecosystem: three parts for composer, npm, cargo, generic and swift,
   one to four for nuget, any number for maven) and `C` a channel name (`[A-Za-z][0-9A-Za-z-]*`)
   that is a prerelease channel of the ecosystem (5.1.5).
+- A dev build clause is the single token `dev:P`, lower case, where `P` is a dev channel
+  pattern: 1 to 40 characters of `a-z`, `0-9`, `-` and `*`. `*` stands for any run of
+  characters, also none (`dev:*` is every dev channel, `dev:pr-*` every channel starting with
+  `pr-`). Without `*` the pattern is one dev channel and must be a valid one: it starts with
+  a letter, does not end in `-` and is not a reserved name (`dev:latest`, `dev:true`, `dev:9x`
+  and `dev:-x` are invalid). A pattern with `*` is not checked for whether any dev channel can
+  match it. The clause takes no `@pre` and no other token.
+  The "dev channel" is not the prerelease channel of a prerelease pattern.
 - An expression is at most 1024 characters and 64 clauses, as written and also once written
   canonically (the canonical text is what is stored, and `||` is written with spaces around it).
   A single invalid clause makes the whole expression invalid.
@@ -842,13 +875,15 @@ clause            = exact
                   | prereleasePattern
                   | wildcard, [ "@pre" ]
                   | stableInterval, [ "@pre" ]
-                  | prereleaseInterval ;
+                  | prereleaseInterval
+                  | devBuilds ;
 exact             = "=", version ;
 wildcard          = number, ".*" | number, ".", number, ".*" ;
 prereleasePattern = release, "-*" | release, "-", channel, ".*" ;
 interval          = lower, [ upper ] | upper, [ lower ] ;
 lower             = ( ">=" | ">" ), version ;
 upper             = ( "<=" | "<" ), version ;
+devBuilds         = "dev:", channelPattern ;
 ```
 
 `stableInterval` is an interval whose bounds are all stable versions; `prereleaseInterval` has
@@ -859,7 +894,7 @@ AND), clauses by `||` (logical OR).
 clauses keep their order and are joined with `||`; an exact version is `=` plus the version
 exactly as written (nothing is normalised); wildcards stay in their short form (`1.*`,
 `1.2.*`), followed by ` @pre` when set; intervals are written lower bound first with single
-spaces; prerelease patterns are kept as written. Formatting is idempotent, so a canonical
+spaces; prerelease patterns and dev build clauses are kept as written. Formatting is idempotent, so a canonical
 expression sent back is stored unchanged.
 
 **Wildcards are shorthand for intervals**:
@@ -1014,6 +1049,14 @@ the error body carries `details` (`role`, `grant`, `clause`, `reason`, `example`
 | `@stable`, `@foo`                                  | unknown modifier `@stable`                                             | `1.2.* @pre`                       |
 | `!=1.0.0`, `==1.0.0`, `<>1.0.0`                    | unsupported operator                                                   | `=1.0.0`                           |
 | `1 \| 2`                                           | use `\|\|` between alternatives                                        | `1.* \|\| 2.*`                     |
+| `dev:`, `dev`                                      | a dev build clause needs a dev channel or a pattern after `dev:`       | `dev:main`                         |
+| `dev:Main`, `DEV:main`                             | a dev build clause is written in lower case                            | `dev:main`                         |
+| `dev:feature/x`, `dev:a.b`                         | `<pattern>` is not a dev channel pattern (…)                           | `dev:main`                         |
+| `dev:latest`, `dev:true`, `dev:dependency`         | `<name>` is a reserved name, not a dev channel                         | `dev:main`                         |
+| `dev:9x`, `dev:-x`                                 | `<name>` is not a dev channel: a dev channel starts with a letter      | `dev:main`                         |
+| `dev:x-`                                           | `<name>` is not a dev channel: a dev channel cannot end with `-`       | `dev:main`                         |
+| `dev:main @pre`                                    | `@pre` cannot follow a dev build clause                                | `dev:main`                         |
+| `dev:main 1.*`, `1.* dev:main`                     | a dev build clause cannot be combined with other terms                 | `1.* \|\| dev:main`                |
 | a version that is not valid in the ecosystem       | `<version>` is not a valid `<eco>` version                             | an example for the ecosystem       |
 | a prerelease bound without a recognisable target   | the prerelease `<version>` has no recognizable target version          | `=<version>`                       |
 | a channel that is not one of the ecosystem         | `<channel>` is not a prerelease channel of `<eco>`                     | an example for the ecosystem       |
@@ -1085,8 +1128,11 @@ distinct even when the grant has flags.
 
 A rest ending with `:dependency` is a dependency grant (that suffix is removed first). When the
 rest then ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
-defaults to `true`. Version expressions contain spaces, `||` and `*` but never `:`, so they
-survive the split. Examples:
+defaults to `true`. Version expressions contain spaces, `||` and `*`, and a dev build clause
+contains a `:` (`dev:main`); the flags are read from the end of the rest, so the expression
+survives the split. No valid expression ends in `:true`, `:false` or `:dependency`: those
+three names are reserved and are not dev channels, so `npm:@acme/sdk:dev:true` is the invalid
+versions `dev` with the flag `true`, and is rejected. Examples:
 
 ```text
 composer:acme/*:*
@@ -1095,6 +1141,8 @@ composer:acme/sdk:1.2.* || 1.5.* @pre
 maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0
 nuget:Acme.SDK:1.2.0-* || =1.2.0
 cargo:acme-core:1.*:false:dependency
+npm:@acme/sdk:1.* || dev:main
+maven:com.acme:sdk:1.* || dev:pr-*:false
 ```
 
 ### 5.2 Versions

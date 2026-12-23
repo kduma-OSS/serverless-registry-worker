@@ -149,14 +149,15 @@ describe("the cheat sheet", () => {
     expect(html).toContain("<code>1.2.* || 1.5.* @pre</code>");
   });
 
-  it.each(pages)("shows the five shorthand examples on %s", (_name, html) => {
-    expect(SHORTHAND_EXAMPLES).toHaveLength(5);
+  it.each(pages)("shows the six shorthand examples on %s", (_name, html) => {
+    expect(SHORTHAND_EXAMPLES).toHaveLength(6);
     const lines = [
       "npm:@acme/sdk:1.* || 2.0.0-beta.*:false",
       "composer:acme/sdk:1.2.* || 1.5.* @pre",
       "maven:com.acme:sdk:&gt;=2.0.0-rc.2 &lt;3.0.0",
       "nuget:Acme.SDK:1.2.0-* || =1.2.0",
       "cargo:acme-core:1.*:false:dependency",
+      "npm:@acme/sdk:1.* || dev:main",
     ];
     expect(html).toContain(`<pre class="grant-examples"><code>${lines.join("\n")}</code></pre>`);
   });
@@ -216,7 +217,7 @@ describe("the summary under a stored grant", () => {
     expect(html).toContain(
       '<ul class="grant-summary" data-grant-summary><li>1.x releases, without prereleases</li><li>prereleases of 2.0.0 on the beta channel</li></ul>',
     );
-    expect(html).toContain("<li>every version, prereleases included</li>");
+    expect(html).toContain("<li>every version, prereleases included, except dev builds</li>");
   });
 
   it("puts the summary inside the row it belongs to", () => {

@@ -7,20 +7,33 @@
  *
  * Grammar (`||` separates alternatives; whitespace around it is optional):
  *
- * - `*` (alone): every version, prereleases included;
+ * - `*` (alone): every version, prereleases included, except dev builds;
  * - `=V`: exactly the stored version `V`;
  * - `N.*`, `N.M.*`: a major or minor line, stable versions only; `@pre` adds the prereleases
  *   leading to a version of the line;
  * - `>=A <B` (one lower and/or one upper comparator, any order), optionally `@pre`;
  * - a comparator interval with a prerelease bound admits stable versions inside the bounds and
  *   the prereleases of the bounds' own target versions that are inside the bounds;
- * - `R-*`, `R-channel.*`: the prereleases of release `R` (of one channel).
+ * - `R-*`, `R-channel.*`: the prereleases of release `R` (of one channel);
+ * - `dev:<pattern>`: the dev builds (`./devbuild.ts`) whose dev channel matches the pattern
+ *   (`dev:main`, `dev:pr-*`, `dev:*`).
+ *
+ * A dev build is matched by `dev:` clauses only: not by `*`, `@pre`, a prerelease pattern, an
+ * interval or `=V`. A `dev:` clause matches nothing else. The version text alone (its stored
+ * form) decides whether it is a dev build, whatever the ecosystem's validator says.
  *
  * Parsing is linear: the input is split by a hand-written scan and every token is matched by an
  * anchored regular expression over a simple character class.
  */
 
 import type { Adapter } from "../adapters/types";
+import {
+  RESERVED_CHANNELS,
+  isValidChannel,
+  isValidChannelPattern,
+  matchesChannelPattern,
+  parseDevVersion,
+} from "./devbuild";
 
 /** What the grammar needs from an adapter. */
 export type GrantVersionScheme = Pick<
@@ -61,6 +74,11 @@ export type GrantVersionClause =
       target: string;
       /** The channel as written (`beta`); absent for all prereleases of the target. */
       channel?: string;
+    }
+  | {
+      kind: "dev";
+      /** The dev channel pattern as written: a valid dev channel, or a glob with `*`. */
+      pattern: string;
     };
 
 /** A parsed expression. */
@@ -106,6 +124,9 @@ const LOOSE_WILDCARD = /^[0-9]+(?:\.[0-9]+)?\.\*$/;
 const WILDCARD_LIKE = /^[0-9]+(?:\.[0-9]+)*\.\*$/;
 const COMBINE_REASON = "a wildcard or an exact version cannot be combined with other terms";
 const BLANK = /^[ \t\r\n]*$/;
+/** A token meant as a dev build clause, in any letter case. */
+const DEV_TOKEN = /^dev:/i;
+const DEV_PREFIX = "dev:";
 
 function fail(reason: string, example: string | null): ClauseResult {
   return { ok: false, reason, example };
@@ -274,9 +295,49 @@ function probeChannel(release: string, channel: string, scheme: GrantVersionSche
   return info.identifiers[0] ?? null;
 }
 
+/**
+ * Why a dev channel pattern is refused, or `null`. A pattern with `*` only needs the pattern's
+ * characters (whether any dev channel can match it is not examined); one without `*` names a
+ * single dev channel and must be one, so that it is never a grant that can match nothing.
+ */
+function devPatternProblem(pattern: string): string | null {
+  if (!isValidChannelPattern(pattern)) {
+    return `\`${pattern}\` is not a dev channel pattern (lower-case letters, digits, \`-\` and \`*\`, at most 40 characters)`;
+  }
+  if (pattern.includes("*") || isValidChannel(pattern)) return null;
+  if (RESERVED_CHANNELS.includes(pattern)) {
+    return `\`${pattern}\` is a reserved name, not a dev channel`;
+  }
+  if (!/^[a-z]/.test(pattern)) {
+    return `\`${pattern}\` is not a dev channel: a dev channel starts with a letter`;
+  }
+  if (pattern.endsWith("-")) {
+    return `\`${pattern}\` is not a dev channel: a dev channel cannot end with \`-\``;
+  }
+  return `\`${pattern}\` is not a dev channel`;
+}
+
+/** Parses `dev:<pattern>`: the dev builds of the dev channels the pattern matches. */
+function parseDevClause(token: string): ClauseResult {
+  const pattern = token.slice(DEV_PREFIX.length);
+  if (pattern === "") {
+    return fail("a dev build clause needs a dev channel or a pattern after `dev:`", "dev:main");
+  }
+  const lower = token.toLowerCase();
+  if (lower !== token && devPatternProblem(lower.slice(DEV_PREFIX.length)) === null) {
+    return fail("a dev build clause is written in lower case", lower);
+  }
+  const problem = devPatternProblem(pattern);
+  if (problem !== null) return fail(problem, "dev:main");
+  return { ok: true, clause: { kind: "dev", pattern } };
+}
+
 /** Parses one token that is not a comparator and not `=V` (wildcards, patterns, garbage). */
 function parseBareToken(token: string, scheme: GrantVersionScheme): ClauseResult {
   if (token === "*") return { ok: true, clause: "all" };
+  if (token === "dev") {
+    return fail("a dev build clause needs a dev channel or a pattern after `dev:`", "dev:main");
+  }
   if (token[0] === "^" || token[0] === "~") {
     return fail("native `^`/`~` ranges are not supported", ">=1.2.0 <2.0.0");
   }
@@ -389,6 +450,13 @@ function parseClause(text: string, scheme: GrantVersionScheme): ClauseResult {
   const pre = mods.length === 1;
 
   const first = body[0] as string;
+  if (body.some((token) => DEV_TOKEN.test(token))) {
+    if (body.length > 1) {
+      return fail("a dev build clause cannot be combined with other terms", "1.* || dev:main");
+    }
+    if (pre) return fail("`@pre` cannot follow a dev build clause", "dev:main");
+    return parseDevClause(first);
+  }
   let result: ClauseResult;
   if (body.length === 1 && first[0] === "=" && !UNSUPPORTED_OPERATOR.test(first)) {
     result = parseExact(first, scheme);
@@ -416,6 +484,7 @@ function applyPre(result: { ok: true; clause: GrantVersionClause | "all" }): Cla
   if (clause.kind === "prerelease") {
     return fail("`@pre` cannot follow a prerelease pattern", "1.2.0-*");
   }
+  if (clause.kind === "dev") return fail("`@pre` cannot follow a dev build clause", "dev:main");
   if (clause.prereleasePolicy === "explicitBounds") {
     return fail(
       "`@pre` cannot be combined with a prerelease bound",
@@ -448,6 +517,7 @@ function compileClause(clause: GrantVersionClause, scheme: GrantVersionScheme): 
     const channel = probeChannel(clause.target, clause.channel, scheme);
     return channel === null ? {} : { channel };
   }
+  if (clause.kind === "dev") return {};
   const targets: string[] = [];
   for (const bound of [clause.lower, clause.upper]) {
     if (bound === undefined || !scheme.isPrerelease(bound.version)) continue;
@@ -534,6 +604,8 @@ function formatClause(clause: GrantVersionClause): string {
       const text = formatInterval(clause);
       return clause.prereleasePolicy === "includeByTarget" ? `${text} @pre` : text;
     }
+    case "dev":
+      return `${DEV_PREFIX}${clause.pattern}`;
   }
 }
 
@@ -543,9 +615,17 @@ export function formatGrantVersions(value: GrantVersions): string {
   return value.clauses.map(formatClause).join(" || ");
 }
 
-/** `true` when the expression is exactly `*`. */
+/**
+ * `true` when the expression is exactly `*`: every version that is not a dev build, published
+ * or yet to be. `* ` never comes with a `dev:` clause (`*` stands alone).
+ */
 export function isAllVersions(value: GrantVersions): boolean {
   return value.kind === "all";
+}
+
+/** `true` when a clause of the expression is a dev build clause (`dev:<pattern>`). */
+export function hasDevClause(value: GrantVersions): boolean {
+  return value.kind === "anyOf" && value.clauses.some((clause) => clause.kind === "dev");
 }
 
 /** `1.2.*` read as "1.2.x releases", `1.*` as "1.x releases". */
@@ -606,17 +686,23 @@ function describeClause(clause: GrantVersionClause, scheme?: GrantVersionScheme)
           : `prereleases only of ${targets.join(" and ")}`;
       return `versions ${bounds}; ${only}`;
     }
+    case "dev": {
+      if (clause.pattern === "*") return "dev builds of every channel";
+      return clause.pattern.includes("*")
+        ? `dev builds of channels matching \`${clause.pattern}\``
+        : `dev builds of channel \`${clause.pattern}\``;
+    }
   }
 }
 
 /**
  * One plain-English sentence per clause of an expression (the panel shows them under a grant):
  * "1.2.x releases, without prereleases", "prereleases of 2.0.0 on the rc channel", "every version,
- * prereleases included" for `*`. The scheme names the releases a prerelease bound leads to; the
+ * prereleases included, except dev builds" for `*`. The scheme names the releases a prerelease bound leads to; the
  * sentence is a little less specific without it.
  */
 export function describeGrantVersions(value: GrantVersions, scheme?: GrantVersionScheme): string[] {
-  if (value.kind === "all") return ["every version, prereleases included"];
+  if (value.kind === "all") return ["every version, prereleases included, except dev builds"];
   return value.clauses.map((clause) => describeClause(clause, scheme));
 }
 
@@ -678,21 +764,51 @@ function matchesClause(
         info.identifiers[0] === compiled.channel
       );
     }
+    case "dev":
+      // Dev builds are matched in `matchesGrantVersions`; nothing else matches a dev clause.
+      return false;
   }
 }
 
 /**
+ * The dev build a version text names, `null` for any other version. The text is classified as
+ * given and in its stored form (NuGet: normalised), so a spelling of a stored dev build that a
+ * route accepts (`1.4.3-ALPHA.0.main...`, a leading zero, build metadata) is a dev build too.
+ */
+function devBuildOf(
+  version: string,
+  scheme: GrantVersionScheme,
+): ReturnType<typeof parseDevVersion> {
+  const dev = parseDevVersion(version);
+  if (dev !== null || scheme.storedVersion === undefined) return dev;
+  if (!scheme.validateVersion(version)) return null;
+  return parseDevVersion(scheme.storedVersion(version));
+}
+
+/**
  * Whether a version (as stored, or being published) is covered by the expression. Invalid
- * versions never match and never throw.
+ * versions never match and never throw. A dev build (`./devbuild.ts`) is covered only by a
+ * `dev:` clause whose pattern matches its dev channel: `*` and every other clause leave it out,
+ * and the ecosystem's validator is not asked (the version text alone makes a dev build).
  */
 export function matchesGrantVersions(
   value: GrantVersions,
   version: string,
   scheme: GrantVersionScheme,
 ): boolean {
+  // Dev builds first: only `dev:` clauses open them. Otherwise
   // `*` matches every version text, as it did in 0.5.0 (where it never reached `satisfies`): a
   // stored version that today's validator would refuse stays covered. Every other clause needs a
   // version that is valid in the ecosystem.
+  const dev = devBuildOf(version, scheme);
+  if (dev !== null) {
+    return (
+      value.kind === "anyOf" &&
+      value.clauses.some(
+        (clause) => clause.kind === "dev" && matchesChannelPattern(clause.pattern, dev.channel),
+      )
+    );
+  }
   if (value.kind === "all") return true;
   if (!scheme.validateVersion(version)) return false;
   return value.clauses.some((clause) => matchesClause(clause, version, scheme));

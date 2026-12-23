@@ -11,8 +11,8 @@ function describeText(eco: Eco, text: string, withScheme = true): string[] {
 
 describe("describeGrantVersions", () => {
   it.each<[Eco, string, string[]]>([
-    ["npm", "*", ["every version, prereleases included"]],
-    ["npm", "", ["every version, prereleases included"]],
+    ["npm", "*", ["every version, prereleases included, except dev builds"]],
+    ["npm", "", ["every version, prereleases included, except dev builds"]],
     ["npm", "=3.0.0-beta.2", ["exactly 3.0.0-beta.2"]],
     ["npm", "=1.2.3", ["exactly 1.2.3"]],
     ["npm", "1.2.*", ["1.2.x releases, without prereleases"]],

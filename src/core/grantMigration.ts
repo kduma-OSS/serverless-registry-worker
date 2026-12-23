@@ -13,6 +13,7 @@ import { isValidPackagePattern, type Grant } from "./grants";
 import {
   describeGrantVersionsError,
   formatGrantVersions,
+  hasDevClause,
   isAllVersions,
   parseGrantVersions,
   type GrantVersionScheme,
@@ -90,6 +91,10 @@ export function translateLegacyGrant(grant: Grant, adapter: LegacyGrantAdapter):
   }
   if (isAllVersions(parsed.value)) {
     return unsupported("a native range is never translated to `*`; grant `*` if that is intended");
+  }
+  // No 0.5.0 constraint meant dev builds: a translation never opens them.
+  if (hasDevClause(parsed.value)) {
+    return unsupported("a native range is never translated to a dev build clause");
   }
   return {
     status: translated.status,

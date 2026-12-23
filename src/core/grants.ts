@@ -20,7 +20,8 @@ export interface Grant {
   package: string;
   /**
    * Version expression in the shared grant syntax (docs/api.md 5.1), stored in its canonical
-   * form; `*` = all versions, prereleases included.
+   * form; `*` = all versions, prereleases included, except dev builds (only a `dev:<pattern>`
+   * clause covers those).
    */
   versions: string;
   /**
@@ -99,7 +100,10 @@ interface CompiledGrant {
 export interface CompiledGrants {
   /** Whether a grant covers the package and version (`version` as stored or as requested). */
   allows(name: string, version: string): boolean;
-  /** Whether a grant covers every version of the package: its `versions` is exactly `*`. */
+  /**
+   * Whether a grant covers every version of the package: its `versions` is exactly `*`. This is
+   * what deleting a whole package needs; `*` itself does not open the package's dev builds.
+   */
   coversAll(name: string): boolean;
   /** Whether a grant covers the package, whatever the version. */
   packageGranted(name: string): boolean;
@@ -152,7 +156,8 @@ export function compileGrants(
 
 /**
  * Whether any grant of the ecosystem covers the package and version. A grant whose `versions`
- * is `*` covers every version, including prereleases. For loops over many versions use
+ * is `*` covers every version, including prereleases, but no dev build: those are covered by a
+ * `dev:<pattern>` clause only. For loops over many versions use
  * {@link compileGrants}.
  */
 export function isAllowed(
@@ -292,7 +297,9 @@ export function validateGrants(value: unknown, role?: GrantRole): Grant[] {
 
 /**
  * Parses the CLI shorthand `eco:package[:versions[:transitive]][:dependency]`. The adapter
- * locates the end of a package that can itself contain a colon. Throws `400 invalid_request`
+ * locates the end of a package that can itself contain a colon. The versions may contain colons
+ * (`dev:main`); the flags are read from the end, and no valid expression ends like one: `true`,
+ * `false` and `dependency` are reserved names, not dev channels. Throws `400 invalid_request`
  * when invalid.
  */
 export function parseGrantShorthand(shorthand: string): Grant {

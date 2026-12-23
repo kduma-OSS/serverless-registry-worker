@@ -13,6 +13,7 @@
 import type { Adapter, Dependency, Eco } from "../adapters/types";
 import type { Env } from "../env";
 import { hasRole, type Identity } from "./auth";
+import { isDevVersion } from "./devbuild";
 import {
   compileGrants,
   foldCase,
@@ -149,7 +150,8 @@ function versionKey(v: VersionRef): string {
 /**
  * Follows the dependencies of `sources` depth-first: every dependency on a package of the
  * registry admits the versions that satisfy its constraint (an unparsable constraint admits
- * none), and the admitted versions are followed in turn. Yanked versions take part like any
+ * none; a dev build is never admitted, whatever the constraint, though a dev build among the
+ * sources is followed like any version), and the admitted versions are followed in turn. Yanked versions take part like any
  * other; each version is visited once, so cycles end. The sources themselves are only part of
  * the result when a dependency leads back to them.
  */
@@ -172,7 +174,8 @@ export function walkDependencies(
       }
       if (!entry.constraints.includes(dep.constraint)) entry.constraints.push(dep.constraint);
       for (const version of graph.versions(target)) {
-        if (!adapter.satisfies(version, dep.constraint)) continue;
+        // A dev build is opened by a `dev:` grant clause only, never by a dependency on it.
+        if (isDevVersion(version) || !adapter.satisfies(version, dep.constraint)) continue;
         entry.versions.add(version);
         const candidate = { name: target, version };
         const key = versionKey(candidate);

@@ -33,6 +33,7 @@ import type { MigrationIssue } from "./grantMigration";
 import {
   describeGrantVersionsError,
   formatGrantVersions,
+  hasDevClause,
   isAllVersions,
   matchesGrantVersions,
   parseGrantVersions,
@@ -905,6 +906,8 @@ export function translateConstraint(eco: Eco, constraint: string): ConstraintTra
   if (isAllVersions(parsed.value)) {
     return { reason: "it would open every version, prereleases included" };
   }
+  // A dependency never opens dev builds (see `walkDependencies`), so no proposal does either.
+  if (hasDevClause(parsed.value)) return { reason: "it would open dev builds" };
   return { versions: formatGrantVersions(parsed.value) };
 }
 

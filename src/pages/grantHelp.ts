@@ -18,7 +18,11 @@ export const TEXT_PLACEHOLDER = "npm:@acme/sdk:1.* || 2.0.0-beta.*";
 
 /** The clause forms: what is written, an example and what it matches. */
 const SYNTAX: readonly (readonly [string, string, string])[] = [
-  ["everything", "*", "Every version, prereleases included; only as the whole expression."],
+  [
+    "everything",
+    "*",
+    "Every version, prereleases included, except dev builds; only as the whole expression.",
+  ],
   ["exact version", "=1.2.3  =1.2.3-beta.1", "Exactly that version."],
   ["major or minor line", "1.*  1.2.*", "Stable releases of 1.x, or of 1.2.x."],
   [
@@ -47,6 +51,11 @@ const SYNTAX: readonly (readonly [string, string, string])[] = [
     ">=2.0.0-rc.2 <3.0.0",
     "Versions between the bounds; prereleases only of the release the bound names (2.0.0).",
   ],
+  [
+    "dev builds",
+    "dev:main  dev:pr-*  dev:*",
+    "Dev builds (1.4.3-alpha.0.main.<number>.g<sha>) of that dev channel, of the channels matching the pattern, or of every channel. Nothing else opens a dev build, and the clause opens nothing else.",
+  ],
   ["alternatives", "1.2.* || 1.5.* @pre", "Either clause; each keeps its own prerelease rule."],
 ];
 
@@ -57,6 +66,7 @@ export const SHORTHAND_EXAMPLES: readonly string[] = [
   "maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0",
   "nuget:Acme.SDK:1.2.0-* || =1.2.0",
   "cargo:acme-core:1.*:false:dependency",
+  "npm:@acme/sdk:1.* || dev:main",
 ];
 
 /**
@@ -77,7 +87,7 @@ export function textHint(opens: boolean): SafeHtml {
   const flag = opens
     ? markup`<span data-transitive> Add <code>:false</code> to leave the dependencies closed.</span>`
     : markup`<span data-transitive> Add <code>:true</code> to open the dependencies too.</span>`;
-  return markup`<p class="hint">One grant per line: <code>eco:package[:versions][:true|:false][:dependency]</code>, as in <code>sreg</code>. Versions default to <code>*</code> and may contain spaces, <code>||</code> and <code>@pre</code>.${flag} Empty lines and lines starting with <code>#</code> are ignored.</p>
+  return markup`<p class="hint">One grant per line: <code>eco:package[:versions][:true|:false][:dependency]</code>, as in <code>sreg</code>. Versions default to <code>*</code> and may contain spaces, <code>||</code>, <code>@pre</code> and a colon (<code>dev:main</code>).${flag} Empty lines and lines starting with <code>#</code> are ignored.</p>
 <p class="hint">Use <code>maven:group:artifact:versions</code> for a Maven package or <code>maven:*:*</code> for all packages and versions. Always include the version field for subgroups, as in <code>maven:com.acme.*:*:*</code> or <code>maven:com.acme.*:*:1.*</code>.</p>`;
 }
 
@@ -96,7 +106,7 @@ export function grantSyntaxHelp(): SafeHtml {
 ${SYNTAX.map(([name, example, covers]) => markup`<tr><th scope="row">${name}</th><td><code>${example}</code></td><td>${covers}</td></tr>`)}
 </tbody>
 </table>
-<p>Not supported: a bare version (<code>1.2</code>, <code>1.2.3</code>; write <code>=1.2.3</code>), <code>x</code> wildcards (<code>1.x</code>), caret and tilde ranges, commas between comparators, bracketed intervals, and <code>@pre</code> after an exact version, a prerelease pattern or a prerelease bound.</p>
+<p>Not supported: a bare version (<code>1.2</code>, <code>1.2.3</code>; write <code>=1.2.3</code>), <code>x</code> wildcards (<code>1.x</code>), caret and tilde ranges, commas between comparators, bracketed intervals, and <code>@pre</code> after an exact version, a prerelease pattern, a prerelease bound or a dev build clause.</p>
 <p>In the text view a line is <code>eco:package:versions</code>, followed by <code>:true</code> or <code>:false</code> (transitive) and <code>:dependency</code> when needed:</p>
 <pre class="grant-examples"><code>${SHORTHAND_EXAMPLES.join("\n")}</code></pre>
 <p class="hint">A grant without <code>:true</code> or <code>:false</code> is transitive in a credential and not transitive in the public lists, so a line copied from one to the other may change meaning: write the flag when it matters.</p>

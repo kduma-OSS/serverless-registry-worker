@@ -328,7 +328,7 @@ stable version; prereleases (`1.2.0-beta.1`) are included only when the rule say
 
 | Write                   | To let the consumer install                                                 |
 | ----------------------- | --------------------------------------------------------------------------- |
-| `*`                     | every version, prereleases included                                         |
+| `*`                     | every version, prereleases included (dev builds need `dev:`, see below)     |
 | `1.*`                   | the stable releases of the 1.x line                                         |
 | `1.2.*`                 | the stable releases of 1.2.x only (patch updates)                           |
 | `>=1.2.0 <2.0.0`        | stable releases from 1.2.0 up to, not including, 2.0.0                      |
@@ -340,6 +340,7 @@ stable version; prereleases (`1.2.0-beta.1`) are included only when the rule say
 | `>=2.0.0-rc.2 <3.0.0`   | from the second release candidate of 2.0.0 on, up to 3.0.0                  |
 | `1.* \|\| 2.0.0-beta.*` | stable 1.x, and the beta channel of 2.0.0 for testing                       |
 | `1.2.* \|\| 1.5.* @pre` | two separate lines; only the second includes prereleases                    |
+| `1.* \|\| dev:main`     | stable 1.x, and the dev builds of the dev channel `main` (`dev:*`: of all)  |
 
 A bare `1.2` or `1.2.3`, `x` wildcards, `^`, `~`, commas and `[1.0,2.0)` are not accepted: the
 panel and the API reject them and say which part is wrong and how to write it. Write the
