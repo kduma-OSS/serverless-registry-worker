@@ -5,6 +5,7 @@
  * renders the cargo configuration snippets.
  */
 
+import { isDevVersion } from "../../core/devbuild";
 import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
 import {
@@ -283,10 +284,16 @@ function parseLines(body: string): Line[] {
   return lines;
 }
 
-/** The minimal crate metadata of `GET /cargo/api/v1/crates/<name>`, highest version first. */
+/**
+ * The minimal crate metadata of `GET /cargo/api/v1/crates/<name>`, highest version first.
+ * `max_version` is the highest non-yanked version (the highest one when all are yanked) among
+ * those that are not dev builds; the dev builds count only when there is nothing else.
+ */
 function crateInfo(lines: readonly Line[]): Json {
   const sorted = [...lines].sort((a, b) => compareVersions(b.vers, a.vers));
-  const max = sorted.find((l) => !l.yanked) ?? sorted[0];
+  const releases = sorted.filter((l) => !isDevVersion(l.vers));
+  const candidates = releases.length > 0 ? releases : sorted;
+  const max = candidates.find((l) => !l.yanked) ?? candidates[0];
   return {
     crate: {
       name: max?.name ?? "",
