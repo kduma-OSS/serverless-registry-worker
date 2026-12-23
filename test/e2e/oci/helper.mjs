@@ -590,11 +590,18 @@ async function scaleCommand(argv) {
       byVersion: `/v2/${repo}/manifests/1.0.${last.n}`,
       byLatest: `/v2/${repo}/manifests/latest`,
       byDigest: `/v2/${repo}/manifests/${last.digest}`,
+      blobHead: `/v2/${repo}/blobs/${last.digest}`,
+      packages: "/api/v1/packages",
+      package: `/api/v1/packages/oci/${encodeURIComponent(repo)}`,
     };
     for (const [name, path] of Object.entries(reads)) {
       const samples = [];
       for (let i = 0; i < 5; i++) {
-        const res = await r.read(path);
+        const res = await (name === "blobHead"
+          ? r.read(path, { method: "HEAD" })
+          : path.startsWith("/api/")
+            ? r.api("GET", path)
+            : r.read(path));
         if (res.status !== 200) throw new HelperError(`${name} at ${last.n}: ${explain(res)}`);
         if (name === "byLatest" && res.headers["docker-content-digest"] !== last.digest) {
           throw new HelperError(`latest is not 1.0.${last.n}`);
@@ -669,6 +676,9 @@ function printScale(report) {
     ["byVersion", "by version"],
     ["byLatest", "by latest"],
     ["byDigest", "by digest"],
+    ["blobHead", "blob HEAD"],
+    ["packages", "packages"],
+    ["package", "package"],
   ];
   const line = (cells) => cells.map((c) => String(c).padStart(11)).join("");
   console.log(line(names.map(([, title]) => title)));
