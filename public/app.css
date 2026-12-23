@@ -275,6 +275,29 @@ fieldset.plain {
   margin-top: 0;
 }
 
+.group-display {
+  margin: 1rem 0;
+}
+
+.group-display-label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.group-display .seg {
+  max-width: 24rem;
+  margin-bottom: 0.5rem;
+}
+
+.group-display .seg label {
+  margin: 0;
+}
+
+.group-display .hint {
+  margin-top: 0;
+}
+
 fieldset label,
 label.inline {
   display: inline-flex;
@@ -416,9 +439,10 @@ th {
   font-weight: 600;
 }
 
+/* The versions are an expression (`1.2.* || 1.5.* @pre`): that column gets the most room. */
 .grant-row {
   display: grid;
-  grid-template-columns: 9rem 1fr 8rem auto auto auto;
+  grid-template-columns: 9rem minmax(8rem, 1fr) minmax(12rem, 2fr) auto auto auto;
   gap: 0.5rem;
   align-items: center;
   margin-bottom: 0.5rem;
@@ -426,6 +450,137 @@ th {
 
 .grant-row label.inline {
   margin: 0;
+}
+
+.grant-row [data-field="versions"] {
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875rem;
+}
+
+/* Under a stored grant: what its versions mean, and what the migration did to it. */
+.grant-note {
+  grid-column: 1 / -1;
+  margin-top: calc(-1 * var(--space-1));
+  font-size: 0.875rem;
+}
+
+.grant-summary {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--muted);
+}
+
+.grant-narrowed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  margin-top: var(--space-1);
+}
+
+.grant-narrowed-text {
+  display: grid;
+  flex: 1 1 16rem;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.grants-text-note {
+  margin: 0 0 var(--space-2);
+}
+
+.grants-text-note[hidden] {
+  display: none;
+}
+
+.grant-narrowed button {
+  margin: 0;
+}
+
+/* Inactive grants: the ones that grant nothing until they are replaced or removed. */
+.grant-issues {
+  margin: var(--space-3) 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--warn-bg);
+}
+
+.grant-issues h4 {
+  margin: 0 0 var(--space-2);
+}
+
+.grant-issue-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.grant-issue {
+  padding: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.grant-issue + .grant-issue {
+  border-top: 1px solid var(--border);
+}
+
+.grant-issue .hint {
+  margin: var(--space-1) 0;
+}
+
+.grant-issue-actions {
+  flex-wrap: wrap;
+  margin-top: var(--space-1);
+}
+
+.grant-issue-actions label {
+  display: flex;
+  flex: 1 1 18rem;
+  gap: var(--space-2);
+  align-items: center;
+  margin: 0;
+  font-weight: 600;
+}
+
+.grant-issue-actions input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.grant-issue-actions button {
+  margin: 0;
+}
+
+/* The syntax cheat sheet shared by every grant editor. */
+.grant-help {
+  margin: var(--space-3) 0;
+}
+
+.grant-help > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.grant-help-body {
+  margin-top: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.grant-syntax {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.grant-syntax th[scope="row"] {
+  color: inherit;
+  white-space: nowrap;
+}
+
+.grant-examples {
+  overflow-x: auto;
 }
 
 /* The grants as text (`public/grants.js`). */
@@ -524,8 +679,9 @@ th {
 @media (max-width: 40rem) {
   .grant-row {
     grid-template-areas:
-      "eco versions"
+      "eco eco"
       "package package"
+      "versions versions"
       "transitive dependency"
       ". remove";
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1086,6 +1242,15 @@ th {
   border-radius: 0 var(--radius) var(--radius) 0;
   background: var(--surface);
   color: var(--muted);
+  font-size: 0.9rem;
+}
+
+/* Dependency confusion: the residual risk of an ecosystem, above the snippets. */
+.snippet-warning {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
   font-size: 0.9rem;
 }
 
@@ -2931,8 +3096,31 @@ table.secrets td.description {
   margin-top: var(--space-2);
 }
 
-.dep-row .dep-main:hover {
-  border-color: transparent;
+/* One card per dependency: the row and its proposals inside, full width, evenly spaced. */
+.dep-list {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.dep-list li.dep-row {
+  display: block;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.dep-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.dep-row .dep-plan {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .dep-main .pkg-name {
@@ -2971,6 +3159,45 @@ table.secrets td.description {
 
 .dep-help {
   margin-top: var(--space-3);
+}
+
+/* "Add to public": the proposals of one dependency, under its row. */
+.dep-plan {
+  flex-basis: 100%;
+  margin: var(--space-1) 0 0;
+}
+
+.dep-list .dep-proposals {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dep-list .dep-proposals li {
+  display: block;
+  padding: var(--space-1) 0;
+}
+
+.dep-list .dep-proposals li + li {
+  border-top: 0;
+}
+
+.dep-proposal label.inline {
+  display: inline-block;
+  margin: 0;
+}
+
+.dep-warning {
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  font-size: 0.875rem;
+}
+
+.dep-warning[hidden] {
+  display: none;
 }
 
 .dep-help > summary {

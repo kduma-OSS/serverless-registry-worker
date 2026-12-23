@@ -1,6 +1,6 @@
 /**
- * Package groups: labels the admin panel and the consumers' home page use to organise the
- * package list. They change nothing else: no grant, index, protocol or `/api/v1` response knows
+ * Package groups: labels the admin panel, the consumers' home page and the public registries
+ * that show them ({@link GroupDisplay}) use to organise the package list. They change nothing else: no grant, index, protocol or `/api/v1` response knows
  * about them. The whole state is one KV value (`pkg-groups`), global to the installation.
  *
  * Groups form a tree at most {@link MAX_GROUP_DEPTH} levels deep; a package belongs to at most
@@ -38,6 +38,31 @@ export const GROUP_VISIBILITIES: readonly GroupVisibility[] = ["visible", "colla
 /** Narrows an arbitrary value to {@link GroupVisibility}. */
 export function isGroupVisibility(value: unknown): value is GroupVisibility {
   return typeof value === "string" && (GROUP_VISIBILITIES as readonly string[]).includes(value);
+}
+
+/**
+ * How much of the groups a reader's package list shows (docs/spec.md, "Package groups"): `off`
+ * (a plain list), `full` (the whole tree) or `simplified` (the tree without the levels that say
+ * nothing, see `simplifyTree`). Set per public registry and per credential.
+ */
+export type GroupDisplay = "off" | "full" | "simplified";
+
+/** Every display, in the order the forms offer them. */
+export const GROUP_DISPLAYS: readonly GroupDisplay[] = ["off", "full", "simplified"];
+
+/** Narrows an arbitrary value to {@link GroupDisplay}. */
+export function isGroupDisplay(value: unknown): value is GroupDisplay {
+  return typeof value === "string" && (GROUP_DISPLAYS as readonly string[]).includes(value);
+}
+
+/** `group_display` of a request body; `current` when absent. Throws `400 invalid_request`. */
+export function parseGroupDisplay<T>(body: Record<string, unknown>, current: T): GroupDisplay | T {
+  const value = body.group_display;
+  if (value === undefined) return current;
+  if (!isGroupDisplay(value)) {
+    throw invalid("`group_display` must be `off`, `full` or `simplified`.");
+  }
+  return value;
 }
 
 /** One group; `parent` is `null` at the top. */

@@ -22,6 +22,26 @@ export function isEco(value: unknown): value is Eco {
   return typeof value === "string" && (ECOS as readonly string[]).includes(value);
 }
 
+/** What a prerelease version is a prerelease OF, and its identifiers (docs/api.md 5.1). */
+export interface PrereleaseInfo {
+  /** The release this prerelease leads to, as a valid version of the ecosystem (`1.2.0` for `1.2.0-beta.1`). */
+  target: string;
+  /** The prerelease identifiers, normalised the way the ecosystem compares them. Numbers as decimal strings. */
+  identifiers: readonly string[];
+}
+
+/**
+ * Result of translating a 0.5.0 grant constraint into the shared grant syntax (docs/spec.md,
+ * "Grants"). `narrowed` never widens access; `unsupported` has no safe translation.
+ */
+export interface LegacyVersionsTranslation {
+  status: "equivalent" | "narrowed" | "unsupported";
+  /** Canonical new expression; `null` when unsupported. */
+  versions: string | null;
+  /** English explanation for `narrowed` and `unsupported` (shown to admins); `null` when equivalent. */
+  reason: string | null;
+}
+
 /**
  * One file of a version. The kernel only requires a non-empty list with unique names; roles are
  * an adapter decision: composer, npm and cargo require exactly one file with role `archive` (a
@@ -187,8 +207,9 @@ export class RawIndexBody {
 }
 
 /**
- * A download of a file of a version, answered with a redirect to a presigned `GET`. The kernel
- * reads the version's manifest to find the file and asks {@link Adapter.fileKey} for its key.
+ * A file of a version. The kernel reads the version's manifest to find the file and asks
+ * {@link Adapter.fileKey} for its key. Unless the file is inline, the kernel redirects to
+ * a URL signed for the request's method (`GET` or `HEAD`).
  */
 export interface ArchiveRoute {
   kind: "archive";
@@ -201,9 +222,9 @@ export interface ArchiveRoute {
    */
   file: string | null;
   /**
-   * Serve the file's content in the response (with {@link ArchiveRoute.contentType}) instead
-   * of redirecting to a presigned `GET`, for small text files that clients read inline (Swift
-   * `Package.swift`).
+   * Serve small text files directly so the final response carries adapter headers
+   * (SwiftPM discovers other `Package.swift` variants via `Link`). Stream on `GET` and
+   * read only object metadata on `HEAD`, using {@link ArchiveRoute.contentType} for both.
    */
   inline?: true;
   /** Content type of an {@link ArchiveRoute.inline} response. */
@@ -269,6 +290,11 @@ export interface WhoamiRoute {
  */
 export interface ConfigRoute {
   kind: "config";
+}
+
+/** Every native read route accepts both methods and selects the same resource for each. */
+export function isReadMethod(method: string): method is "GET" | "HEAD" {
+  return method === "GET" || method === "HEAD";
 }
 
 /** Any route of a native read protocol. */
@@ -343,6 +369,13 @@ export interface Adapter {
    * case, because their names are matched case-insensitively). The name as given when absent.
    */
   storedName?(name: string): string;
+  /** A matcher for a grant pattern beyond the shared trailing wildcard, or `null` if invalid. */
+  compileGrantPattern?(pattern: string): ((name: string) => boolean) | null;
+  /**
+   * Index of the colon after the package in `package[:versions[:transitive]][:dependency]`,
+   * or -1 when there is none. Defaults to the first colon.
+   */
+  grantPackageEnd?(text: string): number;
   /**
    * The stored form of a valid version taken from an `/api/v1` path (NuGet: normalised). The
    * version as given when absent.
@@ -427,6 +460,15 @@ export interface Adapter {
     publicPrefix?: string,
   ): Snippet[];
   /**
+   * One plain-text warning (sentences ending with a period, no HTML) about the dependency
+   * confusion risk the snippets cannot remove: what a machine without the configuration resolves
+   * on the public registry, and which name to reserve there. It names the vendor, scope, prefix
+   * or group derived from `packages` (sorted, deduplicated; placeholders when there are none).
+   * Shown next to the snippets always, since the registry cannot know whether a name is reserved
+   * publicly. Optional; generic has none.
+   */
+  confusionWarning?(packages: string[]): string | undefined;
+  /**
    * Snippets that get exactly one version of a package (`name` as published), for the panel's
    * version page: an install command or a pinned dependency. They need no token; `anonymous`
    * asks for the variant of the public entry point. Optional.
@@ -452,6 +494,32 @@ export interface Adapter {
   validateVersion(version: string): boolean;
   /** Precedence of two valid versions: negative when `a < b`, `0` when equal, else positive. */
   compareVersions(a: string, b: string): number;
+  /** Whether a valid version is a prerelease in the ecosystem's own terms; never throws. */
+  isPrerelease(version: string): boolean;
+  /**
+   * Target and identifiers of a prerelease; `null` for a stable or invalid version, or when the
+   * target cannot be determined safely (some Maven qualifiers). Never throws.
+   */
+  prereleaseInfo(version: string): PrereleaseInfo | null;
+  /**
+   * Precedence for grant evaluation: negative, `0` or positive. Unlike {@link compareVersions}
+   * it never breaks ties textually (Maven: `2.3.1` and `2.3.1.Final` compare equal). May throw
+   * on an invalid version, so callers validate first.
+   */
+  compareGrantVersions(a: string, b: string): number;
+  /**
+   * Translates a 0.5.0 grant `versions` constraint (the ecosystem's native syntax; never `*`
+   * or blank, the kernel handles those) into the shared grant syntax without ever widening
+   * access. Pure; never throws.
+   */
+  translateLegacyVersions(constraint: string): LegacyVersionsTranslation;
+  /**
+   * Optional: why 0.5.0 evaluated this stored grant constraint (native syntax, never `*` or
+   * blank) differently from the current code, so that translating it could widen or change
+   * the old set, or `null`. A reason makes the stored grant `unsupported`. It concerns 0.5.0
+   * grants only: a manifest constraint ("Add to public") has no 0.5.0 meaning. Pure; never throws.
+   */
+  legacyHazard?(constraint: string): string | null;
   /**
    * The dependencies a version declares in its manifest (`native`), every kind (optional,
    * dev, peer) included, for transitive access (docs/api.md 5.3). The kernel keeps only the

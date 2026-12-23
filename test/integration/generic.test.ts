@@ -2,7 +2,15 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Manifest } from "../../src/adapters/types";
 import { manifestKey, readManifest, stagingKey } from "../../src/core/storage";
-import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  sha256Hex,
+  type ErrorBody,
+  type InitResult,
+} from "./helpers";
 
 interface Upload {
   name: string;
@@ -113,7 +121,7 @@ beforeAll(async () => {
     { eco: "generic", package: "acme/*", versions: "*" },
   ]);
   narrow = await credential("generic-narrow", "read", [
-    { eco: "generic", package: "acme/plugin-foo", versions: "^1.0" },
+    { eco: "generic", package: "acme/plugin-foo", versions: "1.*" },
   ]);
 
   const first = await publish(
@@ -233,6 +241,19 @@ describe("generic publishing", () => {
 });
 
 describe("generic feed", () => {
+  it.each([
+    ["/generic/", 200],
+    [PATH, 200],
+    [`${PATH}/latest`, 200],
+    [`${PATH}/1.4.0`, 200],
+    [`${PATH}/1.4.0/plugin_foo-x86_64-pc-windows-msvc.dll`, 302],
+    [`${PATH}/1.4.0/missing.dll`, 404],
+    [`${PATH}/1.4.0/-/download`, 409],
+    [`${PATH}/1.4.0/-/download?label=platform:${WINDOWS.platform}`, 302],
+  ] as const)("matches GET for HEAD %s", async (path, status) => {
+    expect((await expectHeadParity(path, { token: reader })).status).toBe(status);
+  });
+
   it("lists the visible packages with their latest version", async () => {
     const res = await call("GET", "/generic/", { token: reader });
     expect(res.status).toBe(200);
@@ -346,7 +367,7 @@ describe("generic feed", () => {
     expect(again.headers.get("etag")).toBe(etag);
     expect(again.headers.get("cache-control")).toBe("private, no-store");
     expect(await again.text()).toBe("");
-    const weak = await call("GET", PATH, {
+    const weak = await expectHeadParity(PATH, {
       token: reader,
       headers: { "if-none-match": `"other", W/${etag}` },
     });
@@ -546,9 +567,10 @@ describe("generic version constraints", () => {
     expect(await statusOf(`${TOOL}/latest/-/download?${linux}&version=%3E%3D1.2.0`, toolsOld)).toBe(
       404,
     );
-    const res = await call("GET", `${TOOL}/latest/-/download?${linux}`, { token: toolsOld });
+    const res = await expectHeadParity(`${TOOL}/latest/-/download?${linux}`, { token: toolsOld });
     expect(res.status).toBe(302);
     expect(res.headers.get("x-resolved-version")).toBe("1.0.0");
+    expect(res.headers.get("x-resolved-file")).toBe("cli-1.0.0-linux.tar.gz");
     expect(await statusOf(`${TOOL}/latest/-/download?${linux}`, reader)).toBe(404);
   });
 

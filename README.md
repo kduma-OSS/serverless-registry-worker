@@ -16,9 +16,14 @@ archives go straight to and from R2 through presigned URLs, never through the Wo
   Swift (package registry) and Maven/Gradle repositories, plus a generic JSON feed for
   arbitrary files such as binaries and installers. Enable only the ones you need.
 - **Credentials with grants**: one named credential per consuming project, publishing
-  pipeline or administrator, of exactly one kind (`read`, `publish` or `admin`), with grants
-  on packages (`acme/*`) and version ranges in each ecosystem's own syntax. A `read` token is
-  safe to commit into the consumer's repository.
+  pipeline or administrator, with one or more roles (`read`, `publish`, `yank`, `delete`,
+  `admin`) and grants on packages (`acme/*`) and versions. A `read` token is safe to commit
+  into the consumer's repository.
+- **One version syntax for every ecosystem**: a grant's versions read the same in all seven
+  ecosystems, for example `1.*`, `1.2.* || 1.5.* @pre`, `>=2.0.0-rc.2 <3.0.0`, `=1.2.3` or
+  `1.2.0-beta.*`. Releases are stable by default; prereleases are named explicitly. Grants
+  from 0.5 are converted automatically and never gain access
+  ([API contract](docs/api.md#51-grants)).
 - **Transitive access**: a `read` grant also opens the versions of this registry's packages
   that the granted versions depend on, computed from the declared constraints.
 - **Public packages (optional)**: an admin can open selected packages to anyone, without a
@@ -31,6 +36,10 @@ archives go straight to and from R2 through presigned URLs, never through the Wo
   environment.
 - **Immutable versions**: a published version never changes; an admin can yank it (hidden
   from resolution, lockfiles keep working), unyank it again, or delete it.
+- **Trustworthy publication times**: every version carries the time it was committed to the
+  registry, which the publisher cannot choose, in each ecosystem's native field (npm `time`,
+  Composer `published-time`, cargo `pubtime`, NuGet `published`, Swift `publishedAt`), so
+  client-side cooldowns such as Composer's `policy.cooldown` or Cargo's `min-publish-age` work.
 - **Admin panel**: credentials, grants and secrets, packages and versions, settings and an
   update check, with no framework and no external resources.
 - **Nothing to run**: one Worker, one R2 bucket and one KV namespace; the free plan is enough
@@ -115,40 +124,15 @@ without any framework or external resource.
     (delete it); a "New credential" form that shows the new token once.
   - _Public_: the grants that open packages to anyone under `/public`, the entry point of
     each ecosystem, and what the public packages depend on, with "Add to public" for what is
-    not public yet.
+    not public yet (per dependency it shows the native constraints, the grant each translates to and the
+    missing versions it covers, warns about versions that stay unavailable, and adds the ticked
+    proposals in one write).
   - _Settings_: the version, the variables and, unless `CHECK_UPDATES` is `false`, whether a
     newer release exists.
 
-## Cooldowns
-
-Package managers can refuse versions that are younger than a set age. For that the registry
-reports the publication time of every version where each client looks: Composer
-`published-time` and `time`, cargo `pubtime`, npm `time`, NuGet `published` and Swift
-`publishedAt`. The time is set when the version is committed and cannot be chosen by the
-publisher. Yanked versions stay hidden as before.
-
-With a cooldown `period` configured, Composer 2.11 fails `require` and `update` for a
-repository version without `published-time`. With the time reported, the cooldown works.
-Exempt your own packages in `composer.json` with `ignore` (list exact package names: a vendor
-wildcard would also exempt that vendor's public packages), or skip the cooldown for one run
-with `--no-cooldown`:
-
-```json
-{
-  "config": {
-    "policy": {
-      "cooldown": {
-        "period": "7 days",
-        "ignore": { "acme/sdk": "own package" }
-      }
-    }
-  }
-}
-```
-
-A repository entry with `"require-published-time": false` makes Composer fall back to `time`.
-After upgrading the Worker, reindex Composer and cargo packages (the Packages page, or
-`POST /api/v1/packages/<eco>/<name>/reindex`) so that existing versions get the fields.
+  The grant editors (credentials, public registries) show the syntax in hints and a cheat sheet
+  and summarise each stored grant in plain English. Grants of 0.5.0 that were narrowed or
+  deactivated are marked "needs attention" and can be marked reviewed, replaced or removed.
 
 ## Compatibility
 
@@ -162,7 +146,12 @@ rejects older clients with `426 client_too_old`, which `sreg` reports with exit 
   release (which moves the action's `v1` tag), and only then is the Worker released with the
   new minimum. Pipelines using `@v1` keep working; a pinned `sreg-version` has to be raised.
 - After an incompatible change, the Worker keeps the previous API version (`/api/v1`) for at
-  least one minor release.
+  least one minor release. Worker 0.6.0 has one documented exception: credential and
+  public-access management moved to `/api/v2` and the same `/api/v1` paths answer
+  `410 gone` at once, naming the replacement; `GET /api/v1/version` lists `apiVersions`
+  ([API contract](docs/api.md#11-base-url-and-versioning)). Upgrading to 0.6.0 migrates the
+  stored grants and needs a backup first
+  ([deployment guide](docs/deployment.md#upgrading-to-060)).
 - This release requires `sreg` 0.1.0 or newer.
 
 See the CLI's [release process](https://github.com/kduma-OSS/serverless-registry-cli/blob/main/docs/releasing.md#client-and-worker-versions)

@@ -78,12 +78,14 @@ const shop: Credential = {
       expires: "2026-10-01T00:00:00Z",
     },
   ],
-  grants: [{ eco: "composer", package: "acme/*", versions: "^1.0", transitive: false }],
-  read_grants: [{ eco: "composer", package: "acme/*", versions: "^1.0", transitive: false }],
+  grants: [{ eco: "composer", package: "acme/*", versions: "1.*", transitive: false }],
+  read_grants: [{ eco: "composer", package: "acme/*", versions: "1.*", transitive: false }],
   publish_grants: [],
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
+  migrationIssues: [],
 };
 
 const root: Credential = {
@@ -105,6 +107,8 @@ const root: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
+  migrationIssues: [],
 };
 
 function detail(credential: Credential, extra: Partial<CredentialPageData> = {}): string {
@@ -307,6 +311,7 @@ const publisher: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
 };
 
 const dual: Credential = {
@@ -321,6 +326,7 @@ const dual: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
 };
 
 describe("credential list", () => {
@@ -410,6 +416,7 @@ describe("new credential form", () => {
         totp: true,
         description: "Ops <team>",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(admin).toContain('<div data-password="first_secret:login">');
@@ -428,7 +435,7 @@ describe("new credential form", () => {
         roles: ["publish"],
         grants: {
           read: [],
-          publish: [{ eco: "npm", package: "@acme/*", versions: "^2", transitive: false }],
+          publish: [{ eco: "npm", package: "@acme/*", versions: "2.*", transitive: false }],
           yank: [],
           delete: [],
         },
@@ -437,6 +444,7 @@ describe("new credential form", () => {
         totp: false,
         description: "",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(again).toContain('<p class="error" role="alert">This credential already exists.</p>');
@@ -506,10 +514,10 @@ describe("credential page", () => {
 
   it("edits the grants with prefilled rows", () => {
     expect(grantsTab).toContain(
-      'data-api-form="grants" data-api-method="PATCH" data-api-url="/api/v1/credentials/shop"',
+      'data-api-form="grants" data-api-method="PATCH" data-api-url="/api/v2/credentials/shop"',
     );
     expect(grantsTab).toContain('value="acme/*"');
-    expect(grantsTab).toContain('value="^1.0"');
+    expect(grantsTab).toContain('value="1.*"');
     expect(grantsTab).toContain('<option value="composer" selected>Composer</option>');
     expect(grantsTab).toContain('<template id="grant-row">');
     expect(page).not.toContain('<template id="grant-row">');
@@ -524,7 +532,8 @@ describe("credential page", () => {
     expect(grantsTab).toContain(
       '<button type="button" class="secondary small" data-grants-toggle hidden>',
     );
-    expect(grantsTab).toContain("<code>eco:package[:versions[:transitive]][:dependency]</code>");
+    expect(grantsTab).toContain("<code>eco:package[:versions][:true|:false][:dependency]</code>");
+    expect(grantsTab).toContain('placeholder="npm:@acme/sdk:1.* || 2.0.0-beta.*"');
     // The script is only loaded where grants are edited.
     expect(page).not.toContain("/grants.js");
     expect(secretsTab).not.toContain("/grants.js");
@@ -669,7 +678,9 @@ describe("credential page", () => {
         expires: "2027-01-01",
       },
     });
-    expect(out).toContain('<p class="error" role="alert">`repository` must be owner/repo.</p>');
+    expect(out).toContain(
+      '<p class="error" role="alert"><code>repository</code> must be owner/repo.</p>',
+    );
     // The refused form is shown on the secrets tab, unfolded.
     expect(out).toContain('href="/admin/credentials/shop?tab=secrets" aria-current="page"');
     expect(out).toContain('<details class="add-secret" id="add-secret" open>');
@@ -685,7 +696,7 @@ describe("credential page", () => {
   it("deletes the credential by typing its name, then opens the list", () => {
     expect(page).not.toContain('data-api-form="delete"');
     expect(dangerTab).toContain(
-      'data-api-form="delete" data-api-method="DELETE" data-api-url="/api/v1/credentials/shop" data-confirm-name="shop" data-api-next="/admin/credentials"',
+      'data-api-form="delete" data-api-method="DELETE" data-api-url="/api/v2/credentials/shop" data-confirm-name="shop" data-api-next="/admin/credentials"',
     );
   });
 
@@ -886,6 +897,7 @@ describe("credential with both roles", () => {
         totp: false,
         description: "",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(again).not.toContain("data-scope hidden");
@@ -1320,6 +1332,7 @@ describe("include public packages", () => {
         totp: false,
         description: "",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(page).toContain(

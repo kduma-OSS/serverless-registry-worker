@@ -12,7 +12,7 @@
  */
 
 import { getAdapter } from "./adapters/index";
-import { ECOS } from "./adapters/types";
+import { ECOS, isReadMethod, type Eco } from "./adapters/types";
 import {
   addSecret,
   updateSecret,
@@ -21,6 +21,7 @@ import {
   hasAnyCredential,
   listCredentialViews,
   readCredentialView,
+  settleCredentialIssue,
 } from "./core/admin";
 import {
   activeLogins,
@@ -31,6 +32,7 @@ import {
   createSession,
   effectiveRoles,
   getCredential,
+  groupDisplayOf,
   hasRole,
   KINDS,
   pendingCookie,
@@ -89,6 +91,7 @@ import {
   readGroups,
   updateGroup,
   writeGroups,
+  type GroupDisplay,
   type PackageGroups,
   isPackageHidden,
 } from "./core/groups";
@@ -99,20 +102,25 @@ import {
   type PackageSummary,
   type PackageView,
 } from "./core/packages";
+import { isIssueAction, type IssueAction } from "./core/grantIssues";
 import {
-  addableConstraints,
-  addPublicGrant,
+  addPublicProposals,
+  addRepositoryProposals,
+  dependencyProposals,
   markPublic,
   publicDependencies,
-  addRepositoryGrant,
   createPublicRepository,
   publicIdentity,
+  readPublicAccess,
   readPublicGrants,
   readPublicRepositories,
   repositoryIdentity,
+  settlePublicIssue,
+  settleRepositoryIssue,
   type PublicRepository,
 } from "./core/public";
 import type { AccessIdentity } from "./core/closure";
+import { displayTree, treePath } from "./core/groupTree";
 import { IsolateCache } from "./core/isolatecache";
 import { checkLatestRelease, releaseForHeader, updateStatus, updatesEnabled } from "./core/updates";
 import type { Env } from "./env";
@@ -124,12 +132,13 @@ import {
   authorizeDonePage,
   authorizeSignInPage,
 } from "./pages/authorize";
-import { consumerPage, managePage } from "./pages/consumer";
+import { consumerPage, managePage, ownPackages } from "./pages/consumer";
 import { MIN_PASSWORD_LENGTH } from "./pages/components";
 import {
   credentialPage,
   credentialsPage,
   credentialTab,
+  GRANT_ISSUE_NOTICES,
   newCredentialPage,
   type ScopeEdit,
   type SecretFormValues,
@@ -146,7 +155,7 @@ import type { HandoverInput } from "./pages/handover";
 import { loginCodePage, loginPage, type LoginMode } from "./pages/login";
 import { messagePage } from "./pages/message";
 import { packageHref } from "./pages/catalog";
-import { packagePage, type PackageActions } from "./pages/package";
+import { groupCrumbs, packagePage, type GroupCrumb, type PackageActions } from "./pages/package";
 import { publishPage } from "./pages/publish";
 import {
   DEFAULT_REGISTRY_HREF,
@@ -157,7 +166,7 @@ import {
   type RegistriesPageData,
   type RegistryPageData,
 } from "./pages/public";
-import { publicSitePage } from "./pages/site";
+import { publicSitePage, sitePackages, type PublicSiteData } from "./pages/site";
 import { settingsPage, type AdminSettings, type Setting } from "./pages/settings";
 import { setupPage } from "./pages/setup";
 import { placeholderSnippets } from "./pages/snippets";
@@ -196,6 +205,8 @@ interface PanelRequest {
    * the base of the snippets of its pages instead of `PUBLIC_URL`.
    */
   siteBase?: string;
+  /** On such a host: how much of the package groups its pages show. */
+  siteGroupDisplay?: GroupDisplay;
 }
 
 /** The base URL of the snippets of the public pages: the repository's host, or `PUBLIC_URL`. */
@@ -340,6 +351,12 @@ async function signedInContext(r: PanelRequest, identity: Identity): Promise<Pag
   return ctx;
 }
 
+/** The packages of a `read` credential's list, the public ones marked. */
+async function consumerPackages(env: Env, identity: Identity): Promise<PackageSummary[]> {
+  const packages = await markPublic(env, await listPackageSummaries(env, identity));
+  return markPublicOnly(identity, packages);
+}
+
 async function renderHome(r: PanelRequest, identity: Identity): Promise<Response> {
   const ctx = await signedInContext(r, identity);
   if (hasRole(identity, "admin")) {
@@ -350,12 +367,10 @@ async function renderHome(r: PanelRequest, identity: Identity): Promise<Response
   }
   if (hasRole(identity, "read")) {
     const [packages, groups] = await Promise.all([
-      listPackageSummaries(r.env, identity)
-        .then((list) => markPublic(r.env, list))
-        .then((list) => markPublicOnly(identity, list)),
+      consumerPackages(r.env, identity),
       readGroups(r.env),
     ]);
-    return htmlResponse(consumerPage(ctx, packages, groups));
+    return htmlResponse(consumerPage(ctx, packages, groups, groupDisplayOf(identity.record)));
   }
   if (hasRole(identity, "yank", "delete")) {
     return htmlResponse(managePage(ctx, await listPackageSummaries(r.env, identity)));
@@ -525,6 +540,73 @@ function packageActions(env: Env, identity: Identity, view: PackageView): Packag
   };
 }
 
+/**
+ * The groups above a package in the breadcrumb of its pages, as the viewer's list at `home`
+ * shows them. The simplified tree depends on everything in that list (`listed`); a package that
+ * is not in it, or a list that cannot be read, leaves the breadcrumb without groups.
+ */
+async function groupTrail(
+  state: PackageGroups,
+  display: GroupDisplay,
+  view: { eco: Eco; name: string },
+  home: string,
+  listed: () => Promise<readonly PackageSummary[]>,
+): Promise<GroupCrumb[]> {
+  const current = groupOf(state, view.eco, view.name);
+  if (display === "off" || current === null) return [];
+  if (display === "full") return groupCrumbs({ state, current }, false, home);
+  let packages: readonly PackageSummary[];
+  try {
+    packages = await listed();
+  } catch {
+    return [];
+  }
+  const shown = packages.filter((p) => !isPackageHidden(state, p.eco, p.name));
+  const tree = displayTree(state, shown, display);
+  if (tree === null) return [];
+  return treePath(tree, view.eco, view.name).map((node) => ({
+    label: node.name,
+    href: `${home}#group-${node.id}`,
+  }));
+}
+
+/** {@link groupTrail} on the package pages of a signed-in reader, as its own list shows them. */
+function readerGroupTrail(
+  r: PanelRequest,
+  identity: Identity,
+  state: PackageGroups,
+  view: { eco: Eco; name: string },
+): Promise<GroupCrumb[]> {
+  return groupTrail(state, groupDisplayOf(identity.record), view, "/", async () =>
+    ownPackages(await consumerPackages(r.env, identity)),
+  );
+}
+
+/** How much of the package groups the public registry of this request's host shows. */
+async function publicGroupDisplay(r: PanelRequest): Promise<GroupDisplay> {
+  return r.siteGroupDisplay ?? (await readPublicAccess(r.env)).group_display;
+}
+
+/**
+ * {@link groupTrail} on the public pages. A signed-in user who sees one gets no groups: the
+ * public list they would link to sends it to its own.
+ */
+async function publicGroupTrail(
+  r: PanelRequest,
+  visitor: AccessIdentity,
+  ctx: PageContext,
+  view: { eco: Eco; name: string },
+): Promise<GroupCrumb[]> {
+  if (ctx.user !== undefined) return [];
+  const [state, display] = await Promise.all([readGroups(r.env), publicGroupDisplay(r)]);
+  const own = r.siteBase === undefined;
+  return groupTrail(state, display, view, own ? "/packages" : "/", async () =>
+    sitePackages(
+      own ? ((await publicPackagesFor(r)) ?? []) : await listPackageSummaries(r.env, visitor),
+    ),
+  );
+}
+
 /** A public package page for anyone, or `null` when it is not public. */
 async function publicPackageView(
   r: PanelRequest,
@@ -544,12 +626,14 @@ async function publicPackageView(
     packagePage(ctx, {
       view: visible.view,
       snippets,
+      warning: visible.adapter.confusionWarning?.([visible.view.name]),
       transitive: visible.transitive,
       anonymous: true,
       ...visible.details,
       admin: false,
       canRead: true,
       actions: { yank: [], unyank: [], delete: [], deletePackage: false },
+      trail: await publicGroupTrail(r, visitor, ctx, visible.view),
     }),
   );
 }
@@ -570,13 +654,14 @@ const packageView = packageRoute(
       packagePage(ctx, {
         view: visible.view,
         snippets: canRead ? snippets : [],
+        warning: canRead ? visible.adapter.confusionWarning?.([visible.view.name]) : undefined,
         transitive: visible.transitive,
         ...visible.details,
         admin,
         canRead,
         actions: packageActions(r.env, identity, visible.view),
         // Without `read` the home page has no groups to link to.
-        ...(canRead
+        ...(admin
           ? {
               groups: {
                 state: groups,
@@ -584,7 +669,9 @@ const packageView = packageRoute(
                 current: groupOf(groups, viewEco, viewName),
               },
             }
-          : {}),
+          : canRead
+            ? { trail: await readerGroupTrail(r, identity, groups, visible.view) }
+            : {}),
       }),
     );
   },
@@ -602,7 +689,9 @@ const versionView = packageRoute(
     return htmlResponse(
       versionPage(ctx, {
         ...data,
-        groups: { state: groups, current: groupOf(groups, data.eco, data.name) },
+        ...(hasRole(identity, "admin")
+          ? { groups: { state: groups, current: groupOf(groups, data.eco, data.name) } }
+          : { trail: await readerGroupTrail(r, identity, groups, data) }),
       }),
     );
   },
@@ -627,7 +716,9 @@ async function publicVersionView(
     true,
     snippetPrefix(r),
   );
-  return data === null ? null : htmlResponse(versionPage(ctx, data));
+  if (data === null) return null;
+  const trail = await publicGroupTrail(r, visitor, ctx, data);
+  return htmlResponse(versionPage(ctx, { ...data, trail }));
 }
 
 /** The `302` to a presigned download, or `null` when the file is not visible. */
@@ -636,7 +727,8 @@ async function downloadResponse(
   identity: AccessIdentity,
 ): Promise<Response | null> {
   const { eco = "", name = "", version = "", file = "" } = r.params;
-  const url = await downloadUrl(r.env, identity, eco, name, version, file, r.now);
+  if (!isReadMethod(r.request.method)) return null;
+  const url = await downloadUrl(r.env, identity, eco, name, version, file, r.now, r.request.method);
   if (url === null) return null;
   return new Response(null, {
     status: 302,
@@ -674,6 +766,14 @@ function adminRoute(
     }
     return handler(r, identity, ctx);
   };
+}
+
+/** The text of the notice `key` in `notices`; own keys only (`constructor` is no notice). */
+function noticeText(
+  notices: Readonly<Record<string, string>>,
+  key: string | null,
+): string | undefined {
+  return key !== null && Object.hasOwn(notices, key) ? notices[key] : undefined;
 }
 
 /** The notice after a change to the groups, from the `moved` and `to` parameters of the redirect. */
@@ -773,7 +873,7 @@ async function groupsView(
 }
 
 const adminGroups = adminRoute(async (r, identity, ctx) => {
-  const notice = GROUP_NOTICES[r.url.searchParams.get("notice") ?? ""];
+  const notice = noticeText(GROUP_NOTICES, r.url.searchParams.get("notice"));
   return groupsView(r, identity, ctx, notice === undefined ? {} : { notice });
 });
 
@@ -967,6 +1067,7 @@ async function renderCredential(
   project: string,
   refused?: { error: string; values: SecretFormValues; status: number },
   scopeRefused?: { id: string; scope: Kind[]; error: string; status: number },
+  grantsRefused?: { error: string; status: number },
 ): Promise<Response> {
   let credential;
   try {
@@ -1005,15 +1106,29 @@ async function renderCredential(
     now: r.now,
     login: loginOf(r.env, project),
     tab:
-      edit === null && editScope === undefined
-        ? credentialTab(r.url.searchParams.get("tab"))
-        : "secrets",
+      grantsRefused !== undefined
+        ? "grants"
+        : edit === null && editScope === undefined
+          ? credentialTab(r.url.searchParams.get("tab"))
+          : "secrets",
     addSecret: r.url.searchParams.get("add") === "1" || edit !== null,
     secretError: refused?.error,
     secretValues: refused?.values ?? edit ?? undefined,
     editScope,
+    grants: {
+      ...(grantsRefused === undefined ? {} : { error: grantsRefused.error }),
+      ...grantsNotice(r),
+    },
   });
-  return htmlResponse(page, refused?.status ?? scopeRefused?.status ?? 200);
+  return htmlResponse(
+    page,
+    refused?.status ?? scopeRefused?.status ?? grantsRefused?.status ?? 200,
+  );
+}
+
+/** The notice after an action on a grant issue, from `?notice=` (anything else is ignored). */
+function grantsNotice(r: PanelRequest): { notice?: string } {
+  return publicNotice(r, GRANT_ISSUE_NOTICES);
 }
 
 const credentialView = adminRoute(async (r, _identity, ctx) =>
@@ -1108,6 +1223,7 @@ const PUBLIC_NOTICES: Readonly<Record<string, string>> = {
   created: "Public registry created. Add its grants below.",
   added: "Public grant added.",
   present: "That public grant exists already.",
+  ...GRANT_ISSUE_NOTICES,
 };
 
 /** The notices of the list of public registries, after a registry is turned off or deleted. */
@@ -1121,7 +1237,7 @@ function publicNotice(
   r: PanelRequest,
   notices: Readonly<Record<string, string>> = PUBLIC_NOTICES,
 ): { notice?: string } {
-  const notice = notices[r.url.searchParams.get("notice") ?? ""];
+  const notice = noticeText(notices, r.url.searchParams.get("notice"));
   return notice === undefined ? {} : { notice };
 }
 
@@ -1132,13 +1248,17 @@ async function registriesView(
   extra: Pick<RegistriesPageData, "notice" | "error" | "adding"> = {},
   status = 200,
 ): Promise<Response> {
-  const [grants, repositories] = await Promise.all([
-    readPublicGrants(r.env, { fresh: true }),
+  const [access, repositories] = await Promise.all([
+    readPublicAccess(r.env, { fresh: true }),
     readPublicRepositories(r.env, { fresh: true }),
   ]);
   return htmlResponse(
     publicRegistriesPage(ctx, {
-      defaultRegistry: { grants: grants.length, base: `${publicUrl(r.env, r.request)}/public` },
+      defaultRegistry: {
+        grants: access.grants.length,
+        base: `${publicUrl(r.env, r.request)}/public`,
+        migrationIssues: access.migrationIssues,
+      },
       repositories,
       ...extra,
     }),
@@ -1158,7 +1278,9 @@ async function registryView(
   extra: Pick<RegistryPageData, "notice" | "error"> = {},
   status = 200,
 ): Promise<Response> {
-  const grants = repository?.grants ?? (await readPublicGrants(r.env, { fresh: true }));
+  const access =
+    repository === undefined ? await readPublicAccess(r.env, { fresh: true }) : repository;
+  const { grants } = access;
   const known = ctx.bucketProblem === undefined;
   const dependencies = known ? await publicDependencies(r.env, grants) : [];
   return htmlResponse(
@@ -1166,9 +1288,11 @@ async function registryView(
       ...(repository === undefined ? {} : { repository }),
       tab: registryTab(r.url.searchParams.get("tab")),
       grants,
+      groupDisplay: access.group_display,
+      migrationIssues: access.migrationIssues,
       dependencies: dependencies.map((dep) => ({
         ...dep,
-        addable: addableConstraints(dep, grants),
+        plan: dependencyProposals(dep, grants),
       })),
       ecosystems: enabledEcosystems(r.env),
       bases:
@@ -1195,36 +1319,45 @@ const adminDefaultRegistry = adminRoute(async (r, _identity, ctx) =>
   registryView(r, ctx, undefined, publicNotice(r)),
 );
 
+/** Why "Add to public" cannot verify anything while the bucket is not the installation's own. */
+const BUCKET_UNKNOWN =
+  "The dependencies cannot be read while the R2 bucket is not the installation's own, so nothing can be added.";
+
+/**
+ * The `versions` of an "Add to public" form: the proposals ticked. An empty selection is an
+ * error, never the grant `*`: nothing is written. The server checks each against the
+ * dependency's current proposals before it writes anything.
+ */
+function formVersions(form: URLSearchParams): string[] {
+  const all = form
+    .getAll("versions")
+    .map((v) => v.trim())
+    .filter((v) => v !== "");
+  if (all.length === 0) {
+    throw new ValidationError("invalid_request", "Select at least one proposal to add.");
+  }
+  return [...new Set(all)];
+}
+
 /** `POST /admin/public/add`: "Add to public" for the default registry. */
 const addPublicPost = adminRoute(async (r, _identity, ctx) => {
   const form = (await readForm(r.request)) ?? new URLSearchParams();
   try {
-    // "Make public" names every constraint the packages require: one grant each.
-    let added = false;
-    for (const versions of formVersions(form)) {
-      added =
-        (await addPublicGrant(
-          r.env,
-          (form.get("eco") ?? "").trim(),
-          (form.get("package") ?? "").trim(),
-          versions,
-        )) || added;
-    }
+    if (ctx.bucketProblem !== undefined)
+      throw new ValidationError("invalid_request", BUCKET_UNKNOWN);
+    // The ticked proposals are recomputed and verified together, then written once.
+    const added = await addPublicProposals(
+      r.env,
+      (form.get("eco") ?? "").trim(),
+      (form.get("package") ?? "").trim(),
+      formVersions(form),
+    );
     return redirect(`${DEFAULT_REGISTRY_HREF}?notice=${added ? "added" : "present"}`);
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
     return registryView(r, ctx, undefined, { error: err.message }, err.status);
   }
 });
-
-/** The `versions` of an "Add to public" form: one or more constraints, `*` when none. */
-function formVersions(form: URLSearchParams): string[] {
-  const all = form
-    .getAll("versions")
-    .map((v) => v.trim())
-    .filter((v) => v !== "");
-  return all.length === 0 ? ["*"] : [...new Set(all)];
-}
 
 /** The hosts of a form field, separated by spaces, commas or lines. */
 function formHosts(form: URLSearchParams): string[] {
@@ -1266,19 +1399,94 @@ const addRepositoryGrantPost = adminRoute(async (r, _identity, ctx) => {
   const form = (await readForm(r.request)) ?? new URLSearchParams();
   const id = r.params.id ?? "";
   try {
-    let added: boolean | null = false;
-    for (const versions of formVersions(form)) {
-      const one = await addRepositoryGrant(
-        r.env,
-        id,
-        (form.get("eco") ?? "").trim(),
-        (form.get("package") ?? "").trim(),
-        versions,
-      );
-      if (one === null) return notFoundPage(ctx);
-      added = one || added;
-    }
+    if (ctx.bucketProblem !== undefined)
+      throw new ValidationError("invalid_request", BUCKET_UNKNOWN);
+    const added = await addRepositoryProposals(
+      r.env,
+      id,
+      (form.get("eco") ?? "").trim(),
+      (form.get("package") ?? "").trim(),
+      formVersions(form),
+    );
+    if (added === null) return notFoundPage(ctx);
     return redirect(`${repositoryHref(id)}?notice=${added ? "added" : "present"}`);
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    const repository = await routeRepository(r);
+    return repository === undefined
+      ? notFoundPage(ctx)
+      : registryView(r, ctx, repository, { error: err.message }, err.status);
+  }
+});
+
+/** The action and new versions of a form that settles a grant issue. */
+function issueForm(form: URLSearchParams): { action: IssueAction; versions: string } {
+  const action = form.get("action");
+  if (!isIssueAction(action)) {
+    throw new ValidationError("invalid_request", "Choose what to do with the grant.");
+  }
+  return { action, versions: form.get("versions") ?? "" };
+}
+
+/** `?notice=` after an action on an issue. */
+const ISSUE_DONE: Readonly<Record<IssueAction, string>> = {
+  review: "reviewed",
+  replace: "replaced",
+  remove: "removed",
+};
+
+/**
+ * `POST /admin/credentials/<project>/grant-issues/<id>`: "Mark as reviewed", "Replace with…" or
+ * "Remove" on a migration issue of a credential, written as the `PATCH` of `/api/v2` is.
+ */
+const credentialIssuePost = adminRoute(async (r, _identity, ctx) => {
+  const form = (await readForm(r.request)) ?? new URLSearchParams();
+  const project = r.params.project ?? "";
+  try {
+    const { action, versions } = issueForm(form);
+    await settleCredentialIssue(r.env, project, r.params.id ?? "", action, versions, r.now);
+    return redirect(`${credentialHref(project)}?tab=grants&notice=${ISSUE_DONE[action]}`);
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    if (err.code === "not_found" && (await getCredential(r.env, project)) === null) {
+      return htmlResponse(messagePage(ctx, "Not found", "This credential does not exist."), 404);
+    }
+    return renderCredential(r, ctx, project, undefined, undefined, {
+      error: err.message,
+      status: err.status,
+    });
+  }
+});
+
+/** `POST /admin/public/grant-issues/<id>`: the same for the default public registry. */
+const publicIssuePost = adminRoute(async (r, _identity, ctx) => {
+  const form = (await readForm(r.request)) ?? new URLSearchParams();
+  try {
+    const { action, versions } = issueForm(form);
+    await settlePublicIssue(r.env, r.params.id ?? "", action, versions);
+    return redirect(`${DEFAULT_REGISTRY_HREF}?notice=${ISSUE_DONE[action]}`);
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    return registryView(r, ctx, undefined, { error: err.message }, err.status);
+  }
+});
+
+/** `POST /admin/public/repositories/<id>/grant-issues/<issue>`: the same for a repository. */
+const repositoryIssuePost = adminRoute(async (r, _identity, ctx) => {
+  const form = (await readForm(r.request)) ?? new URLSearchParams();
+  const id = r.params.id ?? "";
+  try {
+    const { action, versions } = issueForm(form);
+    const settled = await settleRepositoryIssue(
+      r.env,
+      id,
+      r.params.issue ?? "",
+      action,
+      versions,
+      new URL(publicUrl(r.env, r.request)).host,
+    );
+    if (settled === null) return notFoundPage(ctx);
+    return redirect(`${repositoryHref(id)}?notice=${ISSUE_DONE[action]}`);
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
     const repository = await routeRepository(r);
@@ -1762,6 +1970,9 @@ const POSTS = new Set<PanelHandler>([
   addPublicPost,
   createRepositoryPost,
   addRepositoryGrantPost,
+  credentialIssuePost,
+  publicIssuePost,
+  repositoryIssuePost,
   createGroupPost,
   updateGroupPost,
   deleteGroupPost,
@@ -1797,14 +2008,17 @@ const routes = new Router<PanelHandler>()
   .add("GET", "/admin/credentials/new", newCredential)
   .add("POST", "/admin/credentials/new", createCredentialPost)
   .add("GET", "/admin/credentials/:project", credentialView)
+  .add("POST", "/admin/credentials/:project/grant-issues/:id", credentialIssuePost)
   .add("POST", "/admin/credentials/:project/secrets", addSecretPost)
   .add("POST", "/admin/credentials/:project/secrets/:id", updateSecretPost)
   .add("GET", "/admin/public", adminPublic)
   .add("GET", "/admin/public/default", adminDefaultRegistry)
   .add("POST", "/admin/public/add", addPublicPost)
+  .add("POST", "/admin/public/grant-issues/:id", publicIssuePost)
   .add("POST", "/admin/public/repositories", createRepositoryPost)
   .add("GET", "/admin/public/repositories/:id", adminRepository)
   .add("POST", "/admin/public/repositories/:id/add", addRepositoryGrantPost)
+  .add("POST", "/admin/public/repositories/:id/grant-issues/:issue", repositoryIssuePost)
   .add("GET", "/admin/settings", adminSettingsView)
   .add("GET", "/authorize/:id", authorizeGet)
   .add("POST", "/authorize/:id/login", authorizeLogin)
@@ -1871,15 +2085,18 @@ export async function handlePanel(
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The packages of a public list without those in hidden groups (groups organise the lists and
- * their names stay internal, so a public list is never grouped).
+ * What the list of a public registry shows: its packages without those in hidden groups and,
+ * where the registry shows the package groups, the groups (otherwise their names stay internal).
  */
-async function visiblePublicPackages(
+async function publicList(
   r: PanelRequest,
   packages: readonly PackageSummary[],
-): Promise<PackageSummary[]> {
-  const groups = await readGroups(r.env);
-  return packages.filter((p) => !isPackageHidden(groups, p.eco, p.name));
+): Promise<Pick<PublicSiteData, "packages" | "groups">> {
+  const [state, display] = await Promise.all([readGroups(r.env), publicGroupDisplay(r)]);
+  return {
+    packages: packages.filter((p) => !isPackageHidden(state, p.eco, p.name)),
+    ...(display === "off" ? {} : { groups: { state, display } }),
+  };
 }
 
 /**
@@ -1894,7 +2111,7 @@ async function publicPackagesView(r: PanelRequest): Promise<Response> {
   return htmlResponse(
     publicSitePage(r.ctx, {
       name: "Public packages",
-      packages: await visiblePublicPackages(r, packages),
+      ...(await publicList(r, packages)),
       base: `${publicUrl(r.env, r.request)}/public`,
     }),
   );
@@ -1905,9 +2122,9 @@ const siteRoutes = new Router<
   (r: PanelRequest, visitor: AccessIdentity) => Promise<Response | null>
 >()
   .add("GET", "/", async (r, visitor) => {
-    const packages = await visiblePublicPackages(r, await listPackageSummaries(r.env, visitor));
+    const list = await publicList(r, await listPackageSummaries(r.env, visitor));
     return htmlResponse(
-      publicSitePage(r.ctx, { name: r.ctx.site ?? r.ctx.host, packages, base: r.url.origin }),
+      publicSitePage(r.ctx, { name: r.ctx.site ?? r.ctx.host, ...list, base: r.url.origin }),
     );
   })
   .add("GET", "/packages/:eco/:name", (r, visitor) => publicPackageView(r, visitor, r.ctx))
@@ -1963,6 +2180,7 @@ export async function handlePublicSitePanel(
       ctx,
       params: match.params,
       siteBase: url.origin,
+      siteGroupDisplay: site.group_display,
     };
     try {
       response = (await match.value(r, repositoryIdentity(site))) ?? notFound();

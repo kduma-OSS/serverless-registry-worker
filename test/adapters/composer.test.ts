@@ -26,7 +26,16 @@ function init(overrides: Partial<PublishInit> = {}): PublishInit {
   };
 }
 
-function manifest(version: string, native: Record<string, unknown>, yanked = false): Manifest {
+const PUBLISHED = "2026-10-28T10:00:00Z";
+/** {@link PUBLISHED} as the p2 metadata writes it. */
+const TIME = "2026-10-28T10:00:00+00:00";
+
+function manifest(
+  version: string,
+  native: Record<string, unknown>,
+  yanked = false,
+  published = PUBLISHED,
+): Manifest {
   return {
     eco: "composer",
     name: "acme/x",
@@ -39,7 +48,7 @@ function manifest(version: string, native: Record<string, unknown>, yanked = fal
         role: "archive",
       },
     ],
-    published: "2026-10-28T10:00:00Z",
+    published,
     publishedBy: "ci-acme",
     yanked,
     native,
@@ -267,9 +276,12 @@ describe("buildIndex", () => {
     manifest(
       "1.1.0",
       native("second", { license: "MIT", version: "1.1.0", source: { type: "git" } }),
+      false,
+      "2026-11-02T08:30:15Z",
     ),
-    manifest("1.2.0-beta1", native("third"), true),
-    manifest("2.0.0", native("third")),
+    manifest("1.2.0-beta1", native("third"), true, "2026-11-20T12:00:00Z"),
+    // Milliseconds are dropped: Composer's dates have second precision.
+    manifest("2.0.0", native("third"), false, "2026-12-15T21:56:52.123Z"),
   ];
 
   it("writes minified Composer 2 metadata, newest first, without yanked versions", () => {
@@ -293,14 +305,16 @@ describe("buildIndex", () => {
             type: "library",
             version: "2.0.0",
             version_normalized: "2.0.0.0",
+            time: "2026-12-15T21:56:52+00:00",
+            "published-time": "2026-12-15T21:56:52+00:00",
             dist: dist("2.0.0", "2"),
-            time: "2026-10-28T10:00:00Z",
-            "published-time": "2026-10-28T10:00:00Z",
           },
           {
             description: "second",
             version: "1.1.0",
             version_normalized: "1.1.0.0",
+            time: "2026-11-02T08:30:15+00:00",
+            "published-time": "2026-11-02T08:30:15+00:00",
             dist: dist("1.1.0", "1"),
             license: "MIT",
           },
@@ -308,6 +322,8 @@ describe("buildIndex", () => {
             description: "first",
             version: "1.0.0",
             version_normalized: "1.0.0.0",
+            time: TIME,
+            "published-time": TIME,
             dist: dist("1.0.0", "1"),
           },
         ],
@@ -318,6 +334,64 @@ describe("buildIndex", () => {
     expect(JSON.parse(files[1]?.body ?? "")).toEqual({ packages: {}, minified: "composer/2.0" });
   });
 
+  it("dates every version with its publication time, as Composer's cooldown expects", () => {
+    const [p2] = adapter.buildIndex("acme/x", manifests, { publicUrl: BASE });
+    const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
+    const entries = expand(body.packages["acme/x"] ?? []);
+    expect(entries.map((e) => [e.version, e.time, e["published-time"]])).toEqual([
+      ["2.0.0", "2026-12-15T21:56:52+00:00", "2026-12-15T21:56:52+00:00"],
+      ["1.1.0", "2026-11-02T08:30:15+00:00", "2026-11-02T08:30:15+00:00"],
+      ["1.0.0", TIME, TIME],
+    ]);
+    for (const e of entries) {
+      expect(e["published-time"]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$/);
+    }
+  });
+
+  it("restores the time of versions published in the same second when expanding", () => {
+    const same = ["3.0.0", "2.0.0", "1.0.0"].map((v, i) =>
+      manifest(v, native(v), false, i === 2 ? "2026-09-01T00:00:00Z" : PUBLISHED),
+    );
+    const [p2] = adapter.buildIndex("acme/x", same, { publicUrl: BASE });
+    const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
+    const minified = body.packages["acme/x"] ?? [];
+    // The minified second entry repeats nothing the first already has.
+    expect(minified[1]).not.toHaveProperty("time");
+    expect(minified[1]).not.toHaveProperty("published-time");
+    expect(expand(minified).map((e) => [e.version, e.time, e["published-time"]])).toEqual([
+      ["3.0.0", TIME, TIME],
+      ["2.0.0", TIME, TIME],
+      ["1.0.0", "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00"],
+    ]);
+  });
+
+  it("replaces a time and published-time the publisher put into composer.json", () => {
+    const forged = native("forged", { time: "2001-01-01 00:00:00", "published-time": "never" });
+    const [p2] = adapter.buildIndex("acme/x", [manifest("1.0.0", forged)], { publicUrl: BASE });
+    const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
+    expect(expand(body.packages["acme/x"] ?? [])[0]).toMatchObject({
+      time: TIME,
+      "published-time": TIME,
+    });
+    expect(p2?.body).not.toContain("2001-01-01");
+    expect(p2?.body).not.toContain("never");
+  });
+
+  it.each(["", "yesterday", "2026-13-45T10:00:00Z"])(
+    "omits both times when the publication time is %j",
+    (published) => {
+      const forged = native("x", { time: "2001-01-01 00:00:00", "published-time": "never" });
+      const [p2] = adapter.buildIndex("acme/x", [manifest("1.0.0", forged, false, published)], {
+        publicUrl: BASE,
+      });
+      const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
+      const [entry] = expand(body.packages["acme/x"] ?? []);
+      expect(entry).toMatchObject({ version: "1.0.0", description: "x" });
+      expect(entry).not.toHaveProperty("time");
+      expect(entry).not.toHaveProperty("published-time");
+    },
+  );
+
   it("expands to the full composer.json of each version", () => {
     const [p2] = adapter.buildIndex("acme/x", [manifest("1.0.0", fixture)], { publicUrl: BASE });
     const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
@@ -327,47 +401,16 @@ describe("buildIndex", () => {
       name: "acme/x",
       version: "1.0.0",
       version_normalized: "1.0.0.0",
+      time: TIME,
+      "published-time": TIME,
       dist: {
         type: "zip",
         url: `${BASE}/composer/dist/acme/x/1.0.0.zip`,
         reference: "1".repeat(64),
       },
-      time: "2026-10-28T10:00:00Z",
-      "published-time": "2026-10-28T10:00:00Z",
     });
     expect(entry).not.toHaveProperty("source");
     expect(entry).not.toHaveProperty("dist.shasum");
-  });
-
-  it("takes time and published-time from the registry, not from composer.json", () => {
-    const m = manifest("1.0.0", {
-      ...native("a"),
-      time: "1999-01-01 00:00:00",
-      "published-time": "1999-01-01T00:00:00Z",
-    });
-    const [p2] = adapter.buildIndex("acme/x", [m], { publicUrl: BASE });
-    const body = JSON.parse(p2?.body ?? "") as { packages: Record<string, unknown[]> };
-    const [entry] = expand(body.packages["acme/x"] ?? []);
-    expect(entry).toMatchObject({ time: m.published, "published-time": m.published });
-  });
-
-  it("keeps each version's own published-time in the raw minified body", () => {
-    const older = { ...manifest("1.0.0", native("a")), published: "2026-01-02T03:04:05Z" };
-    const newer = { ...manifest("1.1.0", native("a")), published: "2026-02-03T04:05:06Z" };
-    const [p2] = adapter.buildIndex("acme/x", [older, newer], { publicUrl: BASE });
-    const body = JSON.parse(p2?.body ?? "") as {
-      packages: Record<string, Record<string, unknown>[]>;
-    };
-    const raw = body.packages["acme/x"] ?? [];
-    expect(raw.map((e) => [e.version, e.time, e["published-time"]])).toEqual([
-      ["1.1.0", "2026-02-03T04:05:06Z", "2026-02-03T04:05:06Z"],
-      ["1.0.0", "2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z"],
-    ]);
-    const entries = expand(raw);
-    expect(entries.map((e) => e["published-time"])).toEqual([
-      "2026-02-03T04:05:06Z",
-      "2026-01-02T03:04:05Z",
-    ]);
   });
 
   it("emits computed SHA-1 and preserves mixed legacy metadata through filtering", () => {
@@ -404,8 +447,13 @@ describe("buildIndex", () => {
 });
 
 describe("filterIndex", () => {
-  const manifests = ["1.0.0", "1.1.0", "2.0.0"].map((v) =>
-    manifest(v, { name: "acme/x", description: v === "2.0.0" ? "new" : "old" }),
+  const manifests = ["1.0.0", "1.1.0", "2.0.0"].map((v, i) =>
+    manifest(
+      v,
+      { name: "acme/x", description: v === "2.0.0" ? "new" : "old" },
+      false,
+      `2026-10-2${i}T10:00:00Z`,
+    ),
   );
   const ctx = { publicUrl: BASE };
   const full = JSON.parse(adapter.buildIndex("acme/x", manifests, ctx)[0]?.body ?? "") as unknown;
@@ -419,42 +467,27 @@ describe("filterIndex", () => {
     expect(filtered).toEqual(expected);
   });
 
-  it("keeps time and published-time on every allowed version", () => {
-    const filtered = adapter.filterIndex(full, (_name, version) => version !== "1.1.0") as {
-      packages: Record<string, Record<string, unknown>[]>;
-    };
-    const entries = expand(filtered.packages["acme/x"] ?? []);
-    expect(entries.map((e) => e.version)).toEqual(["2.0.0", "1.0.0"]);
-    for (const e of entries) {
-      expect(e["published-time"]).toBe("2026-10-28T10:00:00Z");
-      expect(e.time).toBe("2026-10-28T10:00:00Z");
+  it("keeps the publication times of the kept versions", () => {
+    for (const dropped of ["2.0.0", "1.1.0"]) {
+      const filtered = adapter.filterIndex(full, (_name, version) => version !== dropped) as {
+        packages: Record<string, unknown[]>;
+      };
+      const kept = expand(filtered.packages["acme/x"] ?? []).map((e) => [
+        e.version,
+        e.time,
+        e["published-time"],
+      ]);
+      const times: Record<string, string> = {
+        "2.0.0": "2026-10-22T10:00:00+00:00",
+        "1.1.0": "2026-10-21T10:00:00+00:00",
+        "1.0.0": "2026-10-20T10:00:00+00:00",
+      };
+      expect(kept).toEqual(
+        ["2.0.0", "1.1.0", "1.0.0"]
+          .filter((v) => v !== dropped)
+          .map((v) => [v, times[v], times[v]]),
+      );
     }
-  });
-
-  it("keeps each version's own time when the newest version is filtered out", () => {
-    const times: Record<string, string> = {
-      "1.0.0": "2026-01-01T00:00:00Z",
-      "1.1.0": "2026-02-01T00:00:00Z",
-      "2.0.0": "2026-03-01T00:00:00Z",
-    };
-    const timed = manifests.map((m) => ({ ...m, published: times[m.version] ?? "" }));
-    const index = JSON.parse(adapter.buildIndex("acme/x", timed, ctx)[0]?.body ?? "") as {
-      packages: Record<string, Record<string, unknown>[]>;
-    };
-    const filtered = adapter.filterIndex(
-      index,
-      (_name, version) => version !== "2.0.0",
-    ) as typeof index;
-    const raw = filtered.packages["acme/x"] ?? [];
-    expect(raw[0]).toMatchObject({
-      version: "1.1.0",
-      time: times["1.1.0"],
-      "published-time": times["1.1.0"],
-    });
-    expect(expand(raw).map((e) => [e.version, e.time, e["published-time"]])).toEqual([
-      ["1.1.0", times["1.1.0"], times["1.1.0"]],
-      ["1.0.0", times["1.0.0"], times["1.0.0"]],
-    ]);
   });
 
   it("passes the package name and version to the predicate", () => {
@@ -679,12 +712,12 @@ describe("clientConfig", () => {
       `export COMPOSER_AUTH='{"http-basic":{"packages.example.com":{"username":"shop-frontend","password":"k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e"}}}'\n`,
     );
     expect(snippets[0]?.body).toBe(
-      `composer config repositories.sreg composer ${BASE}/composer\n` +
+      `composer config repositories.sreg '{"type":"composer","url":"${BASE}/composer","canonical":true}'\n` +
         "composer config http-basic.packages.example.com shop-frontend k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e\n",
     );
     for (const i of [1, 3]) {
       expect(body(i)).toEqual({
-        repositories: [{ type: "composer", url: `${BASE}/composer` }],
+        repositories: [{ type: "composer", url: `${BASE}/composer`, canonical: true }],
       });
     }
     expect(body(2)).toEqual({ bearer: { "packages.example.com": token } });
@@ -705,6 +738,7 @@ describe("clientConfig", () => {
         {
           type: "composer",
           url: "https://shop-frontend:k7Qx2mN9pLw4vR8sT1bYc3dF6hJ0aZ5e@packages.example.com/composer",
+          canonical: true,
         },
       ],
     });

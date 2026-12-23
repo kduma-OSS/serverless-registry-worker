@@ -116,6 +116,32 @@ async function hex(algorithm: string, text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+describe("Maven subgroup grants", () => {
+  it("matches complete coordinates in strict subgroups at any depth", () => {
+    const match = adapter.compileGrantPattern?.("com.acme.*:*");
+    expect(match?.("com.acme.mobile:sdk")).toBe(true);
+    expect(match?.("com.acme.mobile.android:sdk-2")).toBe(true);
+    for (const name of [
+      "com.acme:sdk",
+      "com.acmex.mobile:sdk",
+      "com.Acme.mobile:sdk",
+      "com.acme.:sdk",
+      "com.acme..mobile:sdk",
+      "com.acme.mobile",
+      "com.acme.mobile:",
+      "com.acme.mobile:sdk:extra",
+    ]) {
+      expect(match?.(name), name).toBe(false);
+    }
+  });
+
+  it("only extends the grammar for a valid group followed by .*:*", () => {
+    for (const pattern of [".*:*", "a..b.*:*", "a/b.*:*", "a*:*", "a.*:sdk", "a.*:*:*"]) {
+      expect(adapter.compileGrantPattern?.(pattern), pattern).toBeNull();
+    }
+  });
+});
+
 describe("parseManifest", () => {
   it("accepts a real effective POM with every file role", () => {
     const m = adapter.parseManifest(init());
@@ -412,6 +438,45 @@ describe("buildIndex and filterIndex", () => {
   });
 });
 
+describe("maven-metadata.xml lastUpdated (cooldown clients)", () => {
+  const stamps: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.1.0": "2026-09-17T12:00:01Z",
+    "1.2.0": "2026-01-02T23:59:59Z",
+    "1.3.0": "2026-10-01T00:00:00Z",
+  };
+  const list = (yanked: string[] = []) =>
+    Object.entries(stamps).map(([v, published]) =>
+      stored(v, { published, yanked: yanked.includes(v) }),
+    );
+  const updatedOf = async (body: unknown, allowed: Allowed = all): Promise<string | undefined> =>
+    /<lastUpdated>(\d+)<\/lastUpdated>/.exec(
+      (await serve(body, "/maven/com/acme/sdk/maven-metadata.xml", allowed)).body,
+    )?.[1];
+
+  it("stores every version's published exactly as in its manifest", () => {
+    const body = index(list()) as { versions: { version: string; published: string }[] };
+    expect(body.versions.map((v) => [v.version, v.published])).toEqual(Object.entries(stamps));
+  });
+
+  it("is the newest published of the listed versions, not the highest version", async () => {
+    // 1.1.0 is newer than 1.2.0 and 1.3.0 is the newest overall.
+    expect(await updatedOf(index(list()))).toBe("20261001000000");
+  });
+
+  it("follows the newest published of the versions left after filterIndex", async () => {
+    const body = index(list());
+    expect(await updatedOf(body, (_n, v) => v !== "1.3.0")).toBe("20260917120001");
+    expect(await updatedOf(body, (_n, v) => v === "1.0.0" || v === "1.2.0")).toBe("20260305083000");
+    expect(await updatedOf(body, (_n, v) => v === "1.2.0")).toBe("20260102235959");
+  });
+
+  it("ignores yanked versions, even the newest one, in lastUpdated", async () => {
+    expect(await updatedOf(index(list(["1.3.0"])))).toBe("20260917120001");
+    expect(await updatedOf(index(list(["1.3.0", "1.1.0"])))).toBe("20260305083000");
+  });
+});
+
 describe("route", () => {
   it("parses repository paths from their end", () => {
     expect(get("/maven/com/acme/sdk/maven-metadata.xml")).toEqual({
@@ -462,6 +527,7 @@ describe("route", () => {
       "/nuget/index.json",
     ]) {
       expect(get(path), path).toBeNull();
+      expect(get(path, "HEAD"), path).toBeNull();
     }
     expect(get("/maven/com/acme/sdk/maven-metadata.xml", "PUT")).toBeNull();
   });
@@ -504,5 +570,58 @@ describe("URLs and snippets", () => {
     expect(snippets[2]?.body).toContain(`url = uri("${BASE}/maven")`);
     expect(snippets[2]?.body).toContain('implementation("com.acme:sdk:1.0.0")');
     expect(adapter.clientConfig(BASE, "shop:x", [])[2]?.body).toContain("com.acme:sdk:1.0.0");
+  });
+});
+
+describe("Gradle snippets", () => {
+  const gradle = (token: string | null) =>
+    adapter
+      .clientConfig(BASE, token, ["com.acme:sdk"])
+      .filter((s) => s.filename === "build.gradle.kts");
+
+  it("makes the registry exclusive for the group, with credentials", () => {
+    const [plain, env] = gradle("shop:secret");
+    expect(plain?.body).toBe(
+      "repositories {\n" +
+        "    mavenCentral()\n" +
+        "    exclusiveContent {\n" +
+        "        forRepository {\n" +
+        "            maven {\n" +
+        '                name = "sreg"\n' +
+        `                url = uri("${BASE}/maven")\n` +
+        "                credentials {\n" +
+        '                    username = "shop"\n' +
+        '                    password = "secret"\n' +
+        "                }\n" +
+        "            }\n" +
+        "        }\n" +
+        '        filter { includeGroup("com.acme") }\n' +
+        "    }\n" +
+        "}\n\n" +
+        "dependencies {\n" +
+        '    implementation("com.acme:sdk:1.0.0")\n' +
+        "}\n",
+    );
+    expect(env?.body).toContain('username = System.getenv("REGISTRY_LOGIN")');
+    expect(env?.body).toContain('filter { includeGroup("com.acme") }');
+    expect(env?.body).not.toContain("dependencies");
+  });
+
+  it("makes the public entry point exclusive without credentials", () => {
+    const [snippet] = gradle(null);
+    expect(snippet?.body).toContain('name = "sreg-public"');
+    expect(snippet?.body).toContain("exclusiveContent");
+    expect(snippet?.body).toContain('includeGroup("com.acme")');
+    expect(snippet?.body).not.toContain("credentials");
+  });
+
+  it("tells Maven users to pin exact versions under a verified groupId", () => {
+    for (const token of ["shop:secret", null]) {
+      const pom = adapter
+        .clientConfig(BASE, token, ["com.acme:sdk"])
+        .find((s) => s.filename === "pom.xml");
+      expect(pom?.description).toContain("exact versions (no ranges)");
+      expect(pom?.description).toContain("verified");
+    }
   });
 });

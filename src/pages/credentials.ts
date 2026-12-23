@@ -4,8 +4,10 @@
  * (`GET /admin/credentials/<project>`) in server-rendered tabs (`?tab=`): the overview, the
  * grants, the secrets with the collapsed "add a secret" form (posted to `…/secrets`) and the
  * danger zone. Creating a credential or a `key` secret answers with the one-time token page
- * (`src/pages/token.ts`); editing grants, expiring a secret and deleting the credential are
- * `fetch` calls to `/api/v1` made by `public/app.js`.
+ * (`src/pages/token.ts`); editing grants and deleting the credential are `fetch` calls to
+ * `/api/v2` and expiring a secret one to `/api/v1`, made by `public/app.js`. The actions on a
+ * migration issue (mark reviewed, replace, remove) are plain form posts to
+ * `/admin/credentials/<project>/grant-issues/<id>`.
  */
 
 import type { Eco } from "../adapters/types";
@@ -18,13 +20,25 @@ import {
   type GrantRole,
   type Kind,
 } from "../core/auth";
+import type { GroupDisplay } from "../core/groups";
 import type { Grant } from "../core/grants";
-import { apiPath, awaitsPin, credentialHref, dangerZone, isActiveAt, secretSummary } from "./admin";
+import { grantShorthand, grantSummary, narrowedIssuesOf } from "../core/grantIssues";
+import type { MigrationIssue } from "../core/grantMigration";
+import {
+  apiPath,
+  apiPathV2,
+  awaitsPin,
+  credentialHref,
+  dangerZone,
+  isActiveAt,
+  secretSummary,
+} from "./admin";
 import { breadcrumbs, day, ECO_NAMES, plural } from "./catalog";
 import {
   attr,
   descriptionField,
   errorMessage,
+  groupDisplayField,
   passwordFields,
   segmented,
   toggles,
@@ -32,7 +46,15 @@ import {
   type Toggle,
 } from "./components";
 import { SLUG_PATTERN } from "./firstRun";
-import { markup, type SafeHtml } from "./html";
+import {
+  PACKAGE_PLACEHOLDER,
+  TEXT_PLACEHOLDER,
+  VERSIONS_PLACEHOLDER,
+  grantSyntaxHelp,
+  grantsHint,
+  textHint,
+} from "./grantHelp";
+import { inlineCode, markup, reasonSentence, type SafeHtml } from "./html";
 import { layout, type PageContext } from "./layout";
 
 /** Every role in the order the panel lists them; a scope or role set is always written so. */
@@ -82,6 +104,8 @@ export interface CredentialFormValues {
   description: string;
   /** With the `read` role: whether it reads with the public grants too (`include_public`). */
   includePublic: boolean;
+  /** With the `read` role: how much of the package groups its list shows. */
+  groupDisplay: GroupDisplay;
 }
 
 /** The values of the "add a secret" form, kept when it is shown again after an error. */
@@ -123,7 +147,8 @@ const FORM_ERROR = markup`<p class="error" role="alert" data-form-error hidden><
  * `grant_transitive` sends the row's key, so an unticked box (which sends nothing) still pairs
  * with its row. `data-field` names the same fields for the JSON that `app.js` builds when the
  * grants of a credential are saved. The template row has an empty key; `app.js` gives every
- * added row a fresh one.
+ * added row a fresh one. A stored grant has a `note` under its fields (what its versions mean,
+ * what the migration did to it); rows added in the browser have none until they are saved.
  */
 export function grantRow(
   ecosystems: readonly Eco[],
@@ -131,6 +156,7 @@ export function grantRow(
   key = "",
   prefix = "",
   opens = true,
+  note?: SafeHtml,
 ): SafeHtml {
   const options = ecosystems.map(
     (eco) =>
@@ -141,11 +167,54 @@ export function grantRow(
   return markup`<div class="grant-row" data-grant-row>
 <input type="hidden" name="${prefix}grant" value="${key}" data-grant-key>
 <select name="${prefix}grant_eco" data-field="eco" aria-label="Ecosystem">${options}</select>
-<input type="text" name="${prefix}grant_package" data-field="package" aria-label="Package" placeholder="acme/* or a package name" spellcheck="false" value="${grant?.package ?? ""}">
-<input type="text" name="${prefix}grant_versions" data-field="versions" aria-label="Versions" placeholder="*" spellcheck="false" value="${grant?.versions ?? "*"}">
+<input type="text" name="${prefix}grant_package" data-field="package" aria-label="Package" placeholder="${PACKAGE_PLACEHOLDER}" spellcheck="false" value="${grant?.package ?? ""}">
+<input type="text" name="${prefix}grant_versions" data-field="versions" aria-label="Versions" placeholder="${VERSIONS_PLACEHOLDER}" spellcheck="false" autocomplete="off" value="${grant?.versions ?? "*"}">
 <label class="inline" data-transitive><input type="checkbox" name="${prefix}grant_transitive" value="${key}" data-field="transitive"${attr("checked", transitive)}> transitive</label>
 <label class="inline" data-dependency><input type="checkbox" name="${prefix}grant_dependency" value="${key}" data-field="dependency"${attr("checked", grant?.dependency === true)}> dependency</label>
 <button type="button" class="danger small" data-remove-grant>Remove</button>
+${note ?? ""}</div>`;
+}
+
+/** What the grants of a container know about their migration, for the rows of its editor. */
+export interface StoredGrants {
+  /** The migration issues of the container. */
+  issues: readonly MigrationIssue[];
+  /** Where the actions on the issue `id` post to. */
+  action: (id: string) => string;
+}
+
+/** The id of the form that posts an action on an issue (a button of a row names it). */
+function issueFormId(issue: MigrationIssue): string {
+  return `grant-issue-${issue.id}`;
+}
+
+/**
+ * What a stored grant shows under its row: one sentence per clause of its versions and, for a
+ * grant the migration narrowed, the badge, the reason, the original rule and "Mark as
+ * reviewed". The button belongs to a form outside the grants form ({@link issueForms}), since
+ * forms do not nest.
+ */
+function grantNote(grant: Grant, role: GrantRole, stored: StoredGrants, opens: boolean): SafeHtml {
+  // The blank row of an empty list is no stored grant.
+  if (grant.package === "") return markup``;
+  const summary = grantSummary(grant);
+  const narrowed = narrowedIssuesOf(grant, stored.issues, role);
+  if (summary.length === 0 && narrowed.length === 0) return markup``;
+  return markup`<div class="grant-note" data-grant-note>
+${
+  summary.length === 0
+    ? ""
+    : markup`<ul class="grant-summary" data-grant-summary>${summary.map((sentence) => markup`<li>${sentence}</li>`)}</ul>
+<p class="hint grant-stale" data-grant-stale hidden>Versions edited: save to see what they cover.</p>`
+}
+${narrowed.map(
+  (issue) => markup`<div class="grant-narrowed" data-grant-narrowed="${issue.id}">
+<span class="badge warn">narrowed by migration</span>
+<span class="grant-narrowed-text"><span class="grant-narrowed-reason">${inlineCode(reasonSentence(issue.reason))}</span>
+<span class="grant-narrowed-rule">Original rule: <code>${grantShorthand(issue.original, opens)}</code></span></span>
+<button type="submit" form="${issueFormId(issue)}" name="action" value="review" class="secondary small">Mark as reviewed</button>
+</div>`,
+)}
 </div>`;
 }
 
@@ -154,7 +223,8 @@ export function grantRow(
  * `read`, so the stylesheet hides it (`[data-transitive]`) inside a `publish` fieldset. In a
  * form that holds both lists the field names carry the role as a prefix (`read_grant_eco`),
  * which `app.js` and `grants.js` also give to the rows they add. The fieldset is named by the
- * heading `headingId` of the page or of the form.
+ * heading `headingId` of the page or of the form. `stored` marks the grants as saved ones:
+ * their rows get the summary of their versions and the migration notes.
  */
 export function grantsFieldset(
   ecosystems: readonly Eco[],
@@ -162,28 +232,95 @@ export function grantsFieldset(
   role: GrantRole,
   headingId: string,
   hidden = false,
-  options: { transitiveDefault?: boolean; prefix?: string } = {},
+  options: { transitiveDefault?: boolean; prefix?: string; stored?: StoredGrants } = {},
 ): SafeHtml {
   // The public grants open no dependencies unless told to (docs/api.md 6.25).
   const opens = options.transitiveDefault ?? true;
   const prefix = options.prefix ?? `${role}_`;
-  const rows = grants.map((g, i) => grantRow(ecosystems, g, String(i), prefix, opens));
-  const suffixHint = opens
-    ? markup`<span data-transitive> Add <code>:false</code> to leave the dependencies closed.</span>`
-    : markup`<span data-transitive> Add <code>:true</code> to open the dependencies too.</span>`;
+  const { stored } = options;
+  const hasNotes =
+    stored !== undefined &&
+    grants.some(
+      (g) =>
+        g.package !== "" &&
+        (grantSummary(g).length > 0 || narrowedIssuesOf(g, stored.issues, role).length > 0),
+    );
+  const rows = grants.map((g, i) =>
+    grantRow(
+      ecosystems,
+      g,
+      String(i),
+      prefix,
+      opens,
+      stored === undefined ? undefined : grantNote(g, role, stored, opens),
+    ),
+  );
   return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}"${opens ? "" : markup` data-transitive-default="false"`} aria-labelledby="${headingId}"${attr("hidden", hidden)}>
-<p class="hint">Package: an exact name or a pattern ending in <code>*</code>. Versions: a constraint in the ecosystem's syntax, <code>*</code> for all.<span data-transitive> Transitive: also open the package's dependencies in this registry${opens ? "" : " (off by default)"}. Dependency: the package is granted for the packages that need it, so the lists leave it out and show it under their dependencies.</span></p>
+${grantsHint(opens)}
 <div class="grants-tools"><button type="button" class="secondary small" data-grants-toggle hidden>Edit as text</button></div>
+<p class="error" role="alert" data-grants-text-error hidden></p>
 <div data-grants-rows-pane>
 <div data-grant-rows>${rows}</div>
 <button type="button" class="secondary small" data-add-grant>Add grant</button>
 </div>
 <div data-grants-text-pane hidden>
-<p class="error" role="alert" data-grants-text-error hidden></p>
-<textarea class="grants-text" data-grants-text rows="8" aria-label="Grants as text" spellcheck="false" placeholder="npm:@acme/sdk:^2.0"></textarea>
-<p class="hint">One grant per line: <code>eco:package[:versions[:transitive]][:dependency]</code>, as in <code>sreg</code>. Versions default to <code>*</code>.${suffixHint} Empty lines and lines starting with <code>#</code> are ignored.</p>
+<p class="hint grants-text-note" data-grants-text-note${attr("hidden", !hasNotes)}>Switch back to rows to see the summaries and migration notes.</p>
+<textarea class="grants-text" data-grants-text rows="8" aria-label="Grants as text" spellcheck="false" placeholder="${TEXT_PLACEHOLDER}"></textarea>
+${textHint(opens)}
 </div>
 </fieldset>`;
+}
+
+/**
+ * The forms the "Mark as reviewed" buttons of the rows belong to: one empty form per narrowed
+ * issue, outside the grants form (the button names it with `form=`).
+ */
+export function issueForms(role: GrantRole, stored: StoredGrants): SafeHtml {
+  const narrowed = stored.issues.filter((i) => i.status === "narrowed" && i.role === role);
+  return markup`${narrowed.map((issue) => markup`<form id="${issueFormId(issue)}" method="post" action="${stored.action(issue.id)}" data-issue-form></form>`)}`;
+}
+
+/**
+ * The inactive grants of a role (migration issues that could not be carried over and grant
+ * nothing): the original rule, the reason and the actions "Replace" (a "Replace with" versions field; the
+ * original grant with the new versions replaces it) and "Remove".
+ */
+export function inactiveGrants(
+  role: GrantRole,
+  stored: StoredGrants,
+  opens: boolean,
+  headingId = `inactive-${role}-grants`,
+): SafeHtml {
+  const inactive = stored.issues.filter((i) => i.status === "unsupported" && i.role === role);
+  if (inactive.length === 0) return markup``;
+  return markup`<section class="grant-issues" data-inactive-grants="${role}" aria-labelledby="${headingId}">
+<h4 id="${headingId}">Inactive grants (need attention)</h4>
+<p class="hint">These grants of an earlier version could not be carried over to the new version syntax and grant nothing now. Replace one with versions in the new syntax, or remove it.</p>
+<ul class="grant-issue-list">
+${inactive.map(
+  (issue) => markup`<li class="grant-issue" data-grant-issue="${issue.id}">
+<div><span class="badge warn">inactive</span> Original rule: <code>${grantShorthand(issue.original, opens)}</code></div>
+<p class="hint">${inlineCode(reasonSentence(issue.reason))}</p>
+<form class="inline-form grant-issue-actions" method="post" action="${stored.action(issue.id)}">
+<label>Replace with <input type="text" name="versions" required placeholder="${VERSIONS_PLACEHOLDER}" spellcheck="false" autocomplete="off" aria-label="New versions for ${grantShorthand(issue.original, opens)}"></label>
+<button type="submit" name="action" value="replace" class="small">Replace</button>
+<button type="submit" name="action" value="remove" class="danger small" formnovalidate>Remove</button>
+</form>
+</li>`,
+)}
+</ul>
+</section>`;
+}
+
+/** The "needs attention" badge of a container that has migration issues; nothing without any. */
+export function needsAttention(issues: readonly MigrationIssue[]): SafeHtml {
+  if (issues.length === 0) return markup``;
+  const inactive = issues.filter((i) => i.status === "unsupported").length;
+  const title =
+    inactive === 0
+      ? `${plural(issues.length, "grant")} narrowed by migration`
+      : `${plural(inactive, "inactive grant")}${issues.length > inactive ? `, ${issues.length - inactive} narrowed by migration` : ""}`;
+  return markup`<span class="badge warn" title="${title}" data-needs-attention>needs attention</span>`;
 }
 
 /** What a role lets one secret do, shown under the toggles that choose a secret's roles. */
@@ -275,7 +412,7 @@ function listRow(credential: Credential, now: Date): SafeHtml {
 <td>${roleBadges(credential.roles)}</td>
 <td class="num">${active}</td>
 <td class="nowrap">${expiry}</td>
-<td class="num">${grants}</td>
+<td class="num">${grants}${credential.migrationIssues.length === 0 ? "" : markup` ${needsAttention(credential.migrationIssues)}`}</td>
 </tr>`;
 }
 
@@ -345,6 +482,7 @@ export function newCredentialPage(ctx: PageContext, data: NewCredentialData): st
     totp: false,
     description: "",
     includePublic: true,
+    groupDisplay: "full",
   };
   const grantsOf = (role: GrantRole) => {
     const list = values.grants[role];
@@ -359,7 +497,7 @@ export function newCredentialPage(ctx: PageContext, data: NewCredentialData): st
   const sections = GRANT_ROLES.map((role) => {
     const shown = roles.includes(role);
     return markup`<h2 class="form-heading" id="new-${role}-grants"${attr("hidden", !shown)} data-grants-heading data-role="${role}">${grantsHeading(role)}</h2>
-${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown)}${role === "read" ? includePublicToggle(values.includePublic, !shown) : ""}`;
+${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown)}${role === "read" ? readSettings(values.includePublic, values.groupDisplay, !shown) : ""}`;
   });
   return layout(
     ctx,
@@ -392,6 +530,7 @@ ${descriptionField(values.description)}
 ${scopeToggles("Roles of the first secret", values.scope, ALL_ROLES, "first-scope")}
 <p class="hint">Further secrets get their own scope.</p>
 </fieldset>
+${grantSyntaxHelp()}
 ${sections}
 <button type="submit">Create credential</button>
 </form>
@@ -513,11 +652,13 @@ function overview(credential: Credential, login: string, now: Date): SafeHtml {
     : GRANT_ROLES.filter((role) => credential.roles.includes(role))
         .map((role) => plural(roleGrantsOf(credential, role).length, `${role} grant`))
         .join(" · ");
-  const links: [string, string, string][] = [
+  const links: [string, string, SafeHtml | string][] = [
     [
       `${href}?tab=grants`,
       grants,
-      adminOnly ? "Admin credentials see everything" : "Edit the grants and roles",
+      adminOnly
+        ? "Admin credentials see everything"
+        : markup`Edit the grants and roles${credential.migrationIssues.length === 0 ? "" : markup` ${needsAttention(credential.migrationIssues)}`}`,
     ],
     [
       `${href}?tab=secrets`,
@@ -539,35 +680,68 @@ ${links.map(([to, title, text]) => markup`<li><a href="${to}"><strong>${title}</
 }
 
 /**
- * The "Include public packages" switch (`include_public`, docs/api.md 2.4) under the read
- * grants; hidden with them while the read role is off.
+ * What else a credential that reads can choose, under its read grants and hidden with them while
+ * the read role is off: the "Include public packages" switch (`include_public`, docs/api.md 2.4)
+ * and how much of the package groups its list shows (`group_display`).
  */
-function includePublicToggle(checked: boolean, hidden = false): SafeHtml {
+function readSettings(checked: boolean, display: GroupDisplay, hidden = false): SafeHtml {
   return markup`<div class="include-public" data-grants-heading data-role="read"${attr("hidden", hidden)}>
 <label class="inline"><input type="checkbox" name="include_public" value="1"${attr("checked", checked)}> Include public packages</label>
 <p class="hint">The packages an admin opened to anyone (Public) count as read grants of this credential too, so its token installs them from the same URLs as its other packages.</p>
+${groupDisplayField(display, "How the package list of this credential shows the package groups that hold its packages; it changes nothing about access.")}
 </div>`;
 }
 
-function grantsSection(credential: Credential, ecosystems: readonly Eco[]): SafeHtml {
+/** The notices after an action on a migration issue (`?tab=grants&notice=`). */
+export const GRANT_ISSUE_NOTICES: Readonly<Record<string, string>> = {
+  reviewed: "Marked as reviewed.",
+  replaced: "The inactive grant is replaced.",
+  removed: "The inactive grant is removed.",
+};
+
+/** Where the actions on the migration issues of a credential post to. */
+export function credentialIssueAction(project: string, id: string): string {
+  return `${credentialHref(project)}/grant-issues/${encodeURIComponent(id)}`;
+}
+
+function grantsSection(
+  credential: Credential,
+  ecosystems: readonly Eco[],
+  feedback: GrantsFeedback,
+): SafeHtml {
   const { project } = credential;
-  const url = apiPath("credentials", project);
-  const forms = GRANT_ROLES.filter((role) => credential.roles.includes(role)).map(
-    (role) => markup`<h3 id="${role}-grants">${grantsHeading(role)}</h3>
-<form class="box" data-api-form="grants" data-api-method="PATCH" data-api-url="${url}" data-grants-field="${role}_grants">
-${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`)}${role === "read" ? includePublicToggle(credential.include_public) : ""}
+  const url = apiPathV2("credentials", project);
+  const stored: StoredGrants = {
+    issues: credential.migrationIssues,
+    action: (id) => credentialIssueAction(project, id),
+  };
+  // A role the credential does not hold has no grants and no issues (a write clears both).
+  const shown = GRANT_ROLES.filter((role) => credential.roles.includes(role));
+  const forms = shown.map((role) => {
+    const form = markup`<form class="box" data-api-form="grants" data-api-method="PATCH" data-api-url="${url}" data-grants-field="${role}_grants">
+${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`, false, { stored })}${role === "read" ? readSettings(credential.include_public, credential.group_display) : ""}
 ${FORM_ERROR}
 <div class="form-actions"><button type="submit">Save ${role} grants</button></div>
-</form>`,
-  );
+</form>
+${issueForms(role, stored)}`;
+    return markup`<h3 id="${role}-grants">${grantsHeading(role)}</h3>
+${form}
+${inactiveGrants(role, stored, true, `inactive-${role}-grants`)}`;
+  });
   const note = isAdminOnly(credential)
     ? markup`<div class="box"><p class="hint">This credential only administers: it sees and manages everything and has no grants. Give it the read, publish, yank or delete role below to let a secret use grants.</p></div>`
     : credential.roles.includes("admin")
       ? markup`<p class="hint">A secret with the admin role sees every package whatever the grants below say; the grants apply to its read, publish, yank and delete secrets.</p>`
       : "";
+  const notice =
+    feedback.notice === undefined
+      ? ""
+      : markup`<p class="notice" role="status">${feedback.notice}</p>`;
   return markup`<section class="section" aria-labelledby="grants">
 <h2 id="grants">Grants</h2>
+${notice}${errorMessage(feedback.error)}
 ${note}
+${isAdminOnly(credential) ? "" : grantSyntaxHelp()}
 ${forms}
 <h3 id="roles">Roles</h3>
 <form class="box" data-api-form="roles" data-api-method="PATCH" data-api-url="${url}">
@@ -735,6 +909,12 @@ export function credentialTab(value: string | null): CredentialTab {
   return CREDENTIAL_TABS.find((tab) => tab === value) ?? "overview";
 }
 
+/** The result of an action on a migration issue, shown above the grants. */
+export interface GrantsFeedback {
+  notice?: string;
+  error?: string;
+}
+
 /** What the page of one credential needs. */
 export interface CredentialPageData {
   credential: Credential;
@@ -751,6 +931,8 @@ export interface CredentialPageData {
   secretValues?: SecretFormValues;
   /** Show the form that edits the roles of this secret instead of "Add a secret". */
   editScope?: ScopeEdit;
+  /** The notice or error of an action on a migration issue (the grants tab). */
+  grants?: GrantsFeedback;
 }
 
 /** The tab bar under the heading: plain links, the current one marked. */
@@ -765,7 +947,11 @@ function tabBar(credential: Credential, current: CredentialTab): SafeHtml {
   const links = CREDENTIAL_TABS.map((tab) => {
     const count = counts[tab];
     const badge = count === undefined ? "" : markup` <span class="tab-count">${count}</span>`;
-    return markup`<a href="${href}?tab=${tab}"${tab === current ? markup` aria-current="page"` : ""}>${TAB_TITLES[tab]}${badge}</a>`;
+    const attention =
+      tab === "grants" && credential.migrationIssues.length > 0
+        ? markup` ${needsAttention(credential.migrationIssues)}`
+        : "";
+    return markup`<a href="${href}?tab=${tab}"${tab === current ? markup` aria-current="page"` : ""}>${TAB_TITLES[tab]}${badge}${attention}</a>`;
   });
   return markup`<nav class="tabs" aria-label="Credential">${links}</nav>`;
 }
@@ -782,7 +968,7 @@ export function credentialPage(ctx: PageContext, data: CredentialPageData): stri
       body = overview(credential, data.login, now);
       break;
     case "grants":
-      body = markup`${grantsSection(credential, ecosystems)}
+      body = markup`${grantsSection(credential, ecosystems, data.grants ?? {})}
 ${isAdminOnly(credential) ? "" : grantTemplate(ecosystems)}`;
       break;
     case "secrets": {
@@ -800,7 +986,7 @@ ${isAdminOnly(credential) ? "" : grantTemplate(ecosystems)}`;
         title: "Delete this credential",
         text: "All its tokens and GitHub Actions secrets stop working at once. The last admin credential cannot be deleted.",
         method: "DELETE",
-        url: apiPath("credentials", project),
+        url: apiPathV2("credentials", project),
         name: project,
         button: "Delete credential",
         next: "/admin/credentials",

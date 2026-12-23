@@ -43,7 +43,7 @@ export interface HandoverInput {
   /** When the secret stops working, `null` for never. */
   expires: string | null;
   /** The adapter of an ecosystem that is enabled, for its client configuration. */
-  adapterOf(eco: Eco): Pick<Adapter, "clientConfig"> | null;
+  adapterOf(eco: Eco): Pick<Adapter, "clientConfig" | "confusionWarning"> | null;
 }
 
 const ROLE_ORDER: readonly Kind[] = KINDS;
@@ -53,9 +53,18 @@ function describeGrant(grant: Grant): string {
   const { package: name, versions } = grant;
   let what: string;
   if (name === "*") what = "every package";
+  else if (grant.eco === "maven" && name.endsWith(".*:*"))
+    what = `all artifacts in subgroups of ${name.slice(0, -4)} at any depth`;
+  else if (grant.eco === "maven" && name.endsWith(":*"))
+    what = `all artifacts in the group ${name.slice(0, -2)}`;
   else if (name.endsWith("*")) what = `every package whose name starts with ${name.slice(0, -1)}`;
   else what = name;
-  const which = versions === "*" ? "all versions" : `versions ${versions}`;
+  // A full expression reads as its clauses: `versions 1.* or 2.0.0-beta.*`.
+  const clauses = versions
+    .split("||")
+    .map((clause) => clause.trim())
+    .join(" or ");
+  const which = versions === "*" ? "all versions" : `versions ${clauses}`;
   return `${ECO_NAMES[grant.eco]}: ${what} (${which})`;
 }
 
@@ -74,7 +83,7 @@ function ecosystemsOf(grants: readonly Grant[]): Eco[] {
 }
 
 /** The first alternative of each group of snippets, and the snippets that stand alone. */
-function firstAlternatives(snippets: readonly Snippet[]): Snippet[] {
+export function firstAlternatives(snippets: readonly Snippet[]): Snippet[] {
   const first = new Map<string, string | undefined>();
   return snippets.filter((s) => {
     if (s.group === undefined) return true;
@@ -252,6 +261,8 @@ function howToUse(input: HandoverInput, roles: readonly Kind[]): Block[] {
         if (snippet.description !== undefined) out.push({ t: "p", text: snippet.description });
         out.push({ t: "code", title: snippet.title, text: snippet.body.replace(/\n+$/, "") });
       }
+      const warning = adapter.confusionWarning?.(exactNames(grants.read, eco));
+      if (warning !== undefined) out.push({ t: "note", text: warning });
     }
   }
   if (roles.includes("publish")) {

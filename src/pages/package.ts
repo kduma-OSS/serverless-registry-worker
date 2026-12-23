@@ -39,6 +39,8 @@ export interface PackagePageData extends PackageDetails {
   view: PackageView;
   /** `adapter.clientConfig` for this package, with placeholders instead of the token. */
   snippets: Snippet[];
+  /** `adapter.confusionWarning` for this package, shown above the snippets. */
+  warning?: string;
   /** The package is visible only through the dependencies of another package's grant. */
   transitive?: boolean;
   /** Shown as a public package (docs/spec.md, Public access): through the public grants. */
@@ -61,6 +63,14 @@ export interface PackagePageData extends PackageDetails {
    * the groups above the package, and an admin can move the package.
    */
   groups?: { state: PackageGroups; key: string; current: string | null };
+  /** The groups of the breadcrumb as the viewer's list shows them, instead of those of `groups`. */
+  trail?: readonly GroupCrumb[];
+}
+
+/** A group in the breadcrumb of a package or version page. */
+export interface GroupCrumb {
+  label: string;
+  href: string;
 }
 
 type Version = PackageView["versions"][number];
@@ -197,11 +207,12 @@ export function exampleSnippet(data: PackagePageData): Snippet[] {
 }
 
 /** The client configuration, collapsed; nothing without snippets. */
-function configuration(snippets: readonly Snippet[]): SafeHtml {
+function configuration(snippets: readonly Snippet[], warning?: string): SafeHtml {
   if (snippets.length === 0) return markup``;
   return markup`<details class="collapsible" id="configuration">
 <summary>Configuration and installation</summary>
 ${placeholderNote(snippets)}
+${warning === undefined ? markup`` : markup`<p class="snippet-warning">${warning}</p>`}
 ${snippetList(snippets, "config")}
 </details>`;
 }
@@ -228,7 +239,7 @@ export function groupCrumbs(
   groups: { state: PackageGroups; current: string | null } | undefined,
   admin: boolean,
   home: string,
-): { label: string; href: string }[] {
+): GroupCrumb[] {
   if (groups === undefined || groups.current === null) return [];
   const { state, current } = groups;
   if (!admin && isGroupHidden(state, current)) return [];
@@ -275,7 +286,7 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
     markup`<div class="catalog">
 ${breadcrumbs([
   { label: "Packages", href: home },
-  ...groupCrumbs(data.groups, admin, home),
+  ...(data.trail ?? groupCrumbs(data.groups, admin, home)),
   { label: view.name },
 ])}
 <header class="pkg-header">
@@ -288,7 +299,7 @@ ${reindex}
 </header>
 ${versionList(view, actions, canRead, home)}
 ${canRead ? dependencies(view) : ""}
-${canRead ? configuration(data.snippets.length === 0 ? [] : [...data.snippets, ...exampleSnippet(data)]) : ""}
+${canRead ? configuration(data.snippets.length === 0 ? [] : [...data.snippets, ...exampleSnippet(data)], data.warning) : ""}
 ${actions.deletePackage ? deletePackage(view, admin ? "/admin/packages" : home) : ""}
 ${backLink(home, "All packages")}
 </div>`,

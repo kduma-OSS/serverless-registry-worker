@@ -15,6 +15,7 @@ describe("GET /api/v1/version", () => {
       version: VERSION,
       minClientVersion: MIN_CLIENT_VERSION,
       schemaVersion: SCHEMA_VERSION,
+      apiVersions: ["v1", "v2"],
     });
   });
 

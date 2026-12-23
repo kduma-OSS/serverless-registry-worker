@@ -172,7 +172,7 @@ describe("init", () => {
 
   it("checks the grant for the package and the version", async () => {
     const a = await archive("x");
-    const narrow = identity([{ eco: "composer", package: "acme/*", versions: "^2.0" }]);
+    const narrow = identity([{ eco: "composer", package: "acme/*", versions: "2.*" }]);
     expect((await failure(init(env, narrow, body(uniqueName(), "1.0.0", a), NOW))).code).toBe(
       "forbidden",
     );
