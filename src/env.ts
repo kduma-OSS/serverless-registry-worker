@@ -39,6 +39,8 @@ export interface Env {
   LOGIN_TOKEN_EXTENDED_TTL_HOURS?: string;
   /** Most package versions one publish login token can name (default 20, 1 to 100). */
   MAX_PUBLISH_SCOPES?: string;
+  /** Days a dev build is kept after it was published (default 7, 0 to 3650; `0` keeps them all). */
+  DEV_RETENTION_DAYS?: string;
   /** External credential providers (reserved, not implemented yet). */
   AUTH_PROVIDERS?: string;
 }

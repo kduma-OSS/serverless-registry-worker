@@ -5,12 +5,14 @@ import {
   DEFAULT_BUCKET_NAME,
   DEFAULT_CHECK_UPDATES,
   DEFAULT_SHOW_VERSION,
+  DEFAULT_DEV_RETENTION_DAYS,
   DEFAULT_MAX_PUBLISH_SCOPES,
   DEFAULT_TOKEN_PREFIX,
   appendWindowHours,
   checkUpdates,
   enabledEcosystems,
   DEFAULT_MAX_UPLOAD_BYTES,
+  devRetentionDays,
   maxPublishScopes,
   maxUploadBytes,
   missingRequired,
@@ -163,11 +165,29 @@ describe("maxPublishScopes", () => {
   });
 });
 
+describe("devRetentionDays", () => {
+  it("parses the variable", () => {
+    expect(devRetentionDays({})).toBe(7);
+    expect(devRetentionDays({ DEV_RETENTION_DAYS: "0" })).toBe(0);
+    expect(devRetentionDays({ DEV_RETENTION_DAYS: "1" })).toBe(1);
+    expect(devRetentionDays({ DEV_RETENTION_DAYS: " 30 " })).toBe(30);
+    expect(devRetentionDays({ DEV_RETENTION_DAYS: "3650" })).toBe(3650);
+  });
+
+  it.each(["", "3651", "-1", "1.5", "a week", "99999999999999999999"])(
+    "falls back to the default for %j",
+    (value) => {
+      expect(devRetentionDays({ DEV_RETENTION_DAYS: value })).toBe(DEFAULT_DEV_RETENTION_DAYS);
+    },
+  );
+});
+
 describe("defaults of unset settings", () => {
   it("has a default for every optional setting", () => {
     expect(DEFAULT_MAX_UPLOAD_BYTES).toBe(536870912);
     expect(DEFAULT_APPEND_WINDOW_HOURS).toBe(24);
     expect(DEFAULT_MAX_PUBLISH_SCOPES).toBe(20);
+    expect(DEFAULT_DEV_RETENTION_DAYS).toBe(7);
     expect(DEFAULT_TOKEN_PREFIX).toBe("");
     expect(DEFAULT_CHECK_UPDATES).toBe(true);
     expect(DEFAULT_SHOW_VERSION).toBe(true);
@@ -177,6 +197,7 @@ describe("defaults of unset settings", () => {
   it("applies the defaults when nothing is set", () => {
     expect(maxUploadBytes({})).toBe(536870912);
     expect(appendWindowHours({})).toBe(24);
+    expect(devRetentionDays({})).toBe(7);
     expect(tokenPrefix({})).toBe("");
     expect(checkUpdates({})).toBe(true);
     expect(showVersion({})).toBe(true);
@@ -244,6 +265,7 @@ describe("setupStatus", () => {
       "TOKEN_PREFIX",
       "LOGIN_TOKEN_EXTENDED_TTL_HOURS",
       "MAX_PUBLISH_SCOPES",
+      "DEV_RETENTION_DAYS",
       "CHECK_UPDATES",
       "SHOW_VERSION",
       "R2_BUCKET_NAME",
