@@ -266,6 +266,81 @@ export async function deleteVersion(
   return { eco: adapter.eco, name, version, deleted: true };
 }
 
+/** What {@link removeVersions} deleted and what the rebuild after it needs. */
+export interface RemovedVersions {
+  /** The versions whose objects were deleted, in the order given. */
+  versions: string[];
+  /** The keys of the index files of the package, from the manifests of those versions. */
+  indexKeys: string[];
+  /** The repair marker written before the first delete; absent when nothing was to be deleted. */
+  markerKey?: string;
+}
+
+/**
+ * The destructive half of deleting several versions of a package: writes a repair marker, then
+ * deletes the objects (manifest and files) of every given manifest that belongs to the package
+ * `name` (stored form; see {@link ownsManifest}). Nothing derived is rebuilt: the caller follows
+ * with ONE {@link settlePackage} (`deps: "all"`, the `indexKeys` returned, `marker: "always"`)
+ * and then removes the marker. As in deleteVersion, the marker precedes the destructive step
+ * (without a time) and covers an isolate that dies before the rebuild; a failed delete leaves a
+ * fresh one as well and is thrown, with some of the versions possibly gone.
+ */
+export async function removeVersions(
+  env: PackageAdminEnv,
+  adapter: Adapter,
+  name: string,
+  manifests: readonly Manifest[],
+  publicUrl: string,
+  now: Date,
+): Promise<RemovedVersions> {
+  const owned = manifests.filter((m) => ownsManifest(adapter, name, m));
+  const indexKeys = [...new Set(owned.flatMap((m) => indexKeysOf(adapter, name, m, publicUrl)))];
+  if (owned.length === 0) return { versions: [], indexKeys };
+  const markerKey = await writeRepairMarker(env, adapter.eco, name, publicUrl, indexKeys, now);
+  try {
+    for (const m of owned) await deleteVersionObjects(env, adapter.eco, name, m.version);
+  } catch (err) {
+    await markBestEffort(env, adapter.eco, name, publicUrl, indexKeys, now);
+    throw err;
+  }
+  return { versions: owned.map((m) => m.version), indexKeys, markerKey };
+}
+
+/**
+ * Deletes several versions of a package (`name` and `versions` in their stored forms) with one
+ * rebuild of what is derived from its manifests; like a version deleted alone, each can be
+ * published again. A version that does not exist, or whose manifest belongs to another package
+ * under the same keys, is skipped; `deletedVersions` are the ones removed, in the order given.
+ * The caller decides who may do this: no grant is consulted here.
+ */
+export async function deleteVersions(
+  env: PackageAdminEnv,
+  adapter: Adapter,
+  name: string,
+  versions: readonly string[],
+  now: Date,
+  publicUrl: string,
+): Promise<{ eco: Eco; name: string; deletedVersions: string[] }> {
+  const read = await Promise.all(
+    [...new Set(versions)].map(async (version) => {
+      const m = await readManifest(env, adapter.eco, name, version);
+      return m !== null && ownsManifest(adapter, name, m, version) ? m : null;
+    }),
+  );
+  const manifests = read.filter((m) => m !== null);
+  const removed = await removeVersions(env, adapter, name, manifests, publicUrl, now);
+  if (removed.markerKey !== undefined) {
+    await settlePackage(env, adapter, name, { publicUrl }, now, {
+      deps: "all",
+      touch: true,
+      indexKeys: removed.indexKeys,
+      marker: "always",
+    });
+    await deleteMarkerBestEffort(env, removed.markerKey);
+  }
+  return { eco: adapter.eco, name, deletedVersions: removed.versions };
+}
+
 /** `DELETE /api/v1/packages/<eco>/<name>`: every version, the indexes and the meta entry. */
 export async function deletePackage(
   env: PackageAdminEnv,
@@ -284,29 +359,15 @@ export async function deletePackage(
   );
   const listed = Object.hasOwn((await readPackagesMeta(env))[adapter.eco], name);
   if (manifests.length === 0 && !listed) throw notFound("Package not found.");
-  const indexKeys = manifests.flatMap((m) => indexKeysOf(adapter, name, m, publicUrl));
-  // As in deleteVersion: the marker precedes the destructive step (without a time), and a
-  // failure adds one.
-  const markerKey =
-    manifests.length > 0
-      ? await writeRepairMarker(env, adapter.eco, name, publicUrl, indexKeys, now)
-      : undefined;
-  try {
-    for (const m of manifests) await deleteVersionObjects(env, adapter.eco, name, m.version);
-  } catch (err) {
-    if (markerKey !== undefined) {
-      await markBestEffort(env, adapter.eco, name, publicUrl, indexKeys, now);
-    }
-    throw err;
-  }
+  const removed = await removeVersions(env, adapter, name, manifests, publicUrl, now);
   // A version published meanwhile stays visible: the rebuild goes by what is left.
   await settlePackage(env, adapter, name, { publicUrl }, now, {
     deps: "all",
     touch: true,
-    indexKeys,
-    ...(markerKey !== undefined ? { marker: "always" as const } : {}),
+    indexKeys: removed.indexKeys,
+    ...(removed.markerKey !== undefined ? { marker: "always" as const } : {}),
   });
-  if (markerKey !== undefined) await deleteMarkerBestEffort(env, markerKey);
+  if (removed.markerKey !== undefined) await deleteMarkerBestEffort(env, removed.markerKey);
   return {
     eco: adapter.eco,
     name,
