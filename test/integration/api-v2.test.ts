@@ -620,11 +620,21 @@ describe("public access", () => {
   it("carries migrationIssues in GET, PUT and DELETE", async () => {
     await env.AUTH.delete(PUBLIC_ACCESS_KEY);
     resetPublicCache();
-    expect(await get()).toEqual({ grants: [], dependencies: [], migrationIssues: [] });
+    expect(await get()).toEqual({
+      grants: [],
+      dependencies: [],
+      migrationIssues: [],
+      group_display: "off",
+    });
     const written = await (await put({ grants: [ACTIVE[0]] })).json<PublicView>();
     expect(written.migrationIssues).toEqual([]);
     const deleted = await call("DELETE", "/api/v2/public-access", { token: admin });
-    expect(await deleted.json()).toEqual({ grants: [], dependencies: [], migrationIssues: [] });
+    expect(await deleted.json()).toEqual({
+      grants: [],
+      dependencies: [],
+      migrationIssues: [],
+      group_display: "off",
+    });
   });
 
   it("accepts a GET response sent back, with its migrationIssues and dependencies", async () => {

@@ -8,7 +8,7 @@ import worker from "../../src/index";
 import { call, ORIGIN } from "./helpers";
 
 it.each(["4", "3", null])(
-  "upgrades schema %s to 5 within the same-key write limit",
+  "upgrades schema %s to 6 within the same-key write limit",
   async (from) => {
     await call("GET", "/api/v1/version");
     await env.AUTH.delete(MIGRATE_LOCK_KEY);
@@ -45,7 +45,7 @@ it.each(["4", "3", null])(
     const schema = await env.AUTH.get(SCHEMA_VERSION_KEY);
     const context = JSON.stringify({ writes, schema, status: res.status, body: await res.text() });
     expect(res.status, context).toBe(401);
-    expect(schema, context).toBe("5");
-    expect(writes, context).toEqual(["5"]);
+    expect(schema, context).toBe("6");
+    expect(writes, context).toEqual(["6"]);
   },
 );

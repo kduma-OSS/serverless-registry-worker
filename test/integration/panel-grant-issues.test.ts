@@ -390,6 +390,7 @@ async function seedRepository(id = "gi-repo"): Promise<void> {
       name: "Issues",
       hosts: [`${id}.example.com`],
       grants: [PUBLIC_RESULT],
+      group_display: "off",
       migrationIssues: [
         narrowed("read-0", "read", PUBLIC_RESULT),
         inactive("read-1", "read", PUBLIC_INACTIVE),

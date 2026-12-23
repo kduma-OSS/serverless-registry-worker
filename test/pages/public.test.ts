@@ -17,6 +17,7 @@ const BASE = "https://packages.example.com/public";
 function registry(extra: Partial<RegistryPageData> = {}): string {
   return publicRegistryPage(ctx, {
     grants: [],
+    groupDisplay: "off",
     migrationIssues: [],
     dependencies: [],
     ecosystems: ["composer", "npm", "cargo"],
@@ -35,6 +36,7 @@ describe("the list of public registries", () => {
         name: "Acme SDK",
         hosts: ["sdk.example.com"],
         grants: [],
+        group_display: "off" as const,
         migrationIssues: [],
       },
     ],
@@ -86,7 +88,7 @@ describe("the page of one public registry", () => {
     expect(html).toMatch(/<template id="grant-row">[\s\S]*data-field="transitive"> transitive/);
     expect(html).toContain('<script src="/grants.js" defer></script>');
     expect(html).toContain('href="/admin/public/default?tab=entry"');
-    expect(html).not.toContain("?tab=settings");
+    expect(html).toContain('href="/admin/public/default?tab=settings"');
     expect(html).not.toContain("?tab=danger");
     // The danger zone of an off default registry is not offered even when asked for.
     expect(registry({ tab: "danger" })).not.toContain("Remove all grants");
@@ -103,12 +105,24 @@ describe("the page of one public registry", () => {
     expect(html).toContain('data-api-next="/admin/public?notice=off"');
   });
 
+  it("sets the default registry's package groups without sending its grants", () => {
+    const html = registry({ tab: "settings", groupDisplay: "simplified" });
+    expect(html).toContain(
+      'data-api-form="display" data-api-method="PATCH" data-api-url="/api/v2/public-access"',
+    );
+    expect(html).toMatch(/name="group_display"[^>]* value="simplified" checked>/);
+    expect(html.match(/ checked>/g)).toHaveLength(1);
+    expect(html).toContain("Anyone can then read the names of the groups");
+    expect(html).not.toContain('id="registry-name"');
+  });
+
   it("shows a repository's settings, its entry points once and its delete", () => {
     const repository = {
       id: "acme-sdk",
       name: "Acme SDK",
       hosts: ["sdk.example.com", "sdk.example.org"],
       grants: [{ eco: "npm" as const, package: "@acme/sdk", versions: "*", transitive: false }],
+      group_display: "off" as const,
       migrationIssues: [],
     };
     const common = {
@@ -122,6 +136,7 @@ describe("the page of one public registry", () => {
     expect(settings).toContain(
       'data-api-method="PATCH" data-api-url="/api/v2/public-repositories/acme-sdk"',
     );
+    expect(settings).toMatch(/name="group_display"[^>]* value="off" checked>/);
     const entry = registry({ ...common, tab: "entry" });
     expect(entry).toContain("<code>https://sdk.example.com/npm/</code>");
     expect(entry).not.toContain("<code>https://sdk.example.org/npm/</code>");
@@ -288,6 +303,7 @@ describe("the page of one public registry", () => {
         name: "Acme SDK",
         hosts: ["sdk.example.com"],
         grants: [],
+        group_display: "off" as const,
         migrationIssues: [],
       },
       dependencies: [http],

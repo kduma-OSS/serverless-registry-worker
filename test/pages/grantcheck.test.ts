@@ -28,6 +28,7 @@ function credential(read: Grant[] = READ): Credential {
     yank_grants: [],
     delete_grants: [],
     include_public: false,
+    group_display: "full",
     migrationIssues: [],
   };
 }

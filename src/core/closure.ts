@@ -96,6 +96,8 @@ export function needsClosure(identity: AccessIdentity, eco: Eco): boolean {
 /** The dependency graph of one ecosystem (`_meta/deps/<eco>.json`) with name resolution. */
 export class DependencyGraph {
   private readonly byFolded: Map<string, string>;
+  /** The answers of {@link admitted}, by package and constraint; the graph never changes. */
+  private readonly admittedBy = new Map<string, Map<string, readonly string[]>>();
 
   constructor(
     readonly adapter: Adapter,
@@ -117,6 +119,22 @@ export class DependencyGraph {
   /** Every stored version of a package (yanked included); `[]` for an unknown package. */
   versions(name: string): string[] {
     return Object.keys(this.graph[name] ?? {});
+  }
+
+  /**
+   * The stored versions of a package that satisfy a declared constraint; none when the adapter
+   * cannot evaluate it. Remembered, because many versions declare the same few constraints and
+   * a walk (or one walk per package) asks for them again and again.
+   */
+  admitted(name: string, constraint: string): readonly string[] {
+    let byConstraint = this.admittedBy.get(name);
+    if (byConstraint === undefined) this.admittedBy.set(name, (byConstraint = new Map()));
+    let versions = byConstraint.get(constraint);
+    if (versions === undefined) {
+      versions = this.versions(name).filter((v) => this.adapter.satisfies(v, constraint));
+      byConstraint.set(constraint, versions);
+    }
+    return versions;
   }
 
   /** The dependencies one version declares, one entry per declared constraint. */
@@ -157,7 +175,6 @@ export function walkDependencies(
   graph: DependencyGraph,
   sources: readonly VersionRef[],
 ): Map<string, Reached> {
-  const { adapter } = graph;
   const reached = new Map<string, Reached>();
   const visited = new Set(sources.map(versionKey));
   const stack = [...sources];
@@ -170,9 +187,10 @@ export function walkDependencies(
         entry = { constraints: [], versions: new Set() };
         reached.set(target, entry);
       }
-      if (!entry.constraints.includes(dep.constraint)) entry.constraints.push(dep.constraint);
-      for (const version of graph.versions(target)) {
-        if (!adapter.satisfies(version, dep.constraint)) continue;
+      // The same constraint again admits the same versions, which are already on their way.
+      if (entry.constraints.includes(dep.constraint)) continue;
+      entry.constraints.push(dep.constraint);
+      for (const version of graph.admitted(target, dep.constraint)) {
         entry.versions.add(version);
         const candidate = { name: target, version };
         const key = versionKey(candidate);
