@@ -4223,13 +4223,13 @@ through both would be two different packages.
 
 ## 14. OCI registry (`/v2/…`)
 
-> **Status: complete in the Worker, opt-in.** The Worker implements the publish (6.4, 6.5), the
+> **Status: complete and verified end to end, opt-in.** The Worker implements the publish (6.4, 6.5), the
 > read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of versions and
 > packages, `reindex` (6.11), `gc` (6.33), `prune` (6.34) with `OCI_UNTAGGED_RETENTION_DAYS`,
 > referrers with the artifacts of older cosign versions (6.4, 14.7) and the rules for old clients
 > (section 3). `oci` is not in the default of `ECOSYSTEMS` and has to be enabled there. Publishing
-> needs `sreg` 0.7.0, the first release with the `sreg oci` commands. The end-to-end verification
-> with the real clients is pending; this note is removed after it.
+> needs `sreg` 0.7.0, the first release with the `sreg oci` commands. It was verified end to
+> end with the real clients on real R2, on a paid Workers plan; it was not tested on Workers Free.
 
 The read part of the OCI Distribution API, as used by docker, containerd (Kubernetes), podman,
 Helm, ORAS and cosign, for Docker and OCI images, Helm OCI charts, other OCI artifacts and

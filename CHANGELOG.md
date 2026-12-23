@@ -32,8 +32,9 @@ out breaking changes and changes that require a data migration in their own sect
 - **OCI module** (ecosystem `oci`): a private registry for Docker and OCI images, Helm charts and
   other OCI artifacts. It is opt-in: add `oci` to `ECOSYSTEMS`. Publishing and managing images needs
   `sreg` 0.7.0; older clients get `426` for them and keep working for the other ecosystems. It was
-  tested on a paid Workers plan only, not on Workers Free, where publishing is expected to exceed
-  the CPU limit.
+  verified end to end with docker, skopeo, crane, oras, Helm, cosign and Kubernetes on R2, on a paid
+  Workers plan. It was not tested on Workers Free, where publishing is expected to exceed the CPU
+  limit.
   - Images are published through `sreg` with presigned uploads (there is no `docker push`) and
     pulled from `/v2/` with docker, containerd, podman, Helm, ORAS and cosign. Layers are stored
     once per repository. Upload URLs work for 12 hours.

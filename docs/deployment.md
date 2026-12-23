@@ -584,10 +584,10 @@ it, in the consumer view.
 
 ### Docker and OCI images
 
-> **Status: complete in the Worker, off by default.** Everything the Worker does for images is
-> implemented and has to be enabled with `ECOSYSTEMS` (below). Publishing needs `sreg` 0.7.0 or
-> later, the first release with the `sreg oci` commands. The end-to-end verification with the real
-> clients on a real deployment is still pending. The design is in the [specification](spec.md)
+> **Status: complete and verified end to end, off by default.** The module has to be enabled with
+> `ECOSYSTEMS` (below). Publishing needs `sreg` 0.7.0 or later, the first release with the
+> `sreg oci` commands. It was verified with the real clients against a deployment on R2, on a paid
+> Workers plan (see "Measurements" below). The design is in the [specification](spec.md)
 > ("OCI module"), the protocol in the [API contract](api.md#14-oci-registry-v2).
 
 The OCI module turns the registry into a private registry for container images, Helm charts
@@ -597,8 +597,9 @@ clients** (docker, containerd and Kubernetes, podman, Helm, ORAS, cosign) from
 `packages.example.com/<repository>`. There is no `docker push`.
 
 > **Tested only on a paid Workers plan.** The OCI module was **not tested on Workers Free**.
-> The measured CPU time of a publish `init` with 128 files was 41 ms, above the 10 ms of CPU
-> the free plan allows per request, so expect it not to work there. Use Workers Paid for an
+> The free plan allows 10 ms of CPU and 50 subrequests per request; a publish `init` with 128
+> files was measured at 41 ms of CPU, and `commit` needs one R2 request per file. So expect it not
+> to work there. Use Workers Paid for an
 > installation that enables `oci` ([section 8](#8-cloudflare-free-plan-limits)).
 
 **Enabling it.** Ecosystems are enabled with the `ECOSYSTEMS` variable
@@ -713,8 +714,9 @@ document, and R2 accepts about one write per second to the same object. A reposi
 takes **about one commit, tag change, yank or delete per second**; `sreg` waits and retries on
 its own.
 Different repositories do not affect each other. A pipeline that publishes many images of one
-repository at once (a matrix of variants) is slowed down, not broken. One publish may hold at
-most 512 blobs and 64 manifests.
+repository at once (a matrix of variants) is slowed down, not broken: eight parallel publishes to
+one repository took 5.6 s, none of them was answered `429`. One publish may hold at
+most 512 blobs and 64 manifests; an image with 512 took 69.8 s.
 
 **Deleting a signed image** takes several of these writes: one deletes the version, its tags and
 its manifest, and more remove its signatures, SBOMs and other referrers, which go with the last
@@ -734,6 +736,17 @@ one repository completely with `sreg oci gc` (`--dry-run` to see what it would d
 `POST /api/v1/packages/oci/<name>/gc`; it is needed only after a version with a damaged manifest
 was deleted, or after a repository was recovered ([Backups](#9-backups)).
 
+**What to expect of a large repository** (measured with the Worker on local storage, with up to
+10,000 versions in one repository):
+
+- The cron spends at most 300 R2 operations an hour on garbage collection. To decide on the blobs of
+  a deleted version it reads every manifest of the repository, so in a large one they stay for many
+  hourly runs: 34 with 10,000 versions. `sreg oci gc` does the same at once.
+- Retention prunes about 59 versions an hour in total.
+- The panel's page of a repository and `GET /api/v1/packages` are not divided into pages. With 10,000
+  versions the page has 9.1 MB and the listing 4.4 MB. Prefer several repositories, or prune, before
+  one grows that large.
+
 Two structured warnings in the Worker's log (`npx wrangler tail`, or Workers Logs) name a
 repository that needs attention; the panel does not show them:
 
@@ -741,6 +754,26 @@ repository that needs attention; the panel does not show them:
   nothing in this repository is collected. Restore the manifest from a backup or delete the version;
 - `repository_candidates_over_limit`: more than 10,000 objects wait for collection. This settles by
   itself unless collection has stopped.
+
+**Measurements.** One repository on R2 with many small versions, published one after the other on a
+paid Workers plan; medians in milliseconds, as the client saw them:
+
+| Versions | `init`           | uploads          | `commit`         | `tags/list`      | by version       | by `latest`      | by digest        | blob `HEAD`      | `/api/v1/packages` | one package      | state document |
+| -------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ------------------ | ---------------- | -------------- |
+| 1        | 867              | 261              | 1691             | 76               | 184              | 192              | 177              | 117              | 136                | 69               | –              |
+| 100      | 347              | 217              | 1422             | 73               | 198              | 168              | 161              | 109              | 145                | 73               | 25.7 KB        |
+| 500      | 357              | 221              | 1439             | 103              | 197              | 179              | 176              | 113              | 174                | 77               | –              |
+| 1,000    | 356              | 222              | 1471             | 73               | 182              | 175              | 181              | 129              | 194                | 94               | 257 KB         |
+| 10,000   | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_   | _to be measured_ | 2.58 MB        |
+
+The table was measured without a single `429`. The sizes of the state document, which every request
+to the repository reads, were measured on local storage and are the same on R2; with 5,000 versions
+it has 1.29 MB. The row for 10,000 versions is still being measured.
+
+These clients passed the [end-to-end checks](../test/e2e/oci/README.md) on R2, from macOS: docker
+29.8 (containerd image store), skopeo, crane, oras, helm, cosign (legacy signatures, OCI 1.1 and
+bundles) and Kubernetes (kind 0.33) with an `imagePullSecret`. On local storage only: podman 6.2 and
+Docker 25 with both of its image stores.
 
 **Retention of untagged versions.** Publishing only a manual tag (`sreg oci publish image.tar
 acme/api:edge`) creates a version without a name, and when the tag moves on, the old one stays
@@ -1127,8 +1160,9 @@ account (the **Workers plans** page of the dashboard). Paid is also the answer i
 files with extra digests (Maven's SHA-1 and MD5) fail with a CPU-time error on the free plan.
 
 **The OCI module is the exception.** It was tested only on a paid Workers plan and **not on
-Workers Free**. The measured CPU time of a publish `init` with 128 files was 41 ms, above the
-10 ms the free plan allows per request, so expect the OCI module not to work on Workers Free;
+Workers Free**. The free plan allows 10 ms of CPU and 50 subrequests per request; a publish `init`
+with 128 files was measured at 41 ms of CPU, and `commit` needs one R2 request per file. Expect the
+OCI module not to work on Workers Free;
 plan for Workers Paid if you enable `oci` (see
 [Docker and OCI images](#docker-and-oci-images)). The other ecosystems are not affected.
 
@@ -1239,7 +1273,9 @@ elsewhere:
     during the backup is then only unknown to it, not incomplete. (A version deleted during the
     backup has to be deleted again after the restore.)
   - **Do not restore `oci/gc/`**, and delete what is there when you restore into a bucket that
-    was in use.
+    was in use. This matters: a scan of a state document that was rebuilt since is ignored, but one that
+    began before the backup and went on after it is believed. It describes versions as they were
+    later, and collection could delete what the restored versions need.
   - **Keep the objects byte-identical and under the same keys.** A version manifest records
     the exact object of every blob (`oci/blobs/<repository>/sha256/<hex>/<upload id>`), and
     clients verify every blob against its digest. Do not let the tool recompress, transform
@@ -1251,6 +1287,14 @@ elsewhere:
     a checksum, and later ones reuse that copy. Nothing has to be done by hand, but the first
     publish of every image after the restore uploads all of its layers, and until the versions
     from before the restore are deleted those layers are stored twice.
+  - **Damaged bytes are not noticed.** The registry checks only the size of a restored blob. One with
+    wrong bytes is never reused for a new version, but it is served, and clients refuse it by its
+    digest – also for a new version that has a good copy of the same layer. Restore the right bytes,
+    or delete every version from before the restore that contains the layer.
+  - **Run `sreg oci gc` for each repository, a day or more after the last publish in the backup.** The
+    hourly cron finds repositories with garbage by a metadata flag on the state document. A tool that
+    restores only the bytes loses it, and the reindex does not set it again, so the cron would leave
+    old garbage alone until the next change of the repository.
 
   With [retention](#docker-and-oci-images) enabled, check the manual tags before the cron runs: a
   recovered repository (one whose state document was rebuilt by the reindex) has lost them, so
@@ -1439,6 +1483,9 @@ and lists the error of each attempt. Set
 - `413 payload_too_large` when publishing: a file is larger than `MAX_UPLOAD_BYTES`.
 - `docker push` (or `helm push`) fails with `405` and `UNSUPPORTED`: the registry accepts
   images only through `sreg oci publish` (see [Docker and OCI images](#docker-and-oci-images)).
+  What Docker prints depends on its image store: the classic one shows the registry's message
+  ("This registry does not accept pushes; publish with `sreg oci publish`."), the containerd one
+  only `unexpected status from POST request to …/blobs/uploads/: 405 Method Not Allowed`.
 - `docker login` or `docker pull` asks for credentials again and again: the login is the
   project name and the password is the part of the token after the `:`; the credential needs
   the `read` role and an `oci` grant for the repository. A repository or tag outside the
