@@ -17,6 +17,7 @@ import { DIGEST_ALGORITHMS, ECOS, isEco, isManifestFile } from "../adapters/type
 import type { Env } from "../env";
 import { ValidationError } from "./errors";
 import { compareVersions, parseVersion } from "./semver";
+import { beganAfter } from "./upload";
 
 export type StorageEnv = Pick<Env, "R2_BUCKET">;
 
@@ -1306,16 +1307,25 @@ export interface StaleStaging {
 
 /** The upload ids of {@link listStaleUploads}. */
 export async function listStaleStaging(env: StorageEnv, olderThan: Date): Promise<string[]> {
-  return (await listStaleUploads(env, olderThan)).map(({ uploadId }) => uploadId);
+  return (await listStaleUploads(env, olderThan)).stale.map(({ uploadId }) => uploadId);
 }
 
 /**
  * The uploads whose staging prefix is older than `olderThan`, sorted by id: by `createdAt` of
  * `meta.json`, or, when the meta is missing or not JSON, by the newest `uploaded` of the
- * prefix's objects. An upload whose meta body cannot be read is skipped in this run (it is not counted as stale), so
- * that it cannot make the whole cleanup fail; the next run tries it again.
+ * prefix's objects. An upload whose meta body cannot be read is skipped in this run (it is not
+ * counted as stale), so that it cannot make the whole cleanup fail; the next run tries it again.
+ *
+ * Every publish of the last day has a prefix, and each record is an R2 operation, of which an
+ * invocation has a limited number. So uploads whose id tells that they are younger are not looked
+ * at, and of the others only `limit`: first those after the id `after`, then from the beginning.
+ * `last` is the last of them if there are more.
  */
-export async function listStaleUploads(env: StorageEnv, olderThan: Date): Promise<StaleStaging[]> {
+export async function listStaleUploads(
+  env: StorageEnv,
+  olderThan: Date,
+  { limit = Infinity, after }: { limit?: number; after?: string | undefined } = {},
+): Promise<{ stale: StaleStaging[]; last: string | undefined }> {
   const groups = new Map<string, { newest: Date; hasMeta: boolean }>();
   for (const object of await listAll(env, STAGING_PREFIX)) {
     const rest = object.key.slice(STAGING_PREFIX.length);
@@ -1327,8 +1337,13 @@ export async function listStaleUploads(env: StorageEnv, olderThan: Date): Promis
     if (object.key === stagingMetaKey(uploadId)) group.hasMeta = true;
     groups.set(uploadId, group);
   }
+  const old = [...groups].filter(([uploadId]) => !beganAfter(uploadId, olderThan));
+  old.sort(([a], [b]) => (a < b ? -1 : 1));
+  const isNext = ([uploadId]: (typeof old)[number]) => after === undefined || uploadId > after;
+  const inOrder = [...old.filter(isNext), ...old.filter((upload) => !isNext(upload))];
+  const chosen = inOrder.slice(0, limit);
   const stale: StaleStaging[] = [];
-  for (const [uploadId, group] of groups) {
+  for (const [uploadId, group] of chosen) {
     let meta: StagingMeta | null = null;
     if (group.hasMeta) {
       try {
@@ -1341,5 +1356,5 @@ export async function listStaleUploads(env: StorageEnv, olderThan: Date): Promis
     const age = Number.isNaN(created) ? group.newest.getTime() : created;
     if (age < olderThan.getTime()) stale.push({ uploadId, meta });
   }
-  return stale.sort((a, b) => (a.uploadId < b.uploadId ? -1 : 1));
+  return { stale, last: inOrder.length > limit ? chosen.at(-1)?.[0] : undefined };
 }

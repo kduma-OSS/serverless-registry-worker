@@ -22,11 +22,21 @@ export const REPOSITORY_UPLOAD_TTL_SECONDS = 12 * 60 * 60;
 export const UPLOAD_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/** Characters of an upload id that are its time. */
+const TIME_LENGTH = 10;
+
+/** Whether an upload began after a time, by its id alone; `false` for an id of another form. */
+export function beganAfter(uploadId: string, time: Date): boolean {
+  // The time part of ids sorts like the time.
+  const timeOf = (id: string) => id.slice(0, TIME_LENGTH);
+  return UPLOAD_ID_RE.test(uploadId) && timeOf(uploadId) > timeOf(newUploadId(time));
+}
+
 /** A new upload id: a ULID whose time part is `now`. */
 export function newUploadId(now: Date): string {
   let time = Math.max(0, Math.floor(now.getTime()));
   let id = "";
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < TIME_LENGTH; i++) {
     id = CROCKFORD[time % 32] + id;
     time = Math.floor(time / 32);
   }

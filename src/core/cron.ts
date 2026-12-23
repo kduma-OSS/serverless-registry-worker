@@ -68,6 +68,12 @@ export interface CleanupResult {
   prunedVersions: number;
 }
 
+/**
+ * Records of old uploads read per run. After a busy day there can be more of them than an
+ * invocation may do R2 operations.
+ */
+export const STALE_UPLOADS_PER_RUN = 500;
+
 /** Soft limits of R2 operations per run for the recovery of uploads, retention and collection. */
 export const RECOVERY_BUDGET = 300;
 export const RETENTION_BUDGET = 300;
@@ -138,14 +144,21 @@ async function recover(
  * an upload to it are. Such a recovery costs R2 operations, of which `limit` is the budget. One
  * that fails is likely to fail for the other uploads to the repository as well, so these wait for
  * the next run. When the budget is used up, the next run goes on after the last upload tried: a
- * repository that fails every time does not keep the others waiting.
+ * repository that fails every time does not keep the others waiting. The same holds when there are
+ * more than `records` old uploads.
  */
 export async function cleanupStaging(
   env: Pick<CronEnv, "R2_BUCKET">,
   now: Date,
   limit: number = RECOVERY_BUDGET,
+  records: number = STALE_UPLOADS_PER_RUN,
 ): Promise<{ uploads: number; objects: number }> {
-  const stale = await listStaleUploads(env, new Date(now.getTime() - STAGING_MAX_AGE_MS));
+  const { start, store } = await openCursor(env.R2_BUCKET, RECOVERY_CURSOR_KEY);
+  const { stale, last: end } = await listStaleUploads(
+    env,
+    new Date(now.getTime() - STAGING_MAX_AGE_MS),
+    { limit: records, after: start },
+  );
   const { bucket, budget } = budgeted(env.R2_BUCKET, limit);
   const toRepository: { uploadId: string; meta: StagingMeta; adapter: Adapter }[] = [];
   let uploads = 0;
@@ -160,16 +173,9 @@ export async function cleanupStaging(
       toRepository.push({ uploadId, meta, adapter });
     } else await remove(uploadId);
   }
-  if (toRepository.length === 0) return { uploads, objects };
-
-  const { start, store } = await openCursor(env.R2_BUCKET, RECOVERY_CURSOR_KEY);
-  const isNext = ({ uploadId }: { uploadId: string }) => start === undefined || uploadId > start;
   const failed = new Set<string>();
   let last: string | undefined;
-  for (const { uploadId, meta, adapter } of [
-    ...toRepository.filter(isNext),
-    ...toRepository.filter((upload) => !isNext(upload)),
-  ]) {
+  for (const { uploadId, meta, adapter } of toRepository) {
     // What is not recovered now keeps its record and is stale in the next run, too.
     const repository = `${meta.eco}/${meta.name}`;
     if (failed.has(repository)) continue;
@@ -181,7 +187,7 @@ export async function cleanupStaging(
     if (await recover(bucket, adapter, uploadId, meta, now)) await remove(uploadId);
     else failed.add(repository);
   }
-  await store(undefined);
+  await store(end);
   return { uploads, objects };
 }
 

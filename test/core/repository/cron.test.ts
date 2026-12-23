@@ -209,6 +209,32 @@ describe("cleanup of stale uploads to a repository", () => {
     expect(tried).toEqual(["a", "b", "c", "a"]);
   });
 
+  it("reads no record of an upload that is younger, by its id", async () => {
+    const fresh = uploadId("F", 23);
+    await stage(fresh, 23, ROOT);
+    await stage(STALE, 25, ROOT);
+    const { bucket, calls } = recording(env.R2_BUCKET);
+    expect(await recoverUploads({ R2_BUCKET: bucket }, NOW)).toMatchObject({ uploads: 1 });
+    expect(calls).toContain(`get ${stagingMetaKey(STALE)}`);
+    expect(calls).not.toContain(`get ${stagingMetaKey(fresh)}`);
+    expect(await keysOf(env.R2_BUCKET, "_staging/")).toEqual([stagingMetaKey(fresh)]);
+  });
+
+  it("reads a limited number of records in a run, and gets to all of them", async () => {
+    await stuck();
+    // More uploads that cannot be recovered than a run looks at, and all before the other one.
+    for (let i = 0; i < 5; i++) await stage(uploadId(`S${i}`, 30), 30, ROOT);
+    await stage(STALE, 25, ROOT, "acme/other");
+    const { bucket, calls } = recording(env.R2_BUCKET);
+    const removed: number[] = [];
+    for (let run = 0; run < 3; run++) {
+      const { uploads } = await recoverUploads({ R2_BUCKET: bucket }, NOW, RECOVERY_BUDGET, 2);
+      removed.push(uploads);
+    }
+    expect(removed).toEqual([0, 0, 1]);
+    expect(calls.filter((call) => call.startsWith("get _staging/"))).toHaveLength(6);
+  });
+
   it("collects from what a crashed first publish left once the repository exists", async () => {
     await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);
     await env.R2_BUCKET.put(`oci/pkg/acme__api/1.1/${STALE}-P0000001.json`, "{}");
