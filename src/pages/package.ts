@@ -75,7 +75,7 @@ export interface GroupCrumb {
 
 type Version = PackageView["versions"][number];
 
-/** What the viewer may yank, unyank and delete on a package page. */
+/** What the viewer may yank, unyank, delete and deprecate on a package page. */
 export interface PackageActions {
   /** The versions that may be yanked. */
   yank: readonly string[];
@@ -83,6 +83,8 @@ export interface PackageActions {
   unyank: readonly string[];
   /** The versions that may be deleted. */
   delete: readonly string[];
+  /** The versions whose deprecation may be set or removed. */
+  deprecate: readonly string[];
   /** Whether the whole package may be deleted. */
   deletePackage: boolean;
 }
@@ -90,14 +92,22 @@ export interface PackageActions {
 /** An admin may do everything with every version. */
 export function allActions(view: PackageView): PackageActions {
   const versions = view.versions.map((v) => v.version);
-  return { yank: versions, unyank: versions, delete: versions, deletePackage: true };
+  return {
+    yank: versions,
+    unyank: versions,
+    delete: versions,
+    deprecate: versions,
+    deletePackage: true,
+  };
 }
 
 /**
- * The "Actions" cell of one version: "Yank" or "Unyank", and "Delete", right-aligned. A version
- * that is not yanked offers "Yank", a yanked one "Unyank", both in the same slot. Where the
- * viewer may do neither, an invisible placeholder fills the slot, so the dates and "Delete" of
- * every row line up (the slot has a minimum width in `app.css`, as "Unyank" is the wider label).
+ * The "Actions" cell of one version: "Yank" or "Unyank", "Deprecate" or "Undeprecate", and
+ * "Delete", right-aligned. A version that is not yanked offers "Yank", a yanked one "Unyank", both
+ * in the same slot; likewise "Deprecate" and "Undeprecate" share a slot, shown only when the viewer
+ * may deprecate some version of the package. Where the viewer may do neither in a slot, an
+ * invisible placeholder fills it, so the dates and the buttons of every row line up (the slots
+ * have a minimum width in `app.css`, as "Unyank" and "Undeprecate" are the wider labels).
  * Deleting the last version opens the package list.
  */
 function versionActions(
@@ -128,6 +138,34 @@ function versionActions(
           { ariaLabel: `Yank ${label}` },
         )
       : placeholder;
+  // The deprecate slot is there only when the viewer may deprecate some version of the package.
+  const deprecateSlot =
+    actions.deprecate.length === 0
+      ? ""
+      : !actions.deprecate.includes(v.version)
+        ? markup`<span class="button secondary small action-deprecate action-placeholder" aria-hidden="true">Deprecate</span>`
+        : v.deprecated === undefined
+          ? apiButton(
+              "Deprecate",
+              "POST",
+              `${url}/deprecate`,
+              { message: `Deprecate ${label}?` },
+              {
+                style: "secondary small action-deprecate",
+                ariaLabel: `Deprecate ${label}`,
+                prompt: "Message shown to clients that install it:",
+              },
+            )
+          : apiButton(
+              "Undeprecate",
+              "DELETE",
+              `${url}/deprecate`,
+              { message: `Remove the deprecation of ${label}?` },
+              {
+                style: "secondary small action-deprecate",
+                ariaLabel: `Remove the deprecation of ${label}`,
+              },
+            );
   const last = view.versions.length === 1 ? { next: home } : {};
   const remove = actions.delete.includes(v.version)
     ? apiButton(
@@ -138,7 +176,7 @@ function versionActions(
         { style: "danger small", ariaLabel: `Delete ${label}`, ...last },
       )
     : markup`<span class="button danger small action-placeholder" aria-hidden="true">Delete</span>`;
-  return markup`\n<span class="row-actions version-actions" role="group" aria-label="Actions">${yank}${remove}</span>`;
+  return markup`\n<span class="row-actions version-actions" role="group" aria-label="Actions">${yank}${deprecateSlot}${remove}</span>`;
 }
 
 function versionList(
@@ -147,11 +185,15 @@ function versionList(
   canRead: boolean,
   home: string,
 ): SafeHtml {
-  const manage = actions.yank.length > 0 || actions.unyank.length > 0 || actions.delete.length > 0;
+  const manage =
+    actions.yank.length > 0 ||
+    actions.unyank.length > 0 ||
+    actions.delete.length > 0 ||
+    actions.deprecate.length > 0;
   const items = view.versions.map(
     (v) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
-${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}
+${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}${v.deprecated === undefined ? "" : markup`<span class="badge warn" title="${v.deprecated.message}">deprecated</span>`}
 <span class="version-meta"><time datetime="${v.published}">${day(v.published)}</time> · ${plural(v.files.length, "file")}</span>${manage ? versionActions(view, v, actions, home) : ""}
 </li>`,
   );
@@ -256,7 +298,9 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
   const canRead = data.canRead !== false;
   const actions =
     data.actions ??
-    (admin ? allActions(view) : { yank: [], unyank: [], delete: [], deletePackage: false });
+    (admin
+      ? allActions(view)
+      : { yank: [], unyank: [], delete: [], deprecate: [], deletePackage: false });
   const home = homeHref(ctx);
   const reindex = admin
     ? markup`<div class="pkg-header-actions">${apiButton(
@@ -267,10 +311,12 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
       )}</div>`
     : "";
   const top = view.versions[0];
+  // Composer reads a package whose versions are all deprecated as abandoned.
+  const abandoned = view.abandoned === true;
   const latest =
     top === undefined
       ? ""
-      : markup` · latest <span class="version">${top.version}</span>${top.yanked ? markup` <span class="badge warn">yanked</span>` : ""}`;
+      : markup` · latest <span class="version">${top.version}</span>${top.yanked ? markup` <span class="badge warn">yanked</span>` : ""}${abandoned ? markup` <span class="badge warn">abandoned</span>` : ""}`;
   const group =
     admin && data.groups !== undefined
       ? packageGroupSwitcher(data.groups.state, data.groups.key, data.groups.current)

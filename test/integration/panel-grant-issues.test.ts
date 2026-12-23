@@ -119,6 +119,7 @@ async function seed(project = "gi-shop"): Promise<void> {
       publish: [grant("composer", "acme/sdk", "*")],
       yank: [],
       delete: [],
+      deprecate: [],
     },
     migrationIssues: [
       narrowed("read-0", "read", NARROWED_RESULT),

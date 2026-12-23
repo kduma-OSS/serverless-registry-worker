@@ -24,7 +24,7 @@ import {
 /** The value of `grantSyntax` in a container whose grants are in the shared syntax. */
 export const GRANT_SYNTAX = 2;
 
-const ROLES: readonly unknown[] = ["read", "publish", "yank", "delete"];
+const ROLES: readonly unknown[] = ["read", "publish", "yank", "delete", "deprecate"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -84,6 +84,7 @@ export function migrateStoredLists(lists: LegacyGrantLists): MigratedGrants {
       publish: normalize(migrated.grants.publish),
       yank: normalize(migrated.grants.yank),
       delete: normalize(migrated.grants.delete),
+      deprecate: normalize(migrated.grants.deprecate),
     },
     issues: migrated.issues.map((issue) =>
       issue.result === null ? issue : { ...issue, result: normalizeGrant(issue.result) },

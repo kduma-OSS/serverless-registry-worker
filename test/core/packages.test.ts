@@ -547,6 +547,7 @@ describe("markPublicOnly", () => {
         publish: [],
         yank: [],
         delete: [],
+        deprecate: [],
       },
     };
     const list: PackageSummary[] = [
@@ -568,6 +569,7 @@ describe("markPublicOnly", () => {
         publish: [],
         yank: [],
         delete: [],
+        deprecate: [],
       },
     });
     const list: PackageSummary[] = [

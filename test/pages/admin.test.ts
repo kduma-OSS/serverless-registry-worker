@@ -83,6 +83,7 @@ const shop: Credential = {
   publish_grants: [],
   yank_grants: [],
   delete_grants: [],
+  deprecate_grants: [],
   include_public: false,
   group_display: "full",
   migrationIssues: [],
@@ -106,6 +107,7 @@ const root: Credential = {
   publish_grants: [],
   yank_grants: [],
   delete_grants: [],
+  deprecate_grants: [],
   include_public: false,
   group_display: "full",
   migrationIssues: [],
@@ -310,6 +312,7 @@ const publisher: Credential = {
   publish_grants: [{ eco: "composer", package: "acme/*", versions: "*", transitive: true }],
   yank_grants: [],
   delete_grants: [],
+  deprecate_grants: [],
   include_public: false,
   group_display: "full",
 };
@@ -325,6 +328,7 @@ const dual: Credential = {
   publish_grants: [{ eco: "composer", package: "acme/sdk", versions: "*", transitive: true }],
   yank_grants: [],
   delete_grants: [],
+  deprecate_grants: [],
   include_public: false,
   group_display: "full",
 };
@@ -410,7 +414,7 @@ describe("new credential form", () => {
       values: {
         project: "ops",
         roles: ["admin"],
-        grants: { read: [], publish: [], yank: [], delete: [] },
+        grants: { read: [], publish: [], yank: [], delete: [], deprecate: [] },
         scope: [],
         firstSecret: "login",
         totp: true,
@@ -438,6 +442,7 @@ describe("new credential form", () => {
           publish: [{ eco: "npm", package: "@acme/*", versions: "2.*", transitive: false }],
           yank: [],
           delete: [],
+          deprecate: [],
         },
         scope: [],
         firstSecret: "none",
@@ -891,7 +896,7 @@ describe("credential with both roles", () => {
       values: {
         project: "x",
         roles: ["read", "publish"],
-        grants: { read: [], publish: [], yank: [], delete: [] },
+        grants: { read: [], publish: [], yank: [], delete: [], deprecate: [] },
         scope: ["read"],
         firstSecret: "key",
         totp: false,
@@ -1326,7 +1331,7 @@ describe("include public packages", () => {
       values: {
         project: "ci",
         roles: ["publish"],
-        grants: { read: [], publish: [], yank: [], delete: [] },
+        grants: { read: [], publish: [], yank: [], delete: [], deprecate: [] },
         scope: [],
         firstSecret: "none",
         totp: false,

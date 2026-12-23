@@ -207,6 +207,7 @@ describe("migrateLegacyGrants", () => {
       publish: [grant("cargo", ">=1.2.0 <2.0.0", { package: "crate" })],
       yank: [],
       delete: [grant("swift", "1.2.*")],
+      deprecate: [],
     });
     expect(issues).toEqual([
       {
@@ -246,7 +247,7 @@ describe("migrateLegacyGrants", () => {
 
   it("accepts missing roles and is deterministic", () => {
     expect(migrateLegacyGrants({})).toEqual({
-      grants: { read: [], publish: [], yank: [], delete: [] },
+      grants: { read: [], publish: [], yank: [], delete: [], deprecate: [] },
       issues: [],
     });
     expect(migrateLegacyGrants(lists)).toEqual(migrateLegacyGrants(lists));

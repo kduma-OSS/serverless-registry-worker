@@ -679,7 +679,7 @@ describe("fresh one-time codes for publishing", () => {
 
   it("is needed for a yank and a delete like for a publish", async () => {
     const entry = await entryWith(true);
-    for (const purpose of ["yank", "unyank", "delete"] as const) {
+    for (const purpose of ["yank", "unyank", "delete", "deprecate"] as const) {
       const session = { purpose, nonce: "n", exp: 0 };
       expect(needsFreshTotp(session, entry, now / 1000 - 60, now)).toBe(false);
       expect(needsFreshTotp(session, entry, undefined, now)).toBe(true);
@@ -707,7 +707,7 @@ async function makeAdmin(): Promise<Made> {
 }
 
 /** A credential with one role and a login secret, granted `acme/*` for that role. */
-async function makeWith(role: "yank" | "delete", pattern: string): Promise<Made> {
+async function makeWith(role: "yank" | "delete" | "deprecate", pattern: string): Promise<Made> {
   const project = unique(`${role}er`);
   const created = await createCredential(
     env,
@@ -761,6 +761,33 @@ describe("yank and delete logins", () => {
     await expect(
       createLoginSession(env, { purpose: "restore", scopes: [version] }, URL_BASE, NOW),
     ).rejects.toThrow(/`unyank`/);
+  });
+
+  it("accepts the deprecate purpose, with a version and a deprecate role check", async () => {
+    const deprecate = await sessionOf({ purpose: "deprecate", scopes: [version, version] });
+    expect(deprecate.purpose).toBe("deprecate");
+    expect(deprecate.ops).toEqual([{ op: "deprecate", ...version }]);
+    await expect(
+      createLoginSession(
+        env,
+        { purpose: "deprecate", scopes: [{ eco: "composer", package: "acme/lib" }] },
+        URL_BASE,
+        NOW,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      createLoginSession(env, { purpose: "restore", scopes: [version] }, URL_BASE, NOW),
+    ).rejects.toThrow("`pull`, `publish`, `yank`, `unyank`, `delete` or `deprecate`");
+    const deprecator = await makeWith("deprecate", "acme/*");
+    const yanker = await makeWith("yank", "acme/*");
+    expect(approvalProblem(env, deprecate, deprecator.record)).toBeNull();
+    expect(approvalProblem(env, deprecate, yanker.record)).toBe(
+      "This login cannot deprecate: it belongs to a credential that has neither the admin nor the deprecate role.",
+    );
+    const unyank = await sessionOf({ purpose: "unyank", scopes: [version] });
+    expect(approvalProblem(env, unyank, deprecator.record)).toContain(
+      "neither the admin nor the yank",
+    );
   });
 
   it("approves an unyank by the yank role, not by delete alone", async () => {

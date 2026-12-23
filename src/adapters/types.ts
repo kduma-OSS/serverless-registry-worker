@@ -93,6 +93,13 @@ export function isManifestFile(value: unknown): value is ManifestFile {
   );
 }
 
+/** Why a version is deprecated: the warning shown to clients and when it was set. */
+export interface Deprecation {
+  message: string;
+  /** RFC 3339 timestamp. */
+  at: string;
+}
+
 /**
  * Normalised version manifest stored at `<eco>/pkg/<name>/<version>/manifest.json`. It is the
  * only durable data contract: indexes are always rebuilt from manifests.
@@ -109,6 +116,11 @@ export interface Manifest {
   /** `[<source>.]<project>` of the credential that published the version. */
   publishedBy: string;
   yanked: boolean;
+  /**
+   * Set by an admin: the version still works and stays selectable, but clients are warned where
+   * the ecosystem supports it. Independent of `yanked`. Absent when not deprecated.
+   */
+  deprecated?: Deprecation;
   /** Whatever the adapter needs to reproduce the version's entry in the index. */
   native: Record<string, unknown>;
   /**
@@ -395,6 +407,12 @@ export interface Adapter {
   digests?: readonly DigestAlgorithm[];
   /** Rebuilds the index of one package from all its manifests (including yanked ones). */
   buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): IndexFile[];
+  /**
+   * Whether the native index marks the package abandoned because every live version is
+   * deprecated, from all its manifests (including yanked ones), by the same rule as
+   * {@link buildIndex} (Composer). Absent for ecosystems without such a package-level mark.
+   */
+  abandoned?(name: string, manifests: Manifest[]): boolean;
   /** Read routing of the native protocol; `null` when the path is not handled. */
   route(req: Request, url: URL): NativeRoute | null;
   /**

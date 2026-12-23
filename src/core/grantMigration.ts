@@ -104,12 +104,13 @@ export interface LegacyGrantLists {
   publish?: readonly Grant[];
   yank?: readonly Grant[];
   delete?: readonly Grant[];
+  deprecate?: readonly Grant[];
 }
 
 /** The migrated grants of a container and what the admin has to look at. */
 export interface MigratedGrants {
   /** Active grants only (equivalent and narrowed translations). */
-  grants: { read: Grant[]; publish: Grant[]; yank: Grant[]; delete: Grant[] };
+  grants: Record<GrantRole, Grant[]>;
   issues: MigrationIssue[];
 }
 
@@ -126,16 +127,22 @@ function isGrantShaped(value: unknown): value is Grant {
   );
 }
 
-const ROLES: readonly GrantRole[] = ["read", "publish", "yank", "delete"];
+const ROLES: readonly GrantRole[] = ["read", "publish", "yank", "delete", "deprecate"];
 
 /**
- * Translates every grant of the four role lists with the adapter of its ecosystem (enabled or
+ * Translates every grant of the role lists with the adapter of its ecosystem (enabled or
  * not). Equivalent grants become active; narrowed ones become active and are reported;
  * unsupported ones are only reported. Issue ids are `<role>-<index>` with the index in the
- * given list. Deterministic: roles in the order read, publish, yank, delete, grants in order.
+ * given list. Deterministic: roles in the order read, publish, yank, delete, deprecate, grants in order.
  */
 export function migrateLegacyGrants(lists: LegacyGrantLists): MigratedGrants {
-  const grants: MigratedGrants["grants"] = { read: [], publish: [], yank: [], delete: [] };
+  const grants: MigratedGrants["grants"] = {
+    read: [],
+    publish: [],
+    yank: [],
+    delete: [],
+    deprecate: [],
+  };
   const issues: MigrationIssue[] = [];
   for (const role of ROLES) {
     (lists[role] ?? []).forEach((original, index) => {

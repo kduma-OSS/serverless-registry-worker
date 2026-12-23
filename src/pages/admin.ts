@@ -55,13 +55,14 @@ export function apiButton(
   method: string,
   url: string,
   confirm: Confirmation,
-  options: { style?: string; next?: string; ariaLabel?: string } = {},
+  options: { style?: string; next?: string; ariaLabel?: string; prompt?: string } = {},
 ): SafeHtml {
   const typed =
     confirm.typeName === undefined ? "" : markup` data-confirm-name="${confirm.typeName}"`;
   const next = options.next === undefined ? "" : markup` data-api-next="${options.next}"`;
   const aria = options.ariaLabel === undefined ? "" : markup` aria-label="${options.ariaLabel}"`;
-  return markup`<button type="button" class="${options.style ?? "secondary small"}" data-api-method="${method}" data-api-url="${url}" data-confirm="${confirm.message}"${typed}${next}${aria}>${label}</button>`;
+  const ask = options.prompt === undefined ? "" : markup` data-api-prompt="${options.prompt}"`;
+  return markup`<button type="button" class="${options.style ?? "secondary small"}" data-api-method="${method}" data-api-url="${url}" data-confirm="${confirm.message}"${typed}${next}${aria}${ask}>${label}</button>`;
 }
 
 /**
@@ -186,7 +187,7 @@ export function adminPackagesPage(
   };
   const hint = organize
     ? "Check the packages to move, then choose where they go."
-    : "Open a package to yank, unyank or delete its versions.";
+    : "Open a package to yank, unyank, delete or deprecate its versions.";
   const content =
     packages.length === 0
       ? markup`<div class="pkg-empty"><p>${NO_PACKAGES_PUBLISHED}</p></div>`

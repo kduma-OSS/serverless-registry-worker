@@ -69,6 +69,7 @@ describe("packagePage actions", () => {
     yank: ["1.2.0", "1.1.0"],
     unyank: ["1.2.0", "1.1.0"],
     delete: [],
+    deprecate: [],
     deletePackage: false,
   };
 
@@ -89,18 +90,36 @@ describe("packagePage actions", () => {
     const page = packagePage(ctx, {
       view: sdk,
       snippets,
-      actions: { yank: [], unyank: [], delete: ["1.1.0"], deletePackage: false },
+      actions: { yank: [], unyank: [], delete: ["1.1.0"], deprecate: [], deletePackage: false },
     });
     expect(page).not.toContain("/unyank");
     expect(page).not.toContain("/yank");
     expect(page.match(/action-placeholder/g)).toHaveLength(2 + 1);
   });
 
+  it("adds a Deprecate slot only for a viewer who may deprecate, with placeholders", () => {
+    const page = packagePage(ctx, {
+      view: sdk,
+      snippets,
+      actions: { ...all, deprecate: ["1.2.0"] },
+    });
+    expect(page).toContain('aria-label="Deprecate acme/sdk 1.2.0"');
+    expect(page).not.toContain("1.1.0/deprecate");
+    // 1.1.0 keeps the slot with a placeholder; neither version may be deleted.
+    expect(page.match(/action-deprecate action-placeholder/g)).toHaveLength(1);
+    expect(page.match(/class="secondary small action-deprecate"/g)).toHaveLength(1);
+    // Yank or Unyank stays the first slot of the row.
+    expect(page).toMatch(/aria-label="Actions"><button[^>]*\/1\.2\.0\/yank"/);
+    expect(packagePage(ctx, { view: sdk, snippets, actions: all })).not.toContain(
+      "action-deprecate",
+    );
+  });
+
   it("shows Unyank to a viewer who may unyank only", () => {
     const page = packagePage(ctx, {
       view: sdk,
       snippets,
-      actions: { yank: [], unyank: ["1.1.0"], delete: [], deletePackage: false },
+      actions: { yank: [], unyank: ["1.1.0"], delete: [], deprecate: [], deletePackage: false },
     });
     expect(page).toContain("1.1.0/unyank");
     expect(page).not.toContain("/yank");
@@ -128,6 +147,50 @@ describe("packagePage", () => {
     expect(page).toContain(
       '<a class="version" href="/packages/composer/acme%2Fsdk/1.1.0">1.1.0</a>\n<span class="badge warn">yanked</span>\n<span class="version-meta"><time datetime="2026-09-01T08:00:00Z">2026-09-01</time> · 2 files</span>',
     );
+  });
+
+  it("marks deprecated versions and an abandoned package, with the message escaped", () => {
+    const deprecated = { message: 'Moved to "acme/new"', at: "2026-10-29T10:00:00Z" };
+    const view: PackageView = {
+      ...sdk,
+      abandoned: true,
+      versions: [
+        { ...sdk.versions[0], ...(deprecated ? { deprecated } : {}) },
+        ...sdk.versions.slice(1),
+      ] as PackageView["versions"],
+    };
+    const page = packagePage(ctx, { view, snippets });
+    expect(page).toContain(
+      '<span class="badge warn" title="Moved to &quot;acme/new&quot;">deprecated</span>',
+    );
+    expect(page).toContain('<span class="badge warn">abandoned</span>');
+    expect(packagePage(ctx, { view: sdk, snippets })).not.toContain("abandoned");
+  });
+
+  it("offers Deprecate through a prompt and Undeprecate where the actions allow", () => {
+    const deprecated = { message: "x", at: "2026-10-29T10:00:00Z" };
+    const view: PackageView = {
+      ...sdk,
+      versions: [
+        { ...sdk.versions[0], ...(deprecated ? { deprecated } : {}) },
+        ...sdk.versions.slice(1),
+      ] as PackageView["versions"],
+    };
+    const page = packagePage(ctx, {
+      view,
+      snippets,
+      actions: {
+        yank: [],
+        unyank: [],
+        delete: [],
+        deprecate: ["1.2.0", "1.1.0"],
+        deletePackage: false,
+      },
+    });
+    expect(page).toContain("Remove the deprecation of acme/sdk 1.2.0");
+    expect(page).toContain('aria-label="Deprecate acme/sdk 1.1.0"');
+    expect(page).toContain("data-api-prompt=");
+    expect(page).not.toContain("Yank acme/sdk");
   });
 
   it("collapses the dependencies the grant opens and links them", () => {

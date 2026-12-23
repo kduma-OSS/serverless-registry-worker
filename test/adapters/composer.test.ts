@@ -446,6 +446,64 @@ describe("buildIndex", () => {
   });
 });
 
+describe("abandoned", () => {
+  const dep = { message: "Moved", at: "2026-10-29T10:00:00Z" };
+  const deprecated = (m: Manifest): Manifest => ({ ...m, deprecated: dep });
+  /** `abandoned` of every entry `p2` serves, newest first. */
+  const marks = (manifests: Manifest[]) => {
+    const [file] = adapter.buildIndex("acme/x", manifests, { publicUrl: BASE });
+    const body = JSON.parse(file?.body ?? "{}") as { packages: Record<string, unknown[]> };
+    return expand((body.packages["acme/x"] ?? []) as Record<string, unknown>[]).map(
+      (e) => e.abandoned,
+    );
+  };
+
+  it("marks the package when every live version is deprecated, like p2", () => {
+    const all = [deprecated(manifest("1.0.0", {})), deprecated(manifest("1.1.0", {}))];
+    expect(adapter.abandoned?.("acme/x", all)).toBe(true);
+    expect(marks(all)).toEqual([true, true]);
+    const some = [manifest("1.0.0", {}), deprecated(manifest("1.1.0", {}))];
+    expect(adapter.abandoned?.("acme/x", some)).toBe(false);
+    expect(marks(some)).toEqual([undefined, undefined]);
+    expect(adapter.abandoned?.("acme/x", [])).toBe(false);
+  });
+
+  it("ignores yanked versions", () => {
+    const manifests = [manifest("1.0.0", {}, true), deprecated(manifest("1.1.0", {}))];
+    expect(adapter.abandoned?.("acme/x", manifests)).toBe(true);
+    expect(marks(manifests)).toEqual([true]);
+  });
+
+  it("does not mark the package when the newest version says `abandoned: false`", () => {
+    const manifests = [
+      deprecated(manifest("1.0.0", {})),
+      deprecated(manifest("1.1.0", { abandoned: false })),
+    ];
+    expect(adapter.abandoned?.("acme/x", manifests)).toBe(false);
+    expect(marks(manifests)).toEqual([false, undefined]);
+  });
+
+  it("keeps a version's own `abandoned` and still marks the others", () => {
+    // Composer reads the entry of the installed version, so a project locked to 1.0.0 is warned
+    // only when that entry is marked, whatever the newest one names as the replacement.
+    for (const own of ["acme/new", true]) {
+      const manifests = [
+        deprecated(manifest("1.0.0", {})),
+        deprecated(manifest("1.1.0", { abandoned: own })),
+      ];
+      expect(adapter.abandoned?.("acme/x", manifests)).toBe(true);
+      expect(marks(manifests)).toEqual([own, true]);
+    }
+    // An older version's own value does not stop the derived mark of the others.
+    const older = [
+      deprecated(manifest("1.0.0", { abandoned: false })),
+      deprecated(manifest("1.1.0", {})),
+    ];
+    expect(adapter.abandoned?.("acme/x", older)).toBe(true);
+    expect(marks(older)).toEqual([true, false]);
+  });
+});
+
 describe("filterIndex", () => {
   const manifests = ["1.0.0", "1.1.0", "2.0.0"].map((v, i) =>
     manifest(

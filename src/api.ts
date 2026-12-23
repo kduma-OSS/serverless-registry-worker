@@ -12,6 +12,7 @@ import {
   deletePackage,
   updateSecret,
   deleteVersion,
+  deprecate,
   expireSecret,
   listCredentialViews,
   readCredentialView,
@@ -144,9 +145,10 @@ const ok = (body: unknown): ApiResult => ({ status: 200, body });
 const created = (body: unknown): ApiResult => ({ status: 201, body });
 
 const ADMIN: readonly Kind[] = ["admin"];
-const READERS: readonly Kind[] = ["read", "admin", "yank", "delete"];
+const READERS: readonly Kind[] = ["read", "admin", "yank", "delete", "deprecate"];
 const YANKERS: readonly Kind[] = ["admin", "yank"];
 const DELETERS: readonly Kind[] = ["admin", "delete"];
+const DEPRECATORS: readonly Kind[] = ["admin", "deprecate"];
 const PUBLISHERS: readonly Kind[] = ["publish"];
 
 const p = (c: ApiContext, name: string): string => c.params[name] ?? "";
@@ -197,21 +199,22 @@ async function requireRepository(env: Env, id: string): Promise<PublicRepository
 /**
  * The kind a `_:gh.<jwt>` login must resolve to for a route (docs/api.md 2.5): `publish` for the
  * publishing endpoints, `admin` for routes that need the `admin` role alone, the roles of the
- * route for yank, unyank and delete (`admin` or `yank` / `delete`), otherwise `read`.
+ * route for yank, unyank, delete and deprecate (`admin` or `yank` / `delete` / `deprecate`),
+ * otherwise `read`.
  */
 function kindHintFor(auth: ApiRoute["auth"]): KindHint {
   if (auth === "none" || auth === "any") return "read";
   if (auth.includes("publish")) return "publish";
-  if (auth === YANKERS || auth === DELETERS) return auth;
+  if (auth === YANKERS || auth === DELETERS || auth === DEPRECATORS) return auth;
   return auth.length > 0 && auth.every((kind) => kind === "admin") ? "admin" : "read";
 }
 
 /**
- * Throws `403 forbidden` unless the caller's grants allow the yank, unyank or delete: an `admin`
- * may do all of them anywhere, a `yank` (also for unyank) or `delete` credential only what its
- * grants of that role cover now. A login token was approved against the grants of that moment and
- * is checked by the router against its operations, but its credential's current grants decide
- * here too, so narrowing a credential's grants after an approval takes effect.
+ * Throws `403 forbidden` unless the caller's grants allow the yank, unyank, delete or deprecate:
+ * an `admin` may do all of them anywhere, a `yank` (also for unyank), `delete` or `deprecate`
+ * credential only what its current grants of that role cover. This holds for login tokens too (the router also limits
+ * them to their approved operations), so narrowing a credential's grants after an approval takes
+ * effect.
  */
 function requireMayModify(
   c: ApiContext,
@@ -425,6 +428,7 @@ const routes = new Router<ApiRoute>()
           ...(roles.includes("publish") ? { publish: grants.publish } : {}),
           ...(roles.includes("yank") ? { yank: grants.yank } : {}),
           ...(roles.includes("delete") ? { delete: grants.delete } : {}),
+          ...(roles.includes("deprecate") ? { deprecate: grants.deprecate } : {}),
         },
         include_public: roles.includes("read") && includesPublicGrants(c.identity.record),
         ...(scopes === undefined ? {} : { scopes }),
@@ -483,6 +487,46 @@ const routes = new Router<ApiRoute>()
       requireMayModify(c, "unyank", p(c, "eco"), p(c, "name"), p(c, "version"));
       return ok(
         await unyank(c.env, p(c, "eco"), p(c, "name"), p(c, "version"), c.now, c.publicUrl),
+      );
+    },
+  })
+  .add("POST", "/api/v1/packages/:eco/:name/:version/deprecate", {
+    auth: DEPRECATORS,
+    ops: { op: "deprecate", version: true },
+    handler: async (c) => {
+      requireMayModify(c, "deprecate", p(c, "eco"), p(c, "name"), p(c, "version"));
+      const message = c.body.message;
+      if (typeof message !== "string") {
+        throw new ValidationError("invalid_request", "`message` must be a string.");
+      }
+      return ok(
+        await deprecate(
+          c.env,
+          p(c, "eco"),
+          p(c, "name"),
+          p(c, "version"),
+          message,
+          c.now,
+          c.publicUrl,
+        ),
+      );
+    },
+  })
+  .add("DELETE", "/api/v1/packages/:eco/:name/:version/deprecate", {
+    auth: DEPRECATORS,
+    ops: { op: "deprecate", version: true },
+    handler: async (c) => {
+      requireMayModify(c, "deprecate", p(c, "eco"), p(c, "name"), p(c, "version"));
+      return ok(
+        await deprecate(
+          c.env,
+          p(c, "eco"),
+          p(c, "name"),
+          p(c, "version"),
+          null,
+          c.now,
+          c.publicUrl,
+        ),
       );
     },
   })
@@ -604,7 +648,8 @@ async function identify(
 
 /**
  * An admin login token (docs/api.md 2.6) carries the `admin` role but may only perform the yank,
- * unyank and delete operations it was approved for, and `whoami`: every other route answers `403`.
+ * unyank, delete and deprecate operations it was approved for, and `whoami`: every other route
+ * answers `403`.
  */
 function checkOps(
   env: Env,

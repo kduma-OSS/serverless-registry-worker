@@ -31,12 +31,12 @@ function identity(roles: Identity["roles"], includePublic: boolean, grants = REA
   return {
     project: "x",
     roles,
-    grants: { read: grants, publish: [], yank: [], delete: [] },
+    grants: { read: grants, publish: [], yank: [], delete: [], deprecate: [] },
     record: {
       project: "x",
       roles,
       auth: [],
-      grants: { read: grants, publish: [], yank: [], delete: [] },
+      grants: { read: grants, publish: [], yank: [], delete: [], deprecate: [] },
       migrationIssues: [],
       ...(includePublic ? { include_public: true } : {}),
     },
@@ -136,7 +136,7 @@ describe("include_public on credentials", () => {
       project,
       roles: ["read"],
       auth: [],
-      grants: { read: READ, publish: [], yank: [], delete: [] },
+      grants: { read: READ, publish: [], yank: [], delete: [], deprecate: [] },
       include_public: true,
       migrationIssues: [],
     });

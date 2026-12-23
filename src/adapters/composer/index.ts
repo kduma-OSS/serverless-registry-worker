@@ -224,6 +224,29 @@ function p2Key(name: string, dev: boolean): string {
   return indexKey("composer", "p2", vendor, `${pkg}${dev ? "~dev" : ""}.json`);
 }
 
+/** The versions `p2` lists: not yanked, of this package, newest first. */
+function liveVersions(name: string, manifests: Manifest[]): Manifest[] {
+  return manifests
+    .filter((m) => !m.yanked && m.name === name)
+    .sort((a, b) => compareComposerVersions(b.version, a.version));
+}
+
+/**
+ * Whether the registry marks the package abandoned: every live version is deprecated and the
+ * newest one's own composer.json does not say `abandoned: false`. Composer reads `abandoned` from
+ * the entry of the installed version but reports the *package* as abandoned (and `composer audit`
+ * fails on it by default), so a single deprecated version is not marked. `live` is newest first
+ * ({@link liveVersions}).
+ */
+function derivedAbandoned(live: readonly Manifest[]): boolean {
+  const newest = live[0];
+  return (
+    newest !== undefined &&
+    newest.native.abandoned !== false &&
+    live.every((m) => m.deprecated !== undefined)
+  );
+}
+
 /**
  * One expanded metadata entry: `composer.json` plus the fields the registry computes (`name`,
  * `version`, `version_normalized`, `time` and `published-time`, `dist`). `time` and
@@ -232,7 +255,7 @@ function p2Key(name: string, dev: boolean): string {
  * cooldown policy reads `published-time`. Both are omitted when `published` is not a valid
  * timestamp.
  */
-function indexEntry(m: Manifest, publicUrl: string): Json {
+function indexEntry(m: Manifest, publicUrl: string, abandoned = false): Json {
   const entry: Json = {};
   for (const [key, value] of Object.entries(m.native)) {
     if (!COMPUTED_FIELDS.has(key)) entry[key] = value;
@@ -253,6 +276,8 @@ function indexEntry(m: Manifest, publicUrl: string): Json {
     ...(archive === null ? {} : { reference: archive.sha256 }),
     ...(archive?.digests?.sha1 === undefined ? {} : { shasum: archive.digests.sha1 }),
   };
+  // A value the published composer.json sets itself (a replacement package) wins.
+  if (abandoned && entry.abandoned === undefined) entry.abandoned = true;
   return entry;
 }
 
@@ -298,10 +323,9 @@ function parseManifest(input: PublishInit): Manifest {
 }
 
 function buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): IndexFile[] {
-  const entries = manifests
-    .filter((m) => !m.yanked && m.name === name)
-    .sort((a, b) => compareComposerVersions(b.version, a.version))
-    .map((m) => indexEntry(m, ctx.publicUrl));
+  const live = liveVersions(name, manifests);
+  const abandoned = derivedAbandoned(live);
+  const entries = live.map((m) => indexEntry(m, ctx.publicUrl, abandoned));
   return [
     {
       key: p2Key(name, false),
@@ -600,6 +624,7 @@ export const composerAdapter: Adapter = {
   parseManifest,
   fileKey: (m, file) => fileKey("composer", m.name, m.version, file.name),
   buildIndex,
+  abandoned: (name, manifests) => derivedAbandoned(liveVersions(name, manifests)),
   route,
   buildListing,
   rebaseIndex,

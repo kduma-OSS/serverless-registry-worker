@@ -44,9 +44,9 @@ export const POLL_INTERVAL = 2;
 export const PULL_TOKEN_TTL = 60 * 60;
 /** Validity of a publish token. */
 export const PUBLISH_TOKEN_TTL = 15 * 60;
-/** Validity of a yank or delete (admin) token. */
+/** Validity of a yank, unyank, delete or deprecate (admin) token. */
 export const ADMIN_TOKEN_TTL = 15 * 60;
-/** How long a one-time code verification stays good for approving a publish, yank or delete. */
+/** How long a one-time code verification stays good for approving a publish or an admin login. */
 export const TOTP_FRESH_SECONDS = 15 * 60;
 
 /**
@@ -72,11 +72,13 @@ export type LoginEnv = Pick<
 >;
 
 /** The purposes that ask for an admin token limited to named operations. */
-export type AdminPurpose = "yank" | "unyank" | "delete";
+export type AdminPurpose = "yank" | "unyank" | "delete" | "deprecate";
 
-/** Whether a purpose is a yank, an unyank or a delete. */
-export function isAdminPurpose(purpose: LoginSession["purpose"]): purpose is AdminPurpose {
-  return purpose === "yank" || purpose === "unyank" || purpose === "delete";
+/** Whether a purpose is a yank, an unyank, a delete or a deprecate. */
+export function isAdminPurpose(purpose: unknown): purpose is AdminPurpose {
+  return (
+    purpose === "yank" || purpose === "unyank" || purpose === "delete" || purpose === "deprecate"
+  );
 }
 
 /** What a login session asks for. */
@@ -86,7 +88,7 @@ export interface LoginSession {
   eco?: Eco;
   /** For a publish: the operations to approve. */
   scopes?: PublishScope[];
-  /** For a yank, unyank or delete: the operations to approve. */
+  /** For a yank, unyank, delete or deprecate: the operations to approve. */
   ops?: AdminOp[];
   nonce: string;
   /** Expiry, seconds since the epoch. */
@@ -98,8 +100,8 @@ function invalid(message: string): never {
 }
 
 /**
- * A package version, or (`version` absent) a whole package, named by a yank, unyank or delete
- * login.
+ * A package version, or (`version` absent) a whole package, named by a yank, unyank, delete
+ * or deprecate login.
  */
 interface Target {
   eco: Eco;
@@ -115,8 +117,8 @@ function parseScopes(
 }
 
 /**
- * Validates the `scopes` of a login. A publish, a yank and an unyank name an exact `version` in
- * every scope; a delete may leave it out (or send `null`) for the whole package.
+ * Validates the `scopes` of a login. A publish, a yank, an unyank and a deprecate name an exact
+ * `version` in every scope; a delete may leave it out (or send `null`) for the whole package.
  */
 function parseTargets(
   env: Pick<Env, "ECOSYSTEMS" | "MAX_PUBLISH_SCOPES">,
@@ -215,14 +217,14 @@ export async function createLoginSession(
   } else if (purpose === "publish") {
     if (eco !== undefined) invalid("`eco` only applies to a pull login.");
     payload.scopes = parseScopes(env, scopes);
-  } else if (purpose === "yank" || purpose === "unyank" || purpose === "delete") {
+  } else if (isAdminPurpose(purpose)) {
     if (eco !== undefined) invalid("`eco` only applies to a pull login.");
     payload.ops = parseTargets(env, scopes, purpose).map((target): AdminOp => ({
       op: purpose,
       ...target,
     }));
   } else {
-    invalid("`purpose` must be `pull`, `publish`, `yank`, `unyank` or `delete`.");
+    invalid("`purpose` must be `pull`, `publish`, `yank`, `unyank`, `delete` or `deprecate`.");
   }
   const exp = Math.floor(now.getTime() / 1000) + LOGIN_SESSION_TTL;
   const nonce = crypto.randomUUID();
@@ -258,11 +260,7 @@ export async function readLoginSession(
   if (payload === null) return null;
   const { purpose, nonce, exp, eco, scopes, ops } = payload;
   if (
-    (purpose !== "pull" &&
-      purpose !== "publish" &&
-      purpose !== "yank" &&
-      purpose !== "unyank" &&
-      purpose !== "delete") ||
+    (purpose !== "pull" && purpose !== "publish" && !isAdminPurpose(purpose)) ||
     typeof nonce !== "string"
   ) {
     return null;
@@ -274,7 +272,7 @@ export async function readLoginSession(
     if (!Array.isArray(scopes)) return null;
     session.scopes = scopes as PublishScope[];
   }
-  if (purpose === "yank" || purpose === "unyank" || purpose === "delete") {
+  if (isAdminPurpose(purpose)) {
     if (!Array.isArray(ops)) return null;
     session.ops = ops as AdminOp[];
   }
@@ -348,8 +346,9 @@ export function approvalProblem(
 ): string | null {
   // A pull login carries the `read` role and a publish login the `publish` role: the credential
   // must hold it and, when the `login` secret has a scope, the scope must include it. A yank,
-  // unyank or delete login is approved by an `admin` credential, or by one that holds the
-  // `yank` (also for unyank) or `delete` role and whose grants of that role cover every operation.
+  // unyank, delete or deprecate login is approved by an `admin` credential, or by one that holds
+  // the `yank` (also for unyank), `delete` or `deprecate` role and whose grants of that role cover
+  // every operation.
   if (isAdminPurpose(session.purpose)) return adminApprovalProblem(env, session, record, entry);
   const role: Kind = session.purpose === "pull" ? "read" : "publish";
   const verb = role === "read" ? "download" : "publish";
@@ -542,7 +541,7 @@ export type PasswordResult =
 export interface PasswordOptions {
   /**
    * Let a `login` that only has the `admin` role sign in (the panel does, and so does the
-   * approval page of a yank or delete; the approval page of a pull or publish does not,
+   * approval page of a yank, unyank, delete or deprecate; the approval page of a pull or publish does not,
    * because that login token carries `read` or `publish`).
    */
   allowAdmin?: boolean;
@@ -579,7 +578,7 @@ export async function checkPassword(
   if (entry === null) return { ok: false };
   const roles = effectiveRoles(record, entry);
   // A pull or publish login token carries `read` or `publish`: a login with neither (an `admin`,
-  // `yank` or `delete` only login) signs in on those pages no more than it issues such a token.
+  // `yank`, `delete` or `deprecate` only login) signs in on those pages no more than it issues such a token.
   if (options.allowAdmin !== true && !roles.some((role) => role === "read" || role === "publish")) {
     return { ok: false };
   }
@@ -609,8 +608,8 @@ export async function findLogin(
 }
 
 /**
- * Whether approving needs a fresh one-time code: a publish, yank, unyank or delete login with
- * TOTP verified too long ago.
+ * Whether approving needs a fresh one-time code: a publish, yank, unyank, delete or deprecate
+ * login with TOTP verified too long ago.
  */
 export function needsFreshTotp(
   session: LoginSession,
