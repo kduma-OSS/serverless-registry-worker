@@ -2331,8 +2331,9 @@ Role `delete` (with a `delete` grant for the package that covers all versions, `
 indexes and its entry in `_meta/packages.json`. When another package's manifests share the
 storage keys (1.3), only this package's versions are deleted and the shared index files go to
 another package under the keys. Confirmation (typing the name) is the client's responsibility.
-For `oci` the Worker first reads the manifest of every version (one that cannot be read and
-validated stops the delete with `500 internal_error`, and nothing is removed: delete that version
+For `oci` the Worker first checks the manifests of the versions: it reads up to 300 completely
+and looks whether the others exist (one that is missing, or cannot be read and validated, stops
+the delete with `500 internal_error`, and nothing is removed: delete that version
 first, 6.9), then marks the state document as being deleted. From that write on nothing of the
 repository is served and `init` and every change answer `429 rate_limited`. Then the index, the
 blobs and the manifests are removed, and last the state document is reset to an empty one; it is

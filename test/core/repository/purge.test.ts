@@ -93,6 +93,24 @@ describe("a purge", () => {
     expect(await keysOf(bucket)).toEqual(REST);
   });
 
+  it("reads a limited number of manifests, and of the others only looks whether they exist", async () => {
+    const store = await repository();
+    await publish(store, "1.2", uploadId("C", 48), [ROOT_1]);
+    const { bucket, calls } = recording(store);
+    const begin = (limit: number) => beginPurge(context(bucket), limit);
+    const [last = ""] = await keysOf(store, "oci/pkg/acme__api/1.2/");
+    const text = await ((await store.get(last)) as R2ObjectBody).text();
+    await store.delete(last);
+    await expect(begin(1)).rejects.toMatchObject({
+      message: expect.stringContaining("The manifest of 1.2 is missing or damaged") as string,
+    });
+    await store.put(last, text);
+    calls.length = 0;
+    expect(await begin(1)).toEqual(["1.0", "1.1", "1.2"]);
+    expect(calls.filter((call) => call.startsWith("get oci/pkg/"))).toHaveLength(1);
+    expect(calls.filter((call) => call.startsWith("list "))).toEqual(["list oci/pkg/acme__api/"]);
+  });
+
   it("validates a version published meanwhile, and only that", async () => {
     const store = await repository();
     let raced = false;
