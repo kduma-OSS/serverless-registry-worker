@@ -5,8 +5,16 @@
  * (yanked included); grants, labels, `latest` and yanked versions are applied when serving.
  */
 
+import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
-import { isPrerelease, isValidRange, parseVersion, satisfies } from "../../core/semver";
+import {
+  compareVersions as compareSemver,
+  isPrerelease,
+  isValidRange,
+  parseVersion,
+  prereleaseInfo,
+  satisfies,
+} from "../../core/semver";
 import { compareVersionStrings, encodePackageName, fileKey, indexKey } from "../../core/storage";
 import type {
   Adapter,
@@ -23,7 +31,7 @@ import type {
   PublishInit,
   Snippet,
 } from "../types";
-import { PUBLIC_PREFIX, rebaseFields } from "../types";
+import { isReadMethod, PUBLIC_PREFIX, rebaseFields } from "../types";
 
 type Json = Record<string, unknown>;
 
@@ -426,7 +434,7 @@ function downloadRoute(url: URL, name: string, version: string): ArchiveRoute | 
 }
 
 function route(req: Request, url: URL): NativeRoute | null {
-  if (req.method !== "GET") return null;
+  if (!isReadMethod(req.method)) return null;
   const path = url.pathname;
   if (path === "/generic" || path === PREFIX) return { kind: "listing" };
   if (!path.startsWith(PREFIX)) return null;
@@ -675,5 +683,13 @@ export const genericAdapter: Adapter = {
   validateRange: (constraint) => isValidRange(constraint, "npm"),
   validateVersion: validateGenericVersion,
   compareVersions: compareVersionStrings,
+  isPrerelease,
+  prereleaseInfo,
+  compareGrantVersions: (a, b) => compareSemver(a, b),
+  translateLegacyVersions: (constraint) =>
+    translateSemverRange(constraint, "npm", {
+      eco: "generic",
+      validateVersion: validateGenericVersion,
+    }),
   dependencies: () => [],
 };

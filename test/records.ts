@@ -25,7 +25,7 @@ export function recordOf(
   auth: AuthRecordEntry[] = [],
   grants: Grant[] = [],
 ): CredentialRecord {
-  return { project, roles: [kind], auth, grants: roleGrants(kind, grants) };
+  return { project, roles: [kind], auth, grants: roleGrants(kind, grants), migrationIssues: [] };
 }
 
 /** The identity of a caller holding one role, as `authenticate` builds it. */

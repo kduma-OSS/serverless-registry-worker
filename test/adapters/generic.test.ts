@@ -46,13 +46,18 @@ function file(name: string, labels: Record<string, string> = {}): ManifestFile {
   return { name, size: 10, sha256: SHA, labels };
 }
 
-function manifest(version: string, files: ManifestFile[], yanked = false): Manifest {
+function manifest(
+  version: string,
+  files: ManifestFile[],
+  yanked = false,
+  published = "2026-10-28T11:02:00Z",
+): Manifest {
   return {
     eco: "generic",
     name: NAME,
     version,
     files,
-    published: "2026-10-28T11:02:00Z",
+    published,
     publishedBy: "ci-acme",
     yanked,
     native: { notes: `v${version}` },
@@ -410,6 +415,62 @@ describe("filterIndex", () => {
   });
 });
 
+describe("publication times (cooldown clients)", () => {
+  const stamps: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.4.0": "2026-01-02T23:59:59Z",
+    "1.5.0": "2026-09-17T12:00:01Z",
+    "2.0.0-beta.1": "2026-06-30T00:00:00Z",
+  };
+  const feed = (): StoredFeed => {
+    const [index] = adapter.buildIndex(
+      NAME,
+      Object.entries(stamps).map(([v, at]) => manifest(v, [file("a.txt")], v === "1.5.0", at)),
+      { publicUrl: BASE },
+    );
+    return JSON.parse(index?.body ?? "") as StoredFeed;
+  };
+  const route = (selector?: IndexSelector) =>
+    ({ kind: "index", key: genericIndexKey(NAME), name: NAME, selector }) as const;
+  interface Doc {
+    versions: Record<string, { published: string }>;
+  }
+
+  it("stores published exactly equal to manifest.published for every version", () => {
+    const stored = feed();
+    for (const [version, at] of Object.entries(stamps)) {
+      expect(stored.versions[version]?.published).toBe(at);
+    }
+  });
+
+  it("keeps published of the visible versions unchanged when filterIndex hides others", () => {
+    const hidden = new Set(["1.0.0", "2.0.0-beta.1"]);
+    const doc = adapter.filterIndex(feed(), (_n, v) => !hidden.has(v), route()) as Doc;
+    expect(Object.keys(doc.versions)).toEqual(["1.4.0"]);
+    expect(doc.versions["1.4.0"]?.published).toBe(stamps["1.4.0"]);
+    const one = adapter.filterIndex(feed(), (_n, v) => v === "1.0.0", route({ version: "1.0.0" }));
+    expect(one).toMatchObject({ version: "1.0.0", published: stamps["1.0.0"] });
+  });
+
+  it("keeps the published time of a yanked version, visible only with include=yanked", () => {
+    expect(feed().versions["1.5.0"]).toMatchObject({ yanked: true, published: stamps["1.5.0"] });
+    const plain = adapter.filterIndex(feed(), everything, route()) as Doc;
+    expect(plain.versions["1.5.0"]).toBeUndefined();
+    const withYanked = adapter.filterIndex(
+      feed(),
+      everything,
+      route({ includeYanked: true }),
+    ) as Doc;
+    expect(withYanked.versions["1.5.0"]?.published).toBe(stamps["1.5.0"]);
+    const one = adapter.filterIndex(
+      feed(),
+      everything,
+      route({ version: "1.5.0", includeYanked: true }),
+    );
+    expect(one).toMatchObject({ yanked: true, published: stamps["1.5.0"] });
+  });
+});
+
 describe("route", () => {
   const key = "generic/index/acme__plugin-foo.json";
 
@@ -524,7 +585,6 @@ describe("route", () => {
       expect(get(path)).toBeNull();
     }
     expect(get("/generic/acme-tool", "POST")).toBeNull();
-    expect(get("/generic/acme-tool", "HEAD")).toBeNull();
   });
 
   it("rejects invalid query parameters", () => {

@@ -43,7 +43,7 @@ beforeAll(async () => {
   readerCookie = `sreg_session=${await createSession(env, "deps-reader")}`;
   await setPublicGrants(admin, [
     { eco: "composer", package: "acme/app" },
-    { eco: "composer", package: "acme/core", versions: "^1.0", dependency: true },
+    { eco: "composer", package: "acme/core", versions: "1.*", dependency: true },
   ]);
 });
 

@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { createCredential, expireSecret } from "../../src/core/admin";
+import { createCredential, expireSecret, updateGrants } from "../../src/core/admin";
 import { handlePanel } from "../../src/panel";
 import { totpCode, totpStep } from "../../src/core/totp";
 import { VERSION } from "../../src/version";
@@ -145,7 +145,7 @@ describe("browser login for downloads", () => {
     expect(
       (await call("POST", "/api/v1/publish/init", { token: issued.token, body: {} })).status,
     ).toBe(403);
-    expect((await call("GET", "/api/v1/credentials", { token: issued.token })).status).toBe(403);
+    expect((await call("GET", "/api/v2/credentials", { token: issued.token })).status).toBe(403);
   });
 
   it("offers the extended validity and uses it when ticked", async () => {
@@ -209,7 +209,7 @@ describe("browser login for downloads", () => {
     expect((await call("GET", "/api/v1/whoami", { token: issued.token })).status).toBe(200);
 
     const credential = await (
-      await call("GET", `/api/v1/credentials/${who.project}`, {
+      await call("GET", `/api/v2/credentials/${who.project}`, {
         token: await adminToken(),
       })
     ).json<{ auth: { id: string }[] }>();
@@ -638,11 +638,11 @@ describe("browser login for yank and delete", () => {
       ["GET", "/api/v1/packages"],
       ["GET", "/api/v1/packages/composer/acme%2Fsome"],
       ["POST", "/api/v1/packages/composer/acme%2Fsome/reindex"],
-      ["GET", "/api/v1/credentials"],
-      ["POST", "/api/v1/credentials", { project: "x", kind: "read" }],
-      ["GET", "/api/v1/credentials/anyone"],
-      ["PATCH", "/api/v1/credentials/anyone", { grants: [] }],
-      ["DELETE", "/api/v1/credentials/anyone"],
+      ["GET", "/api/v2/credentials"],
+      ["POST", "/api/v2/credentials", { project: "x", kind: "read" }],
+      ["GET", "/api/v2/credentials/anyone"],
+      ["PATCH", "/api/v2/credentials/anyone", { grants: [] }],
+      ["DELETE", "/api/v2/credentials/anyone"],
       ["POST", "/api/v1/credentials/anyone/secrets", { type: "key" }],
       ["PATCH", "/api/v1/credentials/anyone/secrets/abcdef123456", { description: "x" }],
       ["DELETE", "/api/v1/credentials/anyone/secrets/abcdef123456"],
@@ -748,10 +748,51 @@ describe("browser login for yank and delete", () => {
     const issued = await issueAdminToken("yank", [target("acme/lib", "1.0.0")], who);
     expect((await call("GET", "/api/v1/whoami", { token: issued.token })).status).toBe(200);
     const record = await (
-      await call("GET", `/api/v1/credentials/${who.project}`, { token: await adminToken() })
+      await call("GET", `/api/v2/credentials/${who.project}`, { token: await adminToken() })
     ).json<{ auth: { id: string }[] }>();
     await expireSecret(env, who.project, record.auth[0]?.id ?? "", {}, new Date());
     expect((await call("GET", "/api/v1/whoami", { token: issued.token })).status).toBe(401);
+  });
+});
+
+describe("a yank approved by a login token", () => {
+  const target = (version: string) => ({ eco: "composer", package: "acme/narrow", version });
+
+  it("is refused once the credential's yank grants were narrowed after the approval", async () => {
+    const token = await publisherToken();
+    for (const v of ["1.0.0", "1.1.0", "2.0.0"]) {
+      expect((await publishComposer(token, "acme/narrow", v)).status).toBe(201);
+    }
+    const project = unique("yanker");
+    await createCredential(
+      env,
+      {
+        project,
+        roles: ["yank"],
+        yank_grants: [{ eco: "composer", package: "acme/*", versions: "1.*" }],
+        secret: { type: "login", password: PASSWORD },
+      },
+      new Date(),
+    );
+    const issued = await issueAdminToken("yank", [target("1.0.0"), target("1.1.0")], { project });
+    const yank = (version: string) =>
+      call("POST", `/api/v1/packages/composer/acme%2Fnarrow/${version}/yank`, {
+        token: issued.token,
+      });
+    // While the grant covers it, the approved yank works.
+    expect((await yank("1.0.0")).status).toBe(200);
+    // The grant is narrowed to another range: the token no longer carries the right.
+    await updateGrants(env, project, {
+      yank_grants: [{ eco: "composer", package: "acme/*", versions: "2.*" }],
+    });
+    const refused = await yank("1.1.0");
+    expect(refused.status).toBe(403);
+    expect((await refused.json<ErrorBody>()).message).toContain("yank grants do not cover");
+    expect(await packageVersions(await adminToken(), "acme/narrow")).toEqual({
+      "1.0.0": true,
+      "1.1.0": false,
+      "2.0.0": false,
+    });
   });
 });
 

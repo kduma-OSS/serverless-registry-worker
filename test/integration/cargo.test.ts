@@ -1,7 +1,15 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { stagingKey } from "../../src/core/storage";
-import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
+import { manifestKey, readManifest, stagingKey } from "../../src/core/storage";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  sha256Hex,
+  type ErrorBody,
+  type InitResult,
+} from "./helpers";
 
 type Json = Record<string, unknown>;
 
@@ -72,6 +80,12 @@ async function indexLines(path: string, token: string): Promise<Json[]> {
     .map((line) => JSON.parse(line) as Json);
 }
 
+async function storedManifest(name: string, version: string) {
+  const m = await readManifest(env, "cargo", name, version);
+  expect(m, manifestKey("cargo", name, version)).not.toBeNull();
+  return m as NonNullable<typeof m>;
+}
+
 async function versions(path: string, token: string): Promise<[unknown, unknown][]> {
   return (await indexLines(path, token)).map((l) => [l.vers, l.yanked]);
 }
@@ -84,7 +98,7 @@ beforeAll(async () => {
   admin = await credential("cargo-admin", "admin");
   ci = await credential("cargo-ci", "publish", [{ eco: "cargo", package: "*", versions: "*" }]);
   reader = await credential("cargo-reader", "read", [
-    { eco: "cargo", package: "acme-core", versions: ">=1.4, <2" },
+    { eco: "cargo", package: "acme-core", versions: ">=1.4.0 <2.0.0" },
   ]);
   const published: [string, string, Json][] = [
     ["acme-core", "1.0.0", {}],
@@ -141,6 +155,17 @@ describe("cargo publishing through the API", () => {
 });
 
 describe("cargo native reads", () => {
+  it.each([
+    ["/cargo/index/config.json", 200],
+    ["/cargo/index/ac/me/acme-core", 200],
+    ["/cargo/api/v1/crates/acme-core", 200],
+    ["/cargo/dl/acme-core/1.4.0", 302],
+    ["/cargo/dl/acme-core/2.0.0", 404],
+  ] as const)("matches GET for HEAD %s with a raw cargo token", async (path, status) => {
+    const head = await expectHeadParity(path, { headers: { authorization: reader } });
+    expect(head.status).toBe(status);
+  });
+
   it("serves config.json with the public URL to authenticated callers only", async () => {
     const res = await call("GET", "/cargo/index/config.json", { token: reader });
     expect(res.status).toBe(200);
@@ -178,6 +203,7 @@ describe("cargo native reads", () => {
   it("serves complete index lines with the computed fields", async () => {
     const lines = await indexLines("ac/me/acme-core", admin);
     const sha = await sha256Hex(crateBytes("acme-core", "1.5.0"));
+    const published = (await storedManifest("acme-core", "1.5.0")).published;
     expect(lines[2]).toEqual({
       name: "acme-core",
       vers: "1.5.0",
@@ -187,8 +213,20 @@ describe("cargo native reads", () => {
       features2: { json: ["dep:serde_json"] },
       yanked: false,
       rust_version: "1.75",
+      pubtime: published,
       v: 2,
     });
+  });
+
+  it("writes the stored publication time as pubtime on every line", async () => {
+    const lines = await indexLines("ac/me/acme-core", admin);
+    expect(lines).toHaveLength(4);
+    for (const line of lines) {
+      const stored = await storedManifest("acme-core", String(line.vers));
+      expect(stored.published).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+      expect(line.pubtime).toBe(stored.published);
+      expect(Object.keys(line).slice(-2)).toEqual(["pubtime", "v"]);
+    }
   });
 
   it("filters index files by the version requirement of the grant", async () => {
@@ -255,6 +293,19 @@ describe("cargo administration", () => {
     expect(await download("acme-yanked", "1.1.0", admin)).toBe(302);
     const api = await call("GET", "/cargo/api/v1/crates/acme-yanked", { token: admin });
     expect(await api.json()).toMatchObject({ crate: { max_version: "1.0.0" } });
+  });
+
+  it("keeps pubtime on a yanked version after a reindex", async () => {
+    await publishCargo(ci, "acme-pubtime", "1.0.0");
+    await publishCargo(ci, "acme-pubtime", "1.1.0");
+    const before = await indexLines("ac/me/acme-pubtime", admin);
+    const base = "/api/v1/packages/cargo/acme-pubtime";
+    expect((await call("POST", `${base}/1.1.0/yank`, { token: admin })).status).toBe(200);
+    expect((await call("POST", `${base}/reindex`, { token: admin })).status).toBe(200);
+    const after = await indexLines("ac/me/acme-pubtime", admin);
+    expect(after[1]).toEqual({ ...before[1], yanked: true });
+    expect(after[1]?.pubtime).toBe((await storedManifest("acme-pubtime", "1.1.0")).published);
+    expect(after[0]).toEqual(before[0]);
   });
 
   it("marks the version as not yanked again after an unyank", async () => {

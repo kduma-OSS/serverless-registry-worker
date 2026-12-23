@@ -116,7 +116,18 @@
   function showError(form, message) {
     const error = form ? form.querySelector("[data-form-error]") : null;
     if (!error) return alert(message);
-    error.textContent = message;
+    // Text between backticks becomes a <code> element (DOM nodes only).
+    error.textContent = "";
+    const parts = String(message).split(/(`[^`]+`)/);
+    parts.forEach(function (part) {
+      if (part.length > 2 && part[0] === "`" && part[part.length - 1] === "`") {
+        const code = document.createElement("code");
+        code.textContent = part.slice(1, -1);
+        error.appendChild(code);
+      } else if (part !== "") {
+        error.appendChild(document.createTextNode(part));
+      }
+    });
     error.hidden = false;
   }
 
@@ -165,15 +176,17 @@
     grants: function (form) {
       const body = {};
       body[form.getAttribute("data-grants-field") || "grants"] = grants(form);
-      // The read grants carry the "Include public packages" switch.
+      // The read grants carry the "Include public packages" switch and the group display.
       const includePublic = form.querySelector('input[name="include_public"]');
       if (includePublic) body.include_public = includePublic.checked;
+      const display = checked(form, "group_display");
+      if (display !== "") body.group_display = display;
       return body;
     },
     roles: function (form) {
       return { roles: rolesOf(form) };
     },
-    // A public registry's name and hosts, separated by spaces or commas.
+    // A public registry's name, its hosts (separated by spaces or commas) and group display.
     repository: function (form) {
       return {
         name: value(form, "name"),
@@ -182,7 +195,12 @@
           .filter(function (host) {
             return host !== "";
           }),
+        group_display: checked(form, "group_display"),
       };
+    },
+    // How much of the package groups the default public registry shows.
+    display: function (form) {
+      return { group_display: checked(form, "group_display") };
     },
     expire: function (form) {
       const expires = value(form, "expires");
@@ -202,7 +220,11 @@
     if (error) error.hidden = true;
     if (!confirmed(form)) return;
     const build = BODIES[form.getAttribute("data-api-form")];
-    const button = form.querySelector('[type="submit"]');
+    // The form's own button: `form.elements` leaves out buttons of other forms that sit inside
+    // it (the "Mark as reviewed" buttons name their form with `form=`).
+    const button = Array.prototype.find.call(form.elements, function (element) {
+      return element.type === "submit";
+    });
     if (button) button.disabled = true;
     api(
       form.getAttribute("data-api-method"),
@@ -263,6 +285,39 @@
       input.setCustomValidity("");
     });
   }
+
+  // --- Add to public: the warning for the versions the ticked proposals leave out. -------
+  // Every proposal box lists the missing versions it covers (`data-covers`, worked out by the
+  // server); this only subtracts, it knows nothing of the syntax. The server checks the
+  // proposals again when the form is sent.
+  function updateSelectionWarning(form) {
+    const warning = form.querySelector("[data-selection-warning]");
+    if (!warning) return;
+    const covers = function (box) {
+      return (box.getAttribute("data-covers") || "").split(" ").filter(Boolean);
+    };
+    const boxes = Array.prototype.slice.call(form.querySelectorAll('input[name="versions"]'));
+    const reachable = {};
+    const chosen = {};
+    boxes.forEach(function (box) {
+      covers(box).forEach(function (version) {
+        reachable[version] = true;
+        if (box.checked) chosen[version] = true;
+      });
+    });
+    const left = (form.getAttribute("data-missing") || "").split(" ").filter(function (version) {
+      return version && reachable[version] && !chosen[version];
+    });
+    const list = warning.querySelector("[data-selection-list]");
+    if (list) list.textContent = left.join(", ");
+    warning.hidden = left.length === 0;
+  }
+
+  document.addEventListener("change", function (event) {
+    const target = event.target instanceof Element ? event.target : null;
+    const form = target ? target.closest("[data-add-proposals]") : null;
+    if (form) updateSelectionWarning(form);
+  });
 
   // --- Credential forms: grant rows, the kind, the secret type, "Look up". ---------------
   let grantKeys = 0;
@@ -651,7 +706,7 @@
 // The group and the groups above it are opened, however they are collapsed, and scrolled to.
 (function () {
   const page = document.body.getAttribute("data-page");
-  if (page !== "packages") return;
+  if (page !== "packages" && page !== "site") return;
 
   function openTarget() {
     const id = window.location.hash.slice(1);

@@ -9,6 +9,7 @@ import {
   allowedFor,
   allowsVersion,
   closureCacheUrl,
+  closureGrantsHash,
   computeClosure,
   walkDependencies,
   type Closure,
@@ -22,6 +23,7 @@ import {
   setVersionDeps,
   writeManifest,
 } from "../../src/core/storage";
+import { SCHEMA_VERSION } from "../../src/version";
 import { identityOf } from "../records";
 
 let counter = 0;
@@ -127,7 +129,7 @@ describe("computeClosure", () => {
       ["2.0.0", { [`${v}/b`]: "^2.0" }],
     ]);
     await seed(`${v}/b`, [["1.0.0"], ["2.0.0"]]);
-    const reader = identity(unique("closure-"), [grant(`${v}/a`, "^2.0")]);
+    const reader = identity(unique("closure-"), [grant(`${v}/a`, "2.*")]);
     expect(plain(await closureOf(reader))).toEqual({ [`${v}/b`]: ["2.0.0"] });
   });
 
@@ -245,7 +247,7 @@ describe("closure cache", () => {
     const reader = identity(project, [grant(`${v}/a`)]);
     const cache = new MemoryCache();
     await closureOf(reader, cache);
-    const url = closureCacheUrl("composer", project);
+    const url = closureCacheUrl("composer", project, await closureGrantsHash(reader, "composer"));
     expect([...cache.entries.keys()]).toEqual([url]);
     const entry = cache.entries.get(url);
     expect(entry?.headers.get("cache-control")).toBe(`max-age=${CLOSURE_TTL_SECONDS}`);
@@ -277,22 +279,60 @@ describe("closure cache", () => {
     ]);
   });
 
-  it("keys the cache by ecosystem and credential", () => {
-    expect(closureCacheUrl("composer", "acme-shop")).toBe(
-      "https://cache.internal/closure/composer/acme-shop",
+  it("keys the cache by schema version, ecosystem, credential and grants", () => {
+    const hash = "0123456789abcdef0123456789abcdef";
+    expect(closureCacheUrl("composer", "acme-shop", hash)).toBe(
+      `https://cache.internal/closure/v${SCHEMA_VERSION}/composer/acme-shop/${hash}`,
     );
-    expect(closureCacheUrl("npm", "src.team a")).toBe(
-      "https://cache.internal/closure/npm/src.team%20a",
+    expect(closureCacheUrl("npm", "src.team a", hash)).toBe(
+      `https://cache.internal/closure/v${SCHEMA_VERSION}/npm/src.team%20a/${hash}`,
     );
+  });
+
+  it("hashes the transitive read grants of the ecosystem that are actually used", async () => {
+    const base = identity("h", [grant("acme/a"), grant("acme/b", "1.*")]);
+    const hash = await closureGrantsHash(base, "composer");
+    expect(hash).toMatch(/^[0-9a-f]{32}$/);
+    // Order, repeats, other ecosystems, non-transitive grants and other roles do not matter.
+    const noise = identity("other-project", [
+      grant("acme/b", "1.*"),
+      grant("acme/a"),
+      grant("acme/a"),
+      grant("acme/off", "*", false),
+      { eco: "npm", package: "acme-x", versions: "*" },
+    ]);
+    expect(await closureGrantsHash(noise, "composer")).toBe(hash);
+    // A changed expression, package or an added transitive grant does.
+    for (const grants of [
+      [grant("acme/a"), grant("acme/b", "1.2.*")],
+      [grant("acme/a"), grant("acme/c", "1.*")],
+      [grant("acme/a"), grant("acme/b", "1.*"), grant("acme/z")],
+    ]) {
+      expect(await closureGrantsHash(identity("h", grants), "composer")).not.toBe(hash);
+    }
+    expect(await closureGrantsHash(identity("h", [grant("acme/a")]), "npm")).not.toBe(hash);
+  });
+
+  it("does not serve a closure cached for other grants", async () => {
+    const v = await chain();
+    const project = unique("regrant-");
+    const cache = new MemoryCache();
+    const before = identity(project, [grant(`${v}/a`)]);
+    expect(Object.keys(plain(await closureOf(before, cache)))).toEqual([`${v}/b`, `${v}/c`]);
+    // The same credential after its grant was narrowed to a version `a` does not have.
+    const after = identity(project, [grant(`${v}/a`, "2.*")]);
+    expect(plain(await closureOf(after, cache))).toEqual({});
+    // Each set of grants has its own entry.
+    expect(cache.entries.size).toBe(2);
   });
 
   it("recomputes when the cached value is malformed or the cache fails", async () => {
     const v = await chain();
     const project = unique("broken-");
     const cache = new MemoryCache();
-    const url = closureCacheUrl("composer", project);
-    cache.entries.set(url, { body: JSON.stringify({ packages: [] }), headers: new Headers() });
     const reader = identity(project, [grant(`${v}/a`)]);
+    const url = closureCacheUrl("composer", project, await closureGrantsHash(reader, "composer"));
+    cache.entries.set(url, { body: JSON.stringify({ packages: [] }), headers: new Headers() });
     const expected = { [`${v}/b`]: ["1.1.0", "1.4.0"], [`${v}/c`]: ["0.1.0"] };
     expect(plain(await closureOf(reader, cache))).toEqual(expected);
     cache.entries.set(url, { body: "not json", headers: new Headers() });
@@ -310,11 +350,12 @@ describe("closure cache", () => {
     const project = unique("default-");
     const reader = identity(project, [grant(`${v}/a`)]);
     await computeClosure(env, reader, "composer", adapter);
-    const cached = await caches.default.match(closureCacheUrl("composer", project));
+    const url = closureCacheUrl("composer", project, await closureGrantsHash(reader, "composer"));
+    const cached = await caches.default.match(url);
     expect(await cached?.json()).toEqual({
       packages: { [`${v}/b`]: ["1.1.0", "1.4.0"], [`${v}/c`]: ["0.1.0"] },
     });
-    await caches.default.delete(closureCacheUrl("composer", project));
+    await caches.default.delete(url);
   });
 });
 
@@ -323,7 +364,7 @@ describe("allowedFor", () => {
     const v = await chain();
     const allowed = await allowedFor(
       env,
-      identity(unique("allowed-"), [grant(`${v}/a`), grant(`${v}/b`, "^2.0", false)]),
+      identity(unique("allowed-"), [grant(`${v}/a`), grant(`${v}/b`, "2.*", false)]),
       "composer",
       adapter,
       { cache: new MemoryCache() },

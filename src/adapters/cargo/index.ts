@@ -5,11 +5,22 @@
  * renders the cargo configuration snippets.
  */
 
+import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
-import { compareVersions, isValidRange, parseVersion, satisfies } from "../../core/semver";
+import {
+  compareVersions,
+  isPrerelease,
+  isValidRange,
+  parseVersion,
+  prereleaseInfo,
+  satisfies,
+} from "../../core/semver";
 import { fileKey, indexKey } from "../../core/storage";
+import { publicationTime, rfc3339 } from "../../core/time";
+import { listOf, uniqueSorted } from "../warning";
 import {
   archiveFileOf,
+  isReadMethod,
   PUBLIC_PREFIX,
   type Adapter,
   type Dependency,
@@ -208,7 +219,12 @@ function parseManifest(input: PublishInit): Manifest {
   };
 }
 
-/** The sparse index line of a version: the stored fields plus `cksum`, `yanked` and `v: 2`. */
+/**
+ * The sparse index line of a version: the stored fields plus `cksum`, `yanked`, `pubtime` and
+ * `v: 2`. `pubtime` is the registry's publication time (`manifest.published`) as
+ * `yyyy-mm-ddThh:mm:ssZ`, the only form cargo parses; it is kept on yanked lines and omitted when
+ * the stored time is not a valid timestamp.
+ */
 function indexLine(m: Manifest): Json {
   const n = m.native;
   const line: Json = {
@@ -222,6 +238,8 @@ function indexLine(m: Manifest): Json {
   line.yanked = m.yanked;
   if (n.links !== undefined) line.links = n.links;
   if (n.rust_version !== undefined) line.rust_version = n.rust_version;
+  const published = publicationTime(m.published);
+  if (published !== null) line.pubtime = rfc3339(published);
   line.v = 2;
   return line;
 }
@@ -305,7 +323,7 @@ const INDEX_PREFIX = "/cargo/index/";
  * `/cargo/api/v1/crates/<name>`.
  */
 function route(req: Request, url: URL): NativeRoute | null {
-  if (req.method !== "GET" && req.method !== "HEAD") return null;
+  if (!isReadMethod(req.method)) return null;
   const path = url.pathname;
   if (path === `${INDEX_PREFIX}config.json`) return { kind: "config" };
   if (path.startsWith(INDEX_PREFIX)) {
@@ -367,7 +385,8 @@ function dependencySnippets(crates: string[], registry: string): Snippet[] {
   const snippets: Snippet[] = [
     {
       title: "Cargo.toml",
-      description: "Depend on the crate from this registry in the project's Cargo.toml.",
+      description:
+        "Depend on the crate from this registry in the project's Cargo.toml; every dependency on a crate from this registry needs the registry key shown, otherwise Cargo resolves the name on crates.io.",
       filename: "Cargo.toml",
       language: "toml",
       body: `[dependencies]\n${dependencyLines}`,
@@ -413,6 +432,20 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
     },
     ...dependencySnippets([...packages].sort(), PUBLIC_REGISTRY_NAME),
   ];
+}
+
+/** The crates.io warning for the crates of `packages`. */
+function confusionWarning(packages: string[]): string {
+  const crates = uniqueSorted(packages);
+  if (crates.length === 0) crates.push("my-crate");
+  const many = crates.length > 1;
+  const list = listOf(crates);
+  return (
+    `Crate names are global on crates.io. ` +
+    `A dependency without registry = "${REGISTRY_NAME}" resolves ${list} on crates.io instead of this registry. ` +
+    `Consider publishing a placeholder of ${many ? "each of them" : "it"} on crates.io. ` +
+    `Do not replace crates-io through [source], because this registry does not mirror crates.io.`
+  );
 }
 
 function clientConfig(
@@ -461,7 +494,8 @@ function clientConfig(
     },
     {
       title: "Cargo.toml",
-      description: "Depend on the crates from this registry in the project's Cargo.toml.",
+      description:
+        'Depend on the crates from this registry in the project\'s Cargo.toml; every dependency on a crate from this registry needs registry = "sreg", otherwise Cargo resolves the name on crates.io.',
       filename: "Cargo.toml",
       language: "toml",
       body: `[dependencies]\n${dependencyLines}`,
@@ -511,10 +545,19 @@ export const cargoAdapter: Adapter = {
   fileUrl: (m, _file, publicUrl) => dlUrl(publicUrl, m.name, m.version),
   versionUrl: (m, publicUrl) => dlUrl(publicUrl, m.name, m.version),
   clientConfig,
+  confusionWarning,
   versionSnippets,
   satisfies: (version, constraint) => satisfies(version, constraint, "cargo"),
   validateRange: (constraint) => isValidRange(constraint, "cargo"),
   validateVersion: validateCargoVersion,
   compareVersions: (a, b) => compareVersions(a, b),
+  isPrerelease,
+  prereleaseInfo,
+  compareGrantVersions: (a, b) => compareVersions(a, b),
+  translateLegacyVersions: (constraint) =>
+    translateSemverRange(constraint, "cargo", {
+      eco: "cargo",
+      validateVersion: validateCargoVersion,
+    }),
   dependencies,
 };

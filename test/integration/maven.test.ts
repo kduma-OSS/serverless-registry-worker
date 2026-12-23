@@ -8,7 +8,15 @@ import {
   pomFor,
   type PomDependency,
 } from "../fixtures/maven/pom";
-import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  sha256Hex,
+  type ErrorBody,
+  type InitResult,
+} from "./helpers";
 
 interface ListedFile {
   name: string;
@@ -37,8 +45,15 @@ async function publish(
   token: string,
   artifactId: string,
   version: string,
-  options: { files?: string[]; deps?: PomDependency[]; pom?: string; packaging?: string } = {},
+  options: {
+    groupId?: string;
+    files?: string[];
+    deps?: PomDependency[];
+    pom?: string;
+    packaging?: string;
+  } = {},
 ): Promise<Response> {
+  const groupId = options.groupId ?? "com.acme";
   const names = options.files ?? [`${artifactId}-${version}.pom`, `${artifactId}-${version}.jar`];
   const declared = await Promise.all(
     names.map(async (name) => {
@@ -50,15 +65,15 @@ async function publish(
     token,
     body: {
       eco: "maven",
-      name: `com.acme:${artifactId}`,
+      name: `${groupId}:${artifactId}`,
       version,
       files: declared.map((f) => ({ name: f.name, size: f.bytes.length, sha256: f.sha256 })),
       manifest: {
-        groupId: "com.acme",
+        groupId,
         artifactId,
         version,
         packaging: options.packaging ?? "jar",
-        pom: options.pom ?? pomFor("com.acme", artifactId, version),
+        pom: options.pom ?? pomFor(groupId, artifactId, version, options.packaging),
         dependencies: options.deps ?? [],
       },
     },
@@ -97,7 +112,7 @@ beforeAll(async () => {
     { eco: "maven", package: "com.acme:*", versions: "*" },
   ]);
   reader = await credential("maven-app", "read", [
-    { eco: "maven", package: "com.acme:sdk", versions: "[1.0,2.0)" },
+    { eco: "maven", package: "com.acme:sdk", versions: ">=1.0 <2.0 @pre" },
   ]);
   const published: [string, string, Parameters<typeof publish>[3]][] = [
     ["http", "1.0.0", {}],
@@ -113,6 +128,62 @@ beforeAll(async () => {
   for (const [artifactId, version, options] of published) {
     expect((await publish(ci, artifactId, version, options)).status).toBe(201);
   }
+});
+
+describe("Maven subgroup grants", () => {
+  it("preserves the pattern across roles and limits private and public access to matching versions", async () => {
+    const subgroup = { eco: "maven", package: "com.acme.*:*", versions: "1.*" };
+    const roles = ["read", "publish", "yank", "delete"];
+    const lists = {
+      read_grants: [
+        subgroup,
+        { eco: "npm", package: "@acme/*" },
+        { eco: "composer", package: "acme/*" },
+      ],
+      publish_grants: [subgroup],
+      yank_grants: [subgroup],
+      delete_grants: [subgroup],
+    };
+    const created = await call("POST", "/api/v2/credentials", {
+      token: admin,
+      body: { project: "maven-subgroups", roles, ...lists, secret: { type: "key", scope: roles } },
+    });
+    expect(created.status).toBe(201);
+    const { token } = await created.json<{ token: string }>();
+    const saved = await call("GET", "/api/v2/credentials/maven-subgroups", { token: admin });
+    expect(await saved.json()).toMatchObject(lists);
+
+    const groupId = "com.acme.mobile.tools";
+    expect((await publish(token, "widget", "1.0.0", { groupId })).status).toBe(201);
+    expect((await publish(token, "widget", "2.0.0", { groupId })).status).toBe(403);
+    for (const other of ["com.acme", "com.acmex.mobile"]) {
+      expect((await publish(token, "widget", "1.0.0", { groupId: other })).status).toBe(403);
+    }
+    const all = await credential("maven-all", "publish", [
+      { eco: "maven", package: "*", versions: "*" },
+    ]);
+    expect((await publish(all, "widget", "2.0.0", { groupId })).status).toBe(201);
+
+    const path = "/maven/com/acme/mobile/tools/widget/maven-metadata.xml";
+    const base = "/maven/com/acme/http/maven-metadata.xml";
+    expect(await versions(path, token)).toEqual(["1.0.0"]);
+    expect(await versions(base, token)).toBe(404);
+    const opened = await call("PUT", "/api/v2/public-access", {
+      token: admin,
+      body: { grants: [subgroup] },
+    });
+    expect(await opened.json()).toMatchObject({ grants: [{ ...subgroup, transitive: false }] });
+    const xml = await (await call("GET", `/public${path}`)).text();
+    expect(xml).toContain("<version>1.0.0</version>");
+    expect(xml).not.toContain("<version>2.0.0</version>");
+    expect((await call("GET", `/public${base}`)).status).toBe(404);
+
+    const url = "/api/v1/packages/maven/com.acme.mobile.tools%3Awidget";
+    expect((await call("POST", `${url}/2.0.0/yank`, { token })).status).toBe(403);
+    expect((await call("POST", `${url}/1.0.0/yank`, { token })).status).toBe(200);
+    expect((await call("DELETE", url, { token })).status).toBe(403);
+    expect((await call("DELETE", `${url}/1.0.0`, { token })).status).toBe(200);
+  });
 });
 
 describe("maven publishing", () => {
@@ -158,6 +229,49 @@ describe("maven publishing", () => {
 });
 
 describe("maven repository", () => {
+  it("signs HEAD downloads for every file, including classifiers and Gradle metadata", async () => {
+    const files = ["web-1.0.0.pom", "web-1.0.0.war", "web-1.0.0-sources.jar", "web-1.0.0.module"];
+    expect((await publish(ci, "web", "1.0.0", { packaging: "war", files })).status).toBe(201);
+    for (const name of files) {
+      const head = await expectHeadParity(`/maven/com/acme/web/1.0.0/${name}`, { token: admin });
+      expect(head.status).toBe(302);
+    }
+  });
+
+  it("answers HEAD for the visible JAR, generated XML and both sets of checksums", async () => {
+    const options = { headers: basic(reader) };
+    const jar = "/maven/com/acme/sdk/1.3.0/sdk-1.3.0.jar";
+    const metadata = "/maven/com/acme/sdk/maven-metadata.xml";
+    expect((await expectHeadParity(jar, options)).status).toBe(302);
+    expect((await expectHeadParity(metadata, options)).status).toBe(200);
+    for (const ext of ["sha1", "sha256", "sha512", "md5"]) {
+      for (const base of [jar, metadata]) {
+        const head = await expectHeadParity(`${base}.${ext}`, options);
+        expect(head.status).toBe(200);
+        expect(head.headers.get("content-type")).toBe("text/plain");
+      }
+    }
+  });
+
+  it("challenges HEAD like GET and hides inaccessible or missing resources", async () => {
+    const base = "/maven/com/acme/sdk";
+    const pom = `${base}/1.3.0/sdk-1.3.0.pom`;
+    expect((await expectHeadParity(pom)).status).toBe(401);
+    expect((await expectHeadParity(pom, { headers: basic("maven-app:wrong") })).status).toBe(401);
+    expect((await expectHeadParity(pom, { token: ci })).status).toBe(403);
+    for (const path of [
+      "2.0.0/sdk-2.0.0.jar",
+      "2.0.0/sdk-2.0.0.jar.sha1",
+      "1.3.0/sdk-1.3.0-javadoc.jar",
+      "1.3.0/sdk-1.3.0-javadoc.jar.sha1",
+      "1.6.0-SNAPSHOT/sdk-1.6.0-SNAPSHOT.jar",
+      "1.6.0-SNAPSHOT/maven-metadata.xml",
+    ]) {
+      const head = await expectHeadParity(`${base}/${path}`, { token: reader });
+      expect(head.status).toBe(404);
+    }
+  });
+
   it("generates maven-metadata.xml from the granted versions", async () => {
     const res = await get("/maven/com/acme/sdk/maven-metadata.xml");
     expect(res.status).toBe(200);
@@ -249,8 +363,13 @@ describe("maven repository", () => {
     expect(await versions("/maven/com/acme/http/maven-metadata.xml")).toEqual(["1.0.0", "1.5.0"]);
     expect(await versions("/maven/com/acme/logging/maven-metadata.xml")).toEqual(["0.3.2"]);
     expect(await text("/maven/com/acme/metrics/maven-metadata.xml")).toBe(404);
-    expect((await get("/maven/com/acme/http/1.5.0/http-1.5.0.jar")).status).toBe(302);
-    expect((await get("/maven/com/acme/http/2.0.0/http-2.0.0.jar")).status).toBe(404);
+    const options = { headers: basic(reader) };
+    expect(
+      (await expectHeadParity("/maven/com/acme/http/1.5.0/http-1.5.0.jar", options)).status,
+    ).toBe(302);
+    expect(
+      (await expectHeadParity("/maven/com/acme/http/2.0.0/http-2.0.0.jar", options)).status,
+    ).toBe(404);
     const listed = await call("GET", "/api/v1/packages/maven/com.acme%3Asdk", { token: reader });
     expect((await listed.json<{ dependencies: unknown }>()).dependencies).toEqual([
       { name: "com.acme:http", constraints: ["[1.0,2.0)"], versions: ["1.5.0", "1.0.0"] },
@@ -269,7 +388,9 @@ describe("maven repository", () => {
       "1.3.0",
       "1.5.0-rc1",
     ]);
-    expect((await get("/maven/com/acme/sdk/1.4.0/sdk-1.4.0.jar")).status).toBe(302);
+    const jar = "/maven/com/acme/sdk/1.4.0/sdk-1.4.0.jar";
+    expect((await expectHeadParity(jar, { headers: basic(reader) })).status).toBe(302);
+    expect((await expectHeadParity(`${jar}.sha1`, { headers: basic(reader) })).status).toBe(200);
     expect(await text("/maven/com/acme/sdk/1.4.0/sdk-1.4.0.jar.sha1")).toBe(
       await hex("SHA-1", content("sdk-1.4.0.jar")),
     );
@@ -313,7 +434,12 @@ describe("maven vendor aar", () => {
   it("serves the aar from the repository and rejects a republish", async () => {
     expect(await versions(`${base}/maven-metadata.xml`, aarReader)).toEqual(["1.1.12"]);
     for (const name of files) {
-      const res = await get(`${base}/1.1.12/${name}`, aarReader);
+      const path = `${base}/1.1.12/${name}`;
+      const options = { headers: basic(aarReader) };
+      const res = await expectHeadParity(path, options);
+      for (const ext of ["md5", "sha1", "sha256", "sha512"]) {
+        expect((await expectHeadParity(`${path}.${ext}`, options)).status).toBe(200);
+      }
       expect(res.status).toBe(302);
       expect(new URL(res.headers.get("location") ?? "").pathname).toBe(
         `/serverless-registry/maven/pkg/com.acme%3Ascanner-sdk/1.1.12/${name}`,

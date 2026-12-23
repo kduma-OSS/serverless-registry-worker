@@ -33,6 +33,9 @@ import {
   type LoginSession,
 } from "../../src/core/login";
 import { totpCode, totpStep } from "../../src/core/totp";
+import { putCredential } from "../../src/core/auth";
+import type { MigrationIssue } from "../../src/core/grantMigration";
+import { recordOf } from "../records";
 
 const NOW = new Date("2026-10-28T10:00:00Z");
 const PASSWORD = "correct-horse-battery";
@@ -948,5 +951,78 @@ describe("yank and delete logins", () => {
     expect(
       await verifyLoginToken(env, record, await secretOf(undefined, []), NOW.getTime()),
     ).toBeNull();
+  });
+});
+
+describe("grants in the shared syntax at login approval", () => {
+  const publisher = (versions: string) =>
+    recordOf("gs-pub", "publish", [], [{ eco: "npm", package: "@acme/x", versions }]);
+  const scope = (version: string) => ({ eco: "npm" as const, package: "@acme/x", version });
+  const allowed = (record: CredentialRecord, versions: string[]) =>
+    checkScopes(env, record, versions.map(scope)).map((c) => c.allowed);
+
+  it("checks every publish scope with the expression, prereleases included", () => {
+    const record = publisher("1.* || 2.0.0-rc.* || =3.0.0-beta.2");
+    expect(
+      allowed(record, ["1.4.0", "1.5.0-beta.1", "2.0.0-rc.3", "2.0.0", "3.0.0-beta.2", "3.0.0"]),
+    ).toEqual([true, false, true, false, true, false]);
+    expect(
+      allowed(publisher(">=1.2.0 <2.0.0 @pre"), ["1.2.0-beta.1", "1.1.9-rc.1", "2.0.0-rc.1"]),
+    ).toEqual([true, false, false]);
+    // A grant that does not parse (stored damage) approves nothing.
+    expect(allowed(publisher("^1.2"), ["1.2.3"])).toEqual([false]);
+  });
+
+  it("approves a yank only while the yank grants of that moment cover it", async () => {
+    const yanker = (versions: string) =>
+      recordOf("gs-yank", "yank", [], [{ eco: "composer", package: "acme/lib", versions }]);
+    const session = (await readLoginSession(
+      env,
+      (
+        await createLoginSession(
+          env,
+          {
+            purpose: "yank",
+            scopes: [{ eco: "composer", package: "acme/lib", version: "1.2.0-beta.1" }],
+          },
+          URL_BASE,
+          NOW,
+        )
+      ).session,
+      NOW,
+    )) as LoginSession;
+    expect(approvalProblem(env, session, yanker("1.*"))).toContain("grants do not allow");
+    expect(approvalProblem(env, session, yanker("1.* @pre"))).toBeNull();
+    expect(approvalProblem(env, session, yanker("1.2.0-beta.*"))).toBeNull();
+    expect(approvalProblem(env, session, yanker(">=1.2.0-beta.2 <2.0.0"))).toContain(
+      "grants do not allow",
+    );
+  });
+
+  it("keeps the migration issues when a one-time code is recorded", async () => {
+    const { record, totpSecret } = await make("read", { totp: true });
+    const issue: MigrationIssue = {
+      id: "read-3",
+      role: "read",
+      status: "unsupported",
+      original: { eco: "composer", package: "acme/c", versions: "!=1.5.0" },
+      result: null,
+      reason: "`!=` cannot be expressed",
+    };
+    await putCredential(env, { ...record, migrationIssues: [issue] });
+    const now = Date.now();
+    const result = await checkPassword(env, { project: record.project, password: PASSWORD }, now);
+    if (!result.ok) throw new Error("password refused");
+    expect(
+      await verifyEntryTotp(env, record, result.entry, await code(totpSecret, new Date(now)), now),
+    ).toBe(true);
+    const stored = (await env.AUTH.get(`cred:${record.project}`, "json")) as {
+      grantSyntax: number;
+      migrationIssues: MigrationIssue[];
+      auth: { totp?: { last_step: number } }[];
+    };
+    expect(stored.grantSyntax).toBe(2);
+    expect(stored.migrationIssues).toEqual([issue]);
+    expect(stored.auth[0]?.totp?.last_step).toBe(totpStep(now));
   });
 });

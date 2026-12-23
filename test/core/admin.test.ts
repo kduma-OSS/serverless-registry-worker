@@ -677,6 +677,78 @@ describe("reindex", () => {
   });
 });
 
+describe("publication times", () => {
+  // npm indexes carry `time[version]`, which makes the rebuilt index observable.
+  const STAMPS: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.1.0": "2026-01-02T23:59:59Z",
+    "2.0.0": "2026-09-17T12:00:01Z",
+  };
+
+  async function seedNpm(): Promise<string> {
+    const name = `@acme/${unique("pub")}`;
+    for (const [version, published] of Object.entries(STAMPS)) {
+      const m: Manifest = {
+        eco: "npm",
+        name,
+        version,
+        files: [{ name: `p-${version}.tgz`, size: 3, sha256: "a".repeat(64), role: "archive" }],
+        published,
+        publishedBy: "ci-acme",
+        yanked: false,
+        native: { name, version },
+        meta: { tag: "latest" },
+      };
+      await writeManifest(env, m);
+    }
+    await reindex(env, "npm", name, NOW, BASE);
+    return name;
+  }
+
+  async function publishedOf(name: string): Promise<Record<string, string | undefined>> {
+    const out: Record<string, string | undefined> = {};
+    for (const version of Object.keys(STAMPS)) {
+      out[version] = (await readManifest(env, "npm", name, version))?.published;
+    }
+    return out;
+  }
+
+  async function timeOf(name: string): Promise<Record<string, string>> {
+    const key = `npm/index/${name.replace("/", "__")}.json`;
+    const index = await readIndex(env, key);
+    return (JSON.parse(index?.body ?? "{}") as { time: Record<string, string> }).time;
+  }
+
+  it("reindex leaves every manifest's published untouched and the rebuilt index carries the same time", async () => {
+    const name = await seedNpm();
+    await env.R2_BUCKET.delete(`npm/index/${name.replace("/", "__")}.json`);
+    await reindex(env, "npm", name, LATER, BASE);
+    expect(await publishedOf(name)).toEqual(STAMPS);
+    expect(await timeOf(name)).toEqual({
+      created: "2026-01-02T23:59:59Z",
+      modified: "2026-09-17T12:00:01Z",
+      ...STAMPS,
+    });
+  });
+
+  it("yank then unyank leave published unchanged, in the manifest and in the index", async () => {
+    const name = await seedNpm();
+    const yanked = await yank(env, "npm", name, "2.0.0", LATER, BASE);
+    expect(yanked.published).toBe(STAMPS["2.0.0"]);
+    expect((await readManifest(env, "npm", name, "2.0.0"))?.published).toBe(STAMPS["2.0.0"]);
+    expect((await timeOf(name))["2.0.0"]).toBeUndefined();
+
+    const back = await unyank(env, "npm", name, "2.0.0", new Date("2027-05-01T00:00:00Z"), BASE);
+    expect(back.published).toBe(STAMPS["2.0.0"]);
+    expect(await publishedOf(name)).toEqual(STAMPS);
+    expect(await timeOf(name)).toEqual({
+      created: "2026-01-02T23:59:59Z",
+      modified: "2026-09-17T12:00:01Z",
+      ...STAMPS,
+    });
+  });
+});
+
 describe("credentials", () => {
   it("creates a credential with a key secret and returns the token once", async () => {
     const project = unique("shop-");
@@ -685,14 +757,15 @@ describe("credentials", () => {
       {
         project,
         kind: "read",
-        grants: [{ eco: "composer", package: "acme/*", versions: "^1.0" }],
+        grants: [{ eco: "composer", package: "acme/*", versions: "1.*" }],
       },
       NOW,
     );
-    const grants = [{ eco: "composer", package: "acme/*", versions: "^1.0", transitive: true }];
+    const grants = [{ eco: "composer", package: "acme/*", versions: "1.*", transitive: true }];
     expect(res.credential).toEqual({
       project,
       include_public: false,
+      group_display: "full",
       kind: "read",
       roles: ["read"],
       auth: [
@@ -711,6 +784,7 @@ describe("credentials", () => {
       yank_grants: [],
       delete_grants: [],
       deprecate_grants: [],
+      migrationIssues: [],
     });
     expect(JSON.stringify(res)).not.toContain("sha256:");
     const parsed = parseToken(res.token ?? "");

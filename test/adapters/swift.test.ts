@@ -47,7 +47,13 @@ function init(overrides: Partial<PublishInit> = {}): PublishInit {
 /** A stored manifest as `commit` writes it. */
 function stored(
   version: string,
-  options: { yanked?: boolean; id?: string; variants?: string[]; repo?: string } = {},
+  options: {
+    yanked?: boolean;
+    id?: string;
+    variants?: string[];
+    repo?: string;
+    published?: string;
+  } = {},
 ): Manifest {
   const id = options.id ?? "acme.Networking";
   const variants = options.variants ?? ["5.8"];
@@ -69,7 +75,7 @@ function stored(
   );
   return {
     ...m,
-    published: `2026-10-28T10:1${version.length % 10}:00Z`,
+    published: options.published ?? `2026-10-28T10:1${version.length % 10}:00Z`,
     publishedBy: "ci",
     yanked: options.yanked ?? false,
   };
@@ -340,6 +346,47 @@ describe("buildIndex and filterIndex", () => {
   });
 });
 
+describe("publication times (cooldown clients)", () => {
+  const stamps: Record<string, string> = {
+    "1.0.0": "2026-03-05T08:30:00Z",
+    "1.1.0": "2026-01-02T23:59:59Z",
+    "2.0.0": "2026-09-17T12:00:01Z",
+  };
+  const list = (yanked: string[] = []) =>
+    Object.entries(stamps).map(([v, published]) =>
+      stored(v, { published, yanked: yanked.includes(v) }),
+    );
+  const metadata = (body: unknown, version: string, allowed: (n: string, v: string) => boolean) =>
+    adapter.filterIndex(body, allowed, get(`/swift/acme/Networking/${version}`) as IndexRoute);
+
+  it("serves publishedAt exactly equal to manifest.published for every release", () => {
+    const body = index(list());
+    for (const [version, at] of Object.entries(stamps)) {
+      const res = metadata(body, version, all) as RawIndexBody;
+      expect(JSON.parse(res.body)).toMatchObject({ version, publishedAt: at });
+    }
+  });
+
+  it("keeps publishedAt of the visible releases unchanged when filterIndex hides others", () => {
+    const body = index(list());
+    const hidesNewest = (_n: string, v: string) => v !== "2.0.0";
+    for (const version of ["1.0.0", "1.1.0"]) {
+      const res = metadata(body, version, hidesNewest) as RawIndexBody;
+      expect(JSON.parse(res.body)).toMatchObject({ publishedAt: stamps[version] });
+    }
+    rejects(() => metadata(body, "2.0.0", hidesNewest), "not_found");
+  });
+
+  it("keeps the publishedAt of a yanked release in the stored index, but its metadata answers 410 without it", () => {
+    const body = index(list(["1.1.0"])) as { releases: Record<string, { publishedAt: string }> };
+    expect(body.releases["1.1.0"]?.publishedAt).toBe(stamps["1.1.0"]);
+    const res = metadata(body, "1.1.0", all) as RawIndexBody;
+    expect(res.status).toBe(410);
+    expect(res.body).not.toContain("publishedAt");
+    expect(res.body).not.toContain(stamps["1.1.0"]);
+  });
+});
+
 describe("route", () => {
   it("maps the SE-0292 endpoints", () => {
     const key = swiftIndexKey("acme.networking");
@@ -401,27 +448,31 @@ describe("route", () => {
     }
     expect(get("/swift/acme/Networking", { method: "PUT" })).toBeNull();
     expect(get("/swift/login")).toBeNull();
+    expect(get("/swift/login", { method: "HEAD" })).toBeNull();
     rejects(() => get("/swift/identifiers"));
     rejects(() => get("/swift/acme/Networking/1.2.0/Package.swift?swift-version=five"));
   });
 
-  it("answers 415 for another API version and tolerates generic Accept headers", () => {
-    const accept = (value: string) =>
-      get("/swift/acme/Networking", { headers: { accept: value } }) as NativeRoute;
-    expect(accept("application/vnd.swift.registry.v1+json").kind).toBe("index");
-    expect(accept("application/json").kind).toBe("index");
-    expect(accept("*/*").kind).toBe("index");
-    expect(accept("application/vnd.swift.registry.v2+json")).toEqual({
-      kind: "static",
-      status: 415,
-      contentType: "application/problem+json",
-      body: JSON.stringify({
+  it.each(["GET", "HEAD"])(
+    "%s answers 415 for another API version and tolerates generic Accept headers",
+    (method) => {
+      const accept = (value: string) =>
+        get("/swift/acme/Networking", { method, headers: { accept: value } }) as NativeRoute;
+      expect(accept("application/vnd.swift.registry.v1+json").kind).toBe("index");
+      expect(accept("application/json").kind).toBe("index");
+      expect(accept("*/*").kind).toBe("index");
+      expect(accept("application/vnd.swift.registry.v2+json")).toEqual({
+        kind: "static",
         status: 415,
-        title: "Unsupported Media Type",
-        detail: "Only version 1 of the registry API is supported.",
-      }),
-    });
-  });
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          status: 415,
+          title: "Unsupported Media Type",
+          detail: "Only version 1 of the registry API is supported.",
+        }),
+      });
+    },
+  );
 });
 
 describe("selectFile", () => {

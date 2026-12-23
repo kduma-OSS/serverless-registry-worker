@@ -2,10 +2,12 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { expand } from "../../src/adapters/composer/index";
 import { readManifest, stagingKey, manifestKey } from "../../src/core/storage";
+import { rfc3339Offset } from "../../src/core/time";
 import {
   ORIGIN,
   call,
   credential,
+  expectHeadParity,
   publishComposer,
   sha256Hex,
   type ErrorBody,
@@ -34,7 +36,7 @@ beforeAll(async () => {
     { eco: "composer", package: "acme/*", versions: "*" },
   ]);
   reader = await credential("shop-frontend", "read", [
-    { eco: "composer", package: "acme/sdk", versions: "^1.0" },
+    { eco: "composer", package: "acme/sdk", versions: "1.*" },
   ]);
   for (const [name, version] of [
     ["acme/sdk", "1.0.0"],
@@ -202,6 +204,16 @@ describe("composer publishing through the API", () => {
 });
 
 describe("composer native reads", () => {
+  it.each([
+    ["/composer/packages.json", 200],
+    ["/composer/p2/acme/sdk.json", 200],
+    ["/composer/p2/acme/sdk~dev.json", 200],
+    ["/composer/dist/acme/sdk/1.0.0.zip", 302],
+    ["/composer/dist/acme/sdk/2.0.0.zip", 404],
+  ] as const)("matches GET for HEAD %s", async (path, status) => {
+    expect((await expectHeadParity(path, { token: reader })).status).toBe(status);
+  });
+
   it("lists only the granted packages in packages.json", async () => {
     const res = await call("GET", "/composer/packages.json", { token: reader });
     expect(res.status).toBe(200);
@@ -389,6 +401,41 @@ describe("composer administration", () => {
       ["1.1.0", true],
       ["1.0.0", false],
     ]);
+  });
+
+  it("dates every p2 entry with its publication time, unchanged by a yank and reindex", async () => {
+    const name = "acme/dated";
+    const versions = ["1.0.0", "1.1.0"];
+    for (const version of versions) {
+      // A publisher-chosen time is ignored: the registry's publication time is what counts.
+      const res = await publishComposer(ci, name, version, `${name}@${version}`, {
+        time: "2001-01-01 00:00:00",
+        "published-time": "2001-01-01T00:00:00+00:00",
+      });
+      expect(res.status).toBe(201);
+    }
+    const expected: Record<string, string> = {};
+    for (const version of versions) {
+      const m = await readManifest(env, "composer", name, version);
+      if (m === null) throw new Error("Missing test manifest");
+      expected[version] = rfc3339Offset(new Date(m.published));
+    }
+    const times = async () => {
+      const res = await call("GET", `/composer/p2/${name}.json`, { token: admin });
+      expect(res.status).toBe(200);
+      const body = await res.json<P2>();
+      return expand(body.packages[name] ?? []).map((v) => [v.version, v.time, v["published-time"]]);
+    };
+    const entries = await times();
+    expect(entries).toEqual(["1.1.0", "1.0.0"].map((v) => [v, expected[v], expected[v]]));
+    for (const [, , published] of entries) {
+      expect(published).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$/);
+    }
+
+    const base = `/api/v1/packages/composer/${encodeURIComponent(name)}`;
+    expect((await call("POST", `${base}/1.1.0/yank`, { token: admin })).status).toBe(200);
+    expect((await call("POST", `${base}/reindex`, { token: admin })).status).toBe(200);
+    expect(await times()).toEqual([["1.0.0", expected["1.0.0"], expected["1.0.0"]]]);
   });
 
   it("frees a deleted version for publishing again", async () => {

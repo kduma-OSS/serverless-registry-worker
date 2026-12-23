@@ -23,7 +23,7 @@ import { formatBytes } from "./components";
 import type { PackageGroups } from "../core/groups";
 import { markup, type SafeHtml } from "./html";
 import { homeHref, layout, type PageContext } from "./layout";
-import { groupCrumbs } from "./package";
+import { groupCrumbs, type GroupCrumb } from "./package";
 
 /** One file of the version page. */
 export interface VersionFile extends ManifestFile {
@@ -52,6 +52,8 @@ export interface VersionPageData {
   snippets?: Snippet[];
   /** The package groups and the group the package is in: the breadcrumb shows its path. */
   groups?: { state: PackageGroups; current: string | null };
+  /** The groups of the breadcrumb as the viewer's list shows them, instead of those of `groups`. */
+  trail?: readonly GroupCrumb[];
 }
 
 /** `1234567` → `1,234,567`. */
@@ -139,7 +141,7 @@ export function versionPage(ctx: PageContext, data: VersionPageData): string {
     markup`<div class="catalog">
 ${breadcrumbs([
   { label: "Packages", href: homeHref(ctx) },
-  ...groupCrumbs(data.groups, admin, homeHref(ctx)),
+  ...(data.trail ?? groupCrumbs(data.groups, admin, homeHref(ctx))),
   { label: data.name, href: pkg },
   { label: data.version },
 ])}

@@ -2,7 +2,15 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { manifestKey, readManifest, stagingKey } from "../../src/core/storage";
 import { metadataFromNuspec, nuspecFor } from "../fixtures/nuget/nuspec";
-import { ORIGIN, call, credential, sha256Hex, type ErrorBody, type InitResult } from "./helpers";
+import {
+  ORIGIN,
+  call,
+  credential,
+  expectHeadParity,
+  sha256Hex,
+  type ErrorBody,
+  type InitResult,
+} from "./helpers";
 
 type Groups = { targetFramework: string | null; dependencies: { id: string; range: string }[] }[];
 
@@ -104,7 +112,7 @@ beforeAll(async () => {
     { eco: "nuget", package: "acme.*", versions: "*" },
   ]);
   reader = await credential("nuget-app", "read", [
-    { eco: "nuget", package: "Acme.Sdk", versions: "[1.0,2.0)" },
+    { eco: "nuget", package: "Acme.Sdk", versions: ">=1.0 <2.0 @pre" },
   ]);
   searcher = await credential("nuget-search", "read", [
     { eco: "nuget", package: "ACME.*", versions: "*", transitive: false },
@@ -173,6 +181,20 @@ describe("nuget publishing", () => {
 });
 
 describe("nuget feed", () => {
+  it.each([
+    ["/nuget/index.json", 200],
+    ["/nuget/search?q=acme", 200],
+    ["/nuget/search?take=invalid", 400],
+    ["/nuget/registration/Acme.Sdk/index.json", 200],
+    ["/nuget/flat/acme.sdk/index.json", 200],
+    ["/nuget/flat/acme.sdk/1.0.0/acme.sdk.nuspec", 200],
+    ["/nuget/flat/acme.sdk/1.0.0/acme.sdk.1.0.0.nupkg.sha512", 200],
+    ["/nuget/flat/acme.sdk/1.0.0/acme.sdk.1.0.0.nupkg", 302],
+    ["/nuget/flat/acme.sdk/2.0.0/acme.sdk.2.0.0.nupkg", 404],
+  ] as const)("matches GET for HEAD %s", async (path, status) => {
+    expect((await expectHeadParity(path, { headers: basic(reader) })).status).toBe(status);
+  });
+
   it("serves the service index", async () => {
     const res = await call("GET", "/nuget/index.json", { headers: basic(reader) });
     expect(res.status).toBe(200);
@@ -323,7 +345,7 @@ describe("nuget feed", () => {
 
   it("accepts Bearer and Basic credentials and challenges with both", async () => {
     expect((await call("GET", "/nuget/index.json", { token: reader })).status).toBe(200);
-    const anonymous = await call("GET", "/nuget/index.json");
+    const anonymous = await expectHeadParity("/nuget/index.json");
     expect(anonymous.status).toBe(401);
     expect(anonymous.headers.get("www-authenticate")).toBe(
       'Basic realm="serverless-registry", Bearer realm="serverless-registry"',

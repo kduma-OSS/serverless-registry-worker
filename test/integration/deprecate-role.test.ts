@@ -41,7 +41,7 @@ beforeAll(async () => {
 
 describe("the deprecate role", () => {
   it("is created with deprecate_grants and reported by whoami", async () => {
-    const res = await call("POST", "/api/v1/credentials", {
+    const res = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: {
         project: "tidy",
@@ -66,7 +66,7 @@ describe("the deprecate role", () => {
   });
 
   it("refuses deprecate_grants for a credential without the role", async () => {
-    const res = await call("POST", "/api/v1/credentials", {
+    const res = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: { project: "no-dep", roles: ["yank"], deprecate_grants: [ALL], secret: null },
     });
@@ -108,7 +108,7 @@ describe("the deprecate role", () => {
   it("rechecks the current deprecate grants of a key on every request", async () => {
     const other: Grant = { eco: "composer", package: "other/*", versions: "*" };
     const patch = (grants: Grant[]) =>
-      call("PATCH", "/api/v1/credentials/tidy", {
+      call("PATCH", "/api/v2/credentials/tidy", {
         token: admin,
         body: { deprecate_grants: grants },
       });
@@ -252,7 +252,7 @@ describe("browser login with the deprecate role", () => {
     expect(issued.kind).toBe("deprecate");
 
     const patch = (grants: Grant[]) =>
-      call("PATCH", "/api/v1/credentials/dep-login-narrowed", {
+      call("PATCH", "/api/v2/credentials/dep-login-narrowed", {
         token: admin,
         body: { deprecate_grants: grants },
       });
@@ -291,7 +291,7 @@ describe("browser login with the deprecate role", () => {
 describe("the _ login with a deprecate gh secret", () => {
   it("deprecates within the grants from a GitHub Actions job", async () => {
     await installGithubKey();
-    const res = await call("POST", "/api/v1/credentials", {
+    const res = await call("POST", "/api/v2/credentials", {
       token: admin,
       body: {
         project: "gh-deprecator",
