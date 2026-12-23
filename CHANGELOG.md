@@ -34,7 +34,7 @@ out breaking changes and changes that require a data migration in their own sect
   deprecated with a message (`POST /api/v1/packages/<eco>/<name>/<version>/deprecate`, cleared
   with `DELETE`), separately from yank: yank and unyank keep a deprecation, and a deprecation
   keeps the yanked flag. A Composer package is `abandoned` while all its non-yanked versions are
-  deprecated. The version stays installable; npm shows the `deprecated` string, NuGet the
+  deprecated, which `composer audit` fails on by default. The version stays installable; npm shows the `deprecated` string, NuGet the
   registration's `deprecation`, the generic feed a `deprecated` field, and the panel a badge,
   "Deprecate" / "Undeprecate" on the package page and a form on the version page. Browser login
   has a new `deprecate` purpose (`sreg deprecate --login`) whose token allows only the listed

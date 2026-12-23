@@ -474,14 +474,25 @@ describe("abandoned", () => {
     expect(marks(manifests)).toEqual([true]);
   });
 
-  it("leaves the decision to the newest version's own `abandoned`", () => {
-    for (const own of [false, "acme/new", true]) {
+  it("does not mark the package when the newest version says `abandoned: false`", () => {
+    const manifests = [
+      deprecated(manifest("1.0.0", {})),
+      deprecated(manifest("1.1.0", { abandoned: false })),
+    ];
+    expect(adapter.abandoned?.("acme/x", manifests)).toBe(false);
+    expect(marks(manifests)).toEqual([false, undefined]);
+  });
+
+  it("keeps a version's own `abandoned` and still marks the others", () => {
+    // Composer reads the entry of the installed version, so a project locked to 1.0.0 is warned
+    // only when that entry is marked, whatever the newest one names as the replacement.
+    for (const own of ["acme/new", true]) {
       const manifests = [
         deprecated(manifest("1.0.0", {})),
         deprecated(manifest("1.1.0", { abandoned: own })),
       ];
-      expect(adapter.abandoned?.("acme/x", manifests)).toBe(false);
-      expect(marks(manifests)).toEqual([own, undefined]);
+      expect(adapter.abandoned?.("acme/x", manifests)).toBe(true);
+      expect(marks(manifests)).toEqual([own, true]);
     }
     // An older version's own value does not stop the derived mark of the others.
     const older = [

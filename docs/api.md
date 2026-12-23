@@ -2000,13 +2000,16 @@ clearing the deprecation leaves the yanked flag. Clients are warned where the ec
 `deprecated` object on the version (`{ message, at }`, section 8.5). Cargo, Swift and Maven have no
 native concept and show nothing, and the panel marks deprecated versions in every ecosystem.
 
-Composer has only a per-package `abandoned`, which it takes from the newest version: a package
-whose every non-yanked version is deprecated gets `abandoned: true` on each entry of its `p2`
-metadata, with no separate setting, unless the newest non-yanked version's published
-`composer.json` sets `abandoned` itself (`false`, `true` or a replacement package), which then
-decides alone. A value an older version's `composer.json` sets is kept on that entry, and the
-derived `true` is added only where there is none; clearing the deprecation of any version removes
-the derived flag again. The package's `abandoned` in the listing (6.7) follows the same rule.
+Composer has no deprecation of one version, only `abandoned`. It reads it from the `p2` entry of
+the version a project has installed, but reports the whole package as abandoned, so the registry
+sets it only when every non-yanked version is deprecated: each entry then gets
+`abandoned: true`, with no separate setting. A value a version's published `composer.json` sets
+itself (a replacement package, for example) is kept on that entry, and `abandoned: false` in the
+newest non-yanked version keeps the registry from marking the package at all. Clearing the
+deprecation of any version removes the derived flag again. The package's `abandoned` in the
+listing (6.7) follows the same rule. **`composer audit` fails by default when an installed package
+is abandoned** (`audit.abandoned`, `fail` since Composer 2.7), so deprecating the last version
+that was not deprecated can break the CI of projects that run it.
 
 Response `200`: the `PackageVersion` (with `deprecated` while set) plus `eco` and `name`.
 

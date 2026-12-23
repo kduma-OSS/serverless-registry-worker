@@ -232,16 +232,17 @@ function liveVersions(name: string, manifests: Manifest[]): Manifest[] {
 }
 
 /**
- * Composer has no per-version deprecation, only `abandoned`, which it takes from the newest
- * version. The registry derives `abandoned: true` when every live version is deprecated and the
- * newest one's own composer.json does not set `abandoned` (a value of its own, `false` or a
- * replacement package, decides instead). `live` is newest first ({@link liveVersions}).
+ * Whether the registry marks the package abandoned: every live version is deprecated and the
+ * newest one's own composer.json does not say `abandoned: false`. Composer reads `abandoned` from
+ * the entry of the installed version but reports the *package* as abandoned (and `composer audit`
+ * fails on it by default), so a single deprecated version is not marked. `live` is newest first
+ * ({@link liveVersions}).
  */
 function derivedAbandoned(live: readonly Manifest[]): boolean {
   const newest = live[0];
   return (
     newest !== undefined &&
-    newest.native.abandoned === undefined &&
+    newest.native.abandoned !== false &&
     live.every((m) => m.deprecated !== undefined)
   );
 }
