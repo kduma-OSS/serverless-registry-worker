@@ -2369,8 +2369,9 @@ Response `200`:
 
 For `oci`, the publish and the delete of a version write and remove its index entries
 themselves, and `reindex` writes the entries of all live versions again from their manifests. It
-only adds; entries that belong to no version are found by 6.33. The state document (versions,
-yanks, manual tags) is not changed. The entries of referrers (14.7) are included. The
+only adds; entries that belong to no version are found by 6.33. The versions, yanks and manual tags in the state document are not changed; its garbage
+collection bookkeeping is renewed, so that collection starts afresh after a restore from a
+backup. The entries of referrers (14.7) are included. The
 optional body `{ "cursor": "<opaque>" }` continues a reindex, which works in steps:
 
 ```json
