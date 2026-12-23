@@ -1,9 +1,9 @@
 # Serverless Registry – Worker
 
 Serverless Registry is a private, serverless package registry for **Composer**, **npm**,
-**cargo**, **NuGet**, **Swift**, **Maven** and arbitrary files, hosted entirely on your own
-Cloudflare account (Workers, R2 and KV). This repository contains the Cloudflare Worker: it
-serves the native read protocols of the package managers, the publishing and administration
+**cargo**, **NuGet**, **Swift**, **Maven**, **Docker/OCI images** and arbitrary files, hosted
+entirely on your own Cloudflare account (Workers, R2 and KV). This repository contains the
+Cloudflare Worker: it serves the native read protocols of the package managers, the publishing and administration
 API, and a small home page with an admin panel. Versions are published with the
 [`sreg` CLI](https://github.com/kduma-OSS/serverless-registry-cli), usually from CI, and the
 archives go straight to and from R2 through presigned URLs, never through the Worker.
@@ -15,11 +15,17 @@ archives go straight to and from R2 through presigned URLs, never through the Wo
 - **Seven ecosystems from one bucket**: Composer, npm, cargo (sparse index), NuGet (V3),
   Swift (package registry) and Maven/Gradle repositories, plus a generic JSON feed for
   arbitrary files such as binaries and installers. Enable only the ones you need.
+- **Docker and OCI images (opt-in)**: images, Helm charts and other OCI artifacts with their
+  signatures and SBOMs, published with `sreg` 0.7.0 or later (there is no `docker push`) and pulled
+  with docker, containerd and Kubernetes, podman, Helm, ORAS and cosign. Tags such as `latest` and
+  `1.4` follow the versions a credential may read. Add `oci` to `ECOSYSTEMS` to enable it; it was
+  not tested on Workers Free
+  ([deployment guide](docs/deployment.md#docker-and-oci-images)).
 - **Credentials with grants**: one named credential per consuming project, publishing
   pipeline or administrator, with one or more roles (`read`, `publish`, `yank`, `delete`,
   `admin`) and grants on packages (`acme/*`) and versions. A `read` token is safe to commit
   into the consumer's repository.
-- **One version syntax for every ecosystem**: a grant's versions read the same in all seven
+- **One version syntax for every ecosystem**: a grant's versions read the same in all
   ecosystems, for example `1.*`, `1.2.* || 1.5.* @pre`, `>=2.0.0-rc.2 <3.0.0`, `=1.2.3` or
   `1.2.0-beta.*`. Releases are stable by default; prereleases are named explicitly. Grants
   from 0.5 are converted automatically and never gain access
@@ -88,7 +94,7 @@ token, the custom domain, updates, the free plan limits, backups and troubleshoo
   the registry.
 - [Specification](docs/spec.md) – goals, architecture, data layout, protocols, deployment.
 - [HTTP API contract](docs/api.md) – the `/api/v1` contract between the Worker and the CLI,
-  and the generic, NuGet, Swift and Maven feeds.
+  and the generic, NuGet, Swift, Maven and OCI feeds.
 - [`sreg` CLI](https://github.com/kduma-OSS/serverless-registry-cli) – installation,
   commands and publishing from CI.
 - [GitHub Actions](https://github.com/kduma-OSS/serverless-registry-action) – install

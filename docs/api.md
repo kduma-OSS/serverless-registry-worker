@@ -10,8 +10,8 @@ registry (`/v2/…`, section 14) are not part of `/api/v1`, but the CLI and the 
 clients depend on their exact shape, so they are specified here. Section 12 records details of
 the npm and cargo read protocols that the spec leaves open, and section 13 the anonymous public
 entry point `/public/…` of every read protocol. The OCI parts (6.31 to 6.34, section 14 and the
-`oci` rules of 6.4 and 6.5) are not released yet and partly not implemented; see the note at
-the top of section 14.
+`oci` rules of 6.4 and 6.5) apply only where `oci` is enabled; see the note at the top of
+section 14.
 
 Changes to this document must be backwards compatible (new optional request fields, new
 response fields, new endpoints, new error codes) or must introduce `/api/v2`. When a new path
@@ -1372,8 +1372,8 @@ a `GET` response can be sent back after editing its grants, like `dependencies`.
 
 Rows 6.12 to 6.16 and 6.24 to 6.30 are `/api/v2` paths: the same method and path under
 `/api/v1` answers `410 gone` (1.1), except the `PATCH` of 6.25.2, which is new in `/api/v2`
-(`404`). Every other row is `/api/v1`. Rows 6.31 to 6.34 exist only for the `oci` ecosystem
-and are not released yet (section 14).
+(`404`). Every other row is `/api/v1`. Rows 6.31 to 6.34 exist only for the `oci` ecosystem,
+which has to be enabled (section 14).
 
 ### 6.1 Auth entry identifiers
 
@@ -4181,14 +4181,13 @@ through both would be two different packages.
 
 ## 14. OCI registry (`/v2/…`)
 
-> **Status: implemented in the Worker, not released.** The Worker's code has the publish (6.4,
-> 6.5), the read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of
-> versions and packages, `reindex` (6.11), `gc` (6.33), `prune` (6.34) with
-> `OCI_UNTAGGED_RETENTION_DAYS`, referrers with the artifacts of older cosign
-> versions (6.4, 14.7) and the rules for old clients (section 3).
-> While the module is being completed, `oci` is not in the default of `ECOSYSTEMS` and has to be
-> enabled there. **Not implemented yet:** everything in `sreg` (the `sreg oci`
-> commands, Helm charts included). This note is removed when the module ships.
+> **Status: complete in the Worker, opt-in.** The Worker implements the publish (6.4, 6.5), the
+> read protocol of this section, manual tags (6.31, 6.32), yank, unyank, the delete of versions and
+> packages, `reindex` (6.11), `gc` (6.33), `prune` (6.34) with `OCI_UNTAGGED_RETENTION_DAYS`,
+> referrers with the artifacts of older cosign versions (6.4, 14.7) and the rules for old clients
+> (section 3). `oci` is not in the default of `ECOSYSTEMS` and has to be enabled there. Publishing
+> needs `sreg` 0.7.0, the first release with the `sreg oci` commands. The end-to-end verification
+> with the real clients is pending; this note is removed after it.
 
 The read part of the OCI Distribution API, as used by docker, containerd (Kubernetes), podman,
 Helm, ORAS and cosign, for Docker and OCI images, Helm OCI charts, other OCI artifacts and

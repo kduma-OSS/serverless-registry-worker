@@ -29,13 +29,28 @@ out breaking changes and changes that require a data migration in their own sect
 - `docs/spec.md` (Publishing) lists the field each ecosystem fills from `published` for
   client-side cooldowns; npm, NuGet, Swift, generic and Maven already had theirs and are
   unchanged.
-
-### Changed
-
-- The specification, the API contract and the deployment guide now specify the OCI module
-  (ecosystem `oci`: Docker and OCI images, Helm charts, referrers, the `/v2/` read protocol,
-  tag, `gc` and `prune` endpoints). The module is specified, not implemented: this release
-  does not serve `/v2/` and rejects `oci`.
+- **OCI module** (ecosystem `oci`): a private registry for Docker and OCI images, Helm charts and
+  other OCI artifacts. It is opt-in: add `oci` to `ECOSYSTEMS`. Publishing and managing images needs
+  `sreg` 0.7.0; older clients get `426` for them and keep working for the other ecosystems. It was
+  tested on a paid Workers plan only, not on Workers Free, where publishing is expected to exceed
+  the CPU limit.
+  - Images are published through `sreg` with presigned uploads (there is no `docker push`) and
+    pulled from `/v2/` with docker, containerd, podman, Helm, ORAS and cosign. Layers are stored
+    once per repository. Upload URLs work for 12 hours.
+  - Versions are immutable. The automatic tags `latest`, `1` and `1.4` name the highest stable
+    version among those the credential may read; manual tags such as `stable` can be moved.
+  - Signatures, SBOMs and attestations are stored as referrers, listed by the Referrers API and
+    deleted with the last image they belong to; signatures of older cosign versions
+    (`sha256-….sig`) work, too.
+  - Yank, unyank, delete and reindex as for every ecosystem; grants can cover repositories at any
+    depth with `acme/**`.
+  - Garbage collection of unreferenced blobs by the hourly cron, and on demand with
+    `POST /api/v1/packages/oci/<name>/gc`.
+  - `POST /api/v1/packages/oci/<name>/prune` deletes old untagged versions;
+    `OCI_UNTAGGED_RETENTION_DAYS` (off by default) lets the cron do it.
+  - The panel shows platforms, attestations, tags, referrers and annotations, and how to pull.
+  - Backups have to include `oci/blobs/` and `oci/state/` next to `oci/pkg/`; see the deployment
+    guide.
 
 ### Requires migration
 

@@ -584,13 +584,11 @@ it, in the consumer view.
 
 ### Docker and OCI images
 
-> **Status: implemented in the Worker, not released.** The Worker's code can publish, serve,
-> tag, yank, delete, reindex and collect images, with their signatures, SBOMs and other
-> referrers (cosign included), but there is no `sreg` with the `sreg oci` commands yet, and Helm
-> charts through `sreg` and the pruning of untagged versions are not implemented. What this
-> subsection says about them describes the approved design. This note is removed when the module ships. The
-> design is in the [specification](spec.md) ("OCI module"), the protocol in the
-> [API contract](api.md#14-oci-registry-v2).
+> **Status: complete in the Worker, off by default.** Everything the Worker does for images is
+> implemented and has to be enabled with `ECOSYSTEMS` (below). Publishing needs `sreg` 0.7.0 or
+> later, the first release with the `sreg oci` commands. The end-to-end verification with the real
+> clients on a real deployment is still pending. The design is in the [specification](spec.md)
+> ("OCI module"), the protocol in the [API contract](api.md#14-oci-registry-v2).
 
 The OCI module turns the registry into a private registry for container images, Helm charts
 stored as OCI artifacts and other OCI artifacts, with their signatures, SBOMs and
@@ -604,11 +602,9 @@ clients** (docker, containerd and Kubernetes, podman, Helm, ORAS, cosign) from
 > installation that enables `oci` ([section 8](#8-cloudflare-free-plan-limits)).
 
 **Enabling it.** Ecosystems are enabled with the `ECOSYSTEMS` variable
-([Optional variables](#optional-variables)). Until the module is released, `oci` has to be added
-to the list by hand. Once the module ships, `oci` is part of the default list, so an installation that never set `ECOSYSTEMS` has it enabled after the update.
-An installation that set `ECOSYSTEMS` itself must add `oci` to its list; to keep the module
-off, set `ECOSYSTEMS` to a list without it. While `oci` is disabled, `/v2/` answers `404` and
-nothing in the panel mentions images. OCI clients talk to the root of the host (`/v2/`), so
+([Optional variables](#optional-variables)), and `oci` is not in its default: set it to
+`composer,npm,cargo,generic,nuget,swift,maven,oci`, or to the ecosystems you use and `oci`.
+While `oci` is disabled, `/v2/` answers `404` and nothing in the panel mentions images. OCI clients talk to the root of the host (`/v2/`), so
 the registry must be reachable under a host name of its own, the custom domain or the
 `workers.dev` address, not under a path prefix.
 
@@ -714,10 +710,17 @@ create a [public registry on a domain of its own](#public-registries-on-other-do
 
 **Throughput.** Every commit and every tag change of a repository writes one small state
 document, and R2 accepts about one write per second to the same object. A repository therefore
-takes **about one commit or tag change per second**; `sreg` waits and retries on its own.
+takes **about one commit, tag change, yank or delete per second**; `sreg` waits and retries on
+its own.
 Different repositories do not affect each other. A pipeline that publishes many images of one
 repository at once (a matrix of variants) is slowed down, not broken. One publish may hold at
 most 512 blobs and 64 manifests.
+
+**Deleting a signed image** takes several of these writes: one deletes the version, its tags and
+its manifest, and more remove its signatures, SBOMs and other referrers, which go with the last
+version that contains what they refer to. The request starts with that and the hourly cron
+finishes what is left. Until then the referrers can no longer be pulled, but may still be
+listed in the panel. Referrers of an image that another version contains, too, are kept.
 
 **Storage and cleanup.** The layers of a repository are shared by its versions and are never
 shared across repositories. Deleting a version does not delete its layers at once: the hourly
@@ -732,15 +735,22 @@ one repository completely with `sreg oci gc` (`--dry-run` to see what it would d
 was deleted, or after a repository was recovered ([Backups](#9-backups)).
 
 **Retention of untagged versions.** Publishing only a manual tag (`sreg oci publish image.tar
-acme/api:edge`), and every signature or SBOM, creates an untagged version. They are kept until
-somebody removes them:
+acme/api:edge`) creates a version without a name, and when the tag moves on, the old one stays
+behind untagged. Such versions are kept until somebody removes them:
 
 - by hand: `sreg oci prune` (`--dry-run` first) deletes the untagged versions of a repository
-  that are older than the retention period, have no manual tag and are not a signature, SBOM
-  or attestation of an image that still exists;
-- automatically: set `OCI_UNTAGGED_RETENTION_DAYS` (for example `30`) and the hourly cron does
-  the same for every repository, within a budget. The variable is unset by default, which
-  turns automatic retention off.
+  that are at least as old as the period and have no manual tag. It is
+  `POST /api/v1/packages/oci/<name>/prune` and needs an `admin` credential or a `delete` grant
+  for all versions (`*`) of the repository. A request deletes at most 20 versions, one state write
+  each, and the client repeats it until nothing is left;
+- automatically: set `OCI_UNTAGGED_RETENTION_DAYS` to a whole number of days (for example `30`)
+  and the hourly cron does the same for every repository, within a budget, so the first cleanup
+  of a large registry takes several hours. The variable is unset by default, which turns
+  automatic retention off; it does not run while `oci` is disabled.
+
+Signatures, SBOMs and other referrers are never pruned themselves: they stay as long as an image
+they belong to and go with the last one. **An untagged version that is used only by its digest is
+pruned, too**: give it a version name or a manual tag to keep it.
 
 Named versions (`1.4.2`, `main-abc123`) are never removed automatically.
 
@@ -1231,6 +1241,11 @@ elsewhere:
     first time a version references it (measured: 50 MiB in 0.6 s), and refuses it when the
     bytes do not match the digest in its key. Nothing has to be done by hand, but the first
     publish that reuses a large restored layer takes longer.
+
+  With [retention](#docker-and-oci-images) enabled, check the manual tags before the cron runs: a
+  recovered repository has lost them, so images that only a tag kept are untagged now and
+  can be deleted when they are old enough. Unset `OCI_UNTAGGED_RETENTION_DAYS` until the tags are
+  set again.
 
   After the restore, pull one image by tag and one by digest, and publish a rebuilt image:
   only its changed layers should be uploaded.

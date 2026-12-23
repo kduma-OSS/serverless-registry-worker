@@ -6,7 +6,7 @@ We are building a private, serverless package repository for Composer, npm, carg
 
 **What we build**
 
-- A Worker serving the native read protocols of seven ecosystems plus a simple JSON feed for generic files, from a single R2 bucket.
+- A Worker serving the native read protocols of eight ecosystems plus a simple JSON feed for generic files, from a single R2 bucket.
 - A push model: the CLI packs and uploads a version in the publishing pipeline (GHA); the Worker owns the index.
 - Named credentials per consumer project, with grants for packages and version ranges, safe to commit into the consumer's repository.
 - Optional public access: an admin can open selected packages to anyone, without a token, under a separate `/public/<eco>/…` entry point of every protocol (see Public access).
@@ -707,7 +707,7 @@ All native-protocol responses have `Cache-Control: private, no-store` – indexe
 
 ## OCI module
 
-> **Status: implemented in the Worker, not released.** The Worker's code has publishing, the read protocol, automatic and manual tags, yank, delete, `reindex`, garbage collection, prune and retention, and referrers with the artifacts of older cosign versions; `oci` is not in the default of `ECOSYSTEMS` until the module is released. Not implemented yet: everything in `sreg` (the `sreg oci` commands, Helm charts included). This note is removed when the module ships.
+> **Status: complete in the Worker, opt-in.** Everything on the server side is implemented: publishing, the read protocol, automatic and manual tags, yank, delete, `reindex`, garbage collection, prune and retention, referrers with the artifacts of older cosign versions, and the panel. `oci` is not in the default of `ECOSYSTEMS`; it has to be named there. Publishing needs `sreg` 0.7.0, the first release with the `sreg oci` commands. The end-to-end verification with the real clients is pending; this note is removed after it.
 
 The `oci` ecosystem hosts Docker and OCI images (single- and multi-architecture), Helm charts stored as OCI artifacts, arbitrary OCI artifacts, and the signatures, SBOMs and attestations attached to them (the Referrers API). The adapter lives in `src/adapters/oci/`. Images are pushed only through `sreg` (presigned `PUT` to R2) and pulled through the native read API under `/v2/` by docker, containerd and Kubernetes, podman, ORAS, Helm and cosign. The request behind it is issue #39 of the Worker's repository; where this design departs from it is listed at the end of the section. The exact HTTP shapes are in docs/api.md (6.4 for publishing, 6.31 to 6.34, section 14).
 
