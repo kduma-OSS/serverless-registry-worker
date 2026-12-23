@@ -28,6 +28,7 @@ function credential(read: Grant[] = READ): Credential {
     yank_grants: [],
     delete_grants: [],
     include_public: false,
+    group_display: "full",
     migrationIssues: [],
   };
 }
@@ -208,6 +209,13 @@ describe("the grants tab without an analysis", () => {
     expect(out).not.toContain("data-grant-warnings");
     expect(out).not.toContain("data-effective-access");
     expect(out).not.toContain("could not be computed");
+  });
+
+  it("links to the analysis until it is shown or has failed", () => {
+    const link = 'href="/admin/credentials/shop?tab=grants&amp;check=1"';
+    expect(page()).toContain(link);
+    expect(page({ checks: { read: CHECK } })).not.toContain("data-grants-analyse");
+    expect(page({ checksFailed: true })).not.toContain("data-grants-analyse");
   });
 
   it("notes a skipped analysis and leaves the hint slots empty", () => {

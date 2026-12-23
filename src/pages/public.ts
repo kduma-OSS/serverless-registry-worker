@@ -13,6 +13,7 @@
 
 import { ECOS, type Eco } from "../adapters/types";
 import type { Grant } from "../core/grants";
+import type { GroupDisplay } from "../core/groups";
 import type { MigrationIssue } from "../core/grantMigration";
 import {
   isAddableProposal,
@@ -22,7 +23,7 @@ import {
 } from "../core/public";
 import { dangerZone } from "./admin";
 import { ECO_NAMES, breadcrumbs, ecoBadge, packageHref, plural } from "./catalog";
-import { attr, errorMessage } from "./components";
+import { attr, errorMessage, groupDisplayField } from "./components";
 import {
   GRANTS_SCRIPT,
   grantTemplate,
@@ -195,7 +196,7 @@ ${addRegistryForm(data)}
 // One registry
 // ---------------------------------------------------------------------------------------------
 
-/** The tabs of a registry's page (`?tab=`); `settings` only for a repository. */
+/** The tabs of a registry's page (`?tab=`). */
 export const REGISTRY_TABS = ["grants", "entry", "settings", "danger"] as const;
 
 export type RegistryTab = (typeof REGISTRY_TABS)[number];
@@ -218,6 +219,8 @@ export interface RegistryPageData {
   /** The tab shown; default `grants`. */
   tab?: RegistryTab;
   grants: Grant[];
+  /** How much of the package groups the registry shows. */
+  groupDisplay: GroupDisplay;
   /** What the migration narrowed or could not carry over (docs/api.md 5.4). */
   migrationIssues: readonly MigrationIssue[];
   dependencies: PublicDependencyRow[];
@@ -416,6 +419,20 @@ ${done}
 </section>`;
 }
 
+const GROUP_DISPLAY_HINT =
+  "Whether the public package list and its pages show the package groups. Anyone can then read the names of the groups that hold a public package; hidden groups never show.";
+
+/** The settings of the default registry: how much of the package groups it shows. */
+function defaultSettingsForm(display: GroupDisplay): SafeHtml {
+  return markup`<section class="section" aria-label="Settings">
+<form class="box form" data-api-form="display" data-api-method="PATCH" data-api-url="/api/v2/public-access" data-api-next="${DEFAULT_REGISTRY_HREF}?tab=settings">
+${groupDisplayField(display, GROUP_DISPLAY_HINT)}
+<p class="error" role="alert" data-form-error hidden></p>
+<div class="form-actions"><button type="submit">Save</button></div>
+</form>
+</section>`;
+}
+
 function settingsForm(repository: PublicRepository, href: string): SafeHtml {
   return markup`<section class="section" aria-label="Settings">
 <form class="box form" data-api-form="repository" data-api-method="PATCH" data-api-url="${repositoryApi(repository.id)}" data-api-next="${href}?tab=settings">
@@ -424,6 +441,7 @@ function settingsForm(repository: PublicRepository, href: string): SafeHtml {
 <label for="registry-hosts">Hosts</label>
 <input id="registry-hosts" name="hosts" type="text" required spellcheck="false" value="${repository.hosts.join(" ")}">
 <p class="hint">Separated by spaces or commas; each must be a custom domain of this Worker in the Cloudflare dashboard.</p>
+${groupDisplayField(repository.group_display, GROUP_DISPLAY_HINT)}
 <p class="error" role="alert" data-form-error hidden></p>
 <div class="form-actions"><button type="submit">Save</button></div>
 </form>
@@ -450,19 +468,15 @@ function registryTabBar(
 
 /**
  * `GET /admin/public/default` and `GET /admin/public/repositories/<id>`: one public registry in
- * tabs (`?tab=`): Grants (with the dependency review), Entry points, Settings (a repository's
- * name and hosts) and Danger zone (not for the default registry while it is off).
+ * tabs (`?tab=`): Grants (with the dependency review), Entry points, Settings (how
+ * much of the package groups it shows, and a repository's name and hosts) and Danger zone (not for the default registry while it is off).
  */
 export function publicRegistryPage(ctx: PageContext, data: RegistryPageData): string {
   const { repository } = data;
   const title = repository?.name ?? "Default";
   const href = repository === undefined ? DEFAULT_REGISTRY_HREF : repositoryHref(repository.id);
   const off = data.grants.length === 0;
-  const tabs = REGISTRY_TABS.filter(
-    (tab) =>
-      (tab !== "settings" || repository !== undefined) &&
-      (tab !== "danger" || repository !== undefined || !off),
-  );
+  const tabs = REGISTRY_TABS.filter((tab) => tab !== "danger" || repository !== undefined || !off);
   const requested = data.tab ?? "grants";
   const tab = tabs.includes(requested) ? requested : "grants";
   const notice =
@@ -491,7 +505,10 @@ ${dependencies(data, repository === undefined ? ADD_PUBLIC_ACTION : `${href}/add
       body = entryPoints(data.ecosystems, data.bases);
       break;
     case "settings":
-      body = repository === undefined ? markup`` : settingsForm(repository, href);
+      body =
+        repository === undefined
+          ? defaultSettingsForm(data.groupDisplay)
+          : settingsForm(repository, href);
       break;
     case "danger":
       body =

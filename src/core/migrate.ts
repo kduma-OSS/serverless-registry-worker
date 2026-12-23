@@ -10,10 +10,17 @@ import { ECOS } from "../adapters/types";
 import type { Env } from "../env";
 import { SCHEMA_VERSION } from "../version";
 import { listCredentials } from "./auth";
+import { configuredPublicUrl } from "./config";
 import { rebuildGhRepoIndex } from "./ghindex";
-import { PACKAGES_META_KEY, rebuildDepsGraph, rebuildPackagesMeta } from "./storage";
+import { writeRepairMarker } from "./settle";
+import {
+  PACKAGES_META_KEY,
+  readPackagesMeta,
+  rebuildDepsGraph,
+  rebuildPackagesMeta,
+} from "./storage";
 
-export type MigrateEnv = Pick<Env, "AUTH" | "R2_BUCKET">;
+export type MigrateEnv = Pick<Env, "AUTH" | "R2_BUCKET" | "PUBLIC_URL">;
 
 /** KV key of the data schema version (an integer; missing = 0). */
 export const SCHEMA_VERSION_KEY = "schema_version";
@@ -22,6 +29,11 @@ export const MIGRATE_LOCK_KEY = "migrate:lock";
 /** Lifetime in seconds. A crashed run stops renewing the lock. */
 export const MIGRATE_LOCK_TTL = 300;
 
+/** KV key of where migration 6 stopped: `<eco>/<name>` of the last package of a whole chunk. */
+export const MIGRATE6_CURSOR_KEY = "migrate:6:cursor";
+/** How many repair markers migration 6 writes between two stores of its cursor. */
+export const MIGRATE6_CHUNK = 100;
+
 /**
  * What a migration's `run` reports besides finishing: `"incomplete"` means it did a bounded part
  * of its work and must be called again; the schema version is then not stamped.
@@ -29,10 +41,10 @@ export const MIGRATE_LOCK_TTL = 300;
 // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- most migrations return nothing
 export type MigrationOutcome = void | "incomplete";
 
-/** One step that brings the data to schema version `to`. */
+/** One step that brings the data to schema version `to`; `now` is the time the step starts. */
 export interface Migration {
   to: number;
-  run(env: MigrateEnv): Promise<MigrationOutcome>;
+  run(env: MigrateEnv, now: Date): Promise<MigrationOutcome>;
 }
 
 /** Every migration, in ascending `to` order. */
@@ -70,6 +82,37 @@ export const MIGRATIONS: readonly Migration[] = [
   // rewritten in bulk: KV has no lock and no compare-and-swap, so a run that lost the lock could
   // put a stale copy over newer data (a revoked grant, a one-time-code step). `runMigrations`
   // stamps the target after the last step.
+  {
+    // 6: every composer and cargo package has a repair marker, so the hourly repair rebuilds
+    // their indexes with the publication time (`published-time`/`time` in p2, `pubtime` in the
+    // sparse index; docs/spec.md "Publishing"). Disabled ecosystems are included: the repair
+    // keeps their markers until they are enabled. The repair rebuilds with the current
+    // `PUBLIC_URL`, and the URL in the marker is only its fallback; without `PUBLIC_URL` there
+    // is no URL to record (the indexes hold the origin of the request that built them), so no
+    // markers are written and the indexes gain the fields on the next change of each package.
+    // Packages are handled in a stable order and a cursor is stored after every chunk, so a run
+    // cut short (the subrequest limit of a large registry) is continued by the retry instead of
+    // starting over; the retry may write the markers of at most one chunk again, which is
+    // harmless (the repair consumes a package's markers together).
+    to: 6,
+    async run(env, now) {
+      const publicUrl = configuredPublicUrl(env);
+      if (publicUrl === undefined) return;
+      const meta = await readPackagesMeta(env);
+      const after = (await env.AUTH.get(MIGRATE6_CURSOR_KEY)) ?? "";
+      const pending = (["cargo", "composer"] as const)
+        .flatMap((eco) =>
+          Object.keys(meta[eco]).map((name) => ({ eco, name, id: `${eco}/${name}` })),
+        )
+        .filter((p) => p.id > after)
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      for (const [i, { eco, name, id }] of pending.entries()) {
+        await writeRepairMarker(env, eco, name, publicUrl, [], now);
+        if ((i + 1) % MIGRATE6_CHUNK === 0) await env.AUTH.put(MIGRATE6_CURSOR_KEY, id);
+      }
+      await env.AUTH.delete(MIGRATE6_CURSOR_KEY);
+    },
+  },
 ];
 
 /** The stored schema version; 0 when missing or not a non-negative integer. */
@@ -116,6 +159,7 @@ async function runStep(
   migration: Migration,
   env: MigrateEnv,
   renew: () => Promise<void>,
+  now: Date,
 ): Promise<MigrationOutcome> {
   let pending: Promise<void> | undefined;
   let failure: { error: unknown } | undefined;
@@ -136,7 +180,7 @@ async function runStep(
   );
   let result: MigrationOutcome;
   try {
-    result = await migration.run(env);
+    result = await migration.run(env, now);
   } finally {
     clearInterval(timer);
     await pending;
@@ -211,7 +255,7 @@ export async function runMigrations(
     const due = migrations.filter((m) => m.to > from && m.to <= target);
     for (const [i, migration] of due.entries()) {
       await renew();
-      if ((await runStep(migration, env, renew)) === "incomplete") {
+      if ((await runStep(migration, env, renew, new Date(now()))) === "incomplete") {
         incomplete = true;
         break;
       }

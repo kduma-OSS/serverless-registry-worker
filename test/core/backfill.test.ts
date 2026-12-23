@@ -58,6 +58,18 @@ describe("backfillDigests", () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it("never changes published or publishedBy when it adds digests", async () => {
+    const original = await seed();
+    expect(original.published).toBe("2026-10-28T10:00:00Z");
+    expect(await run()).toMatchObject({ updated: true });
+    const after = await read();
+    expect(after?.files[0]?.digests?.sha1).toBe(SHA1);
+    expect(after?.published).toBe("2026-10-28T10:00:00Z");
+    expect(after?.publishedBy).toBe("ci");
+    expect(await run()).toMatchObject({ updated: false });
+    expect((await read())?.published).toBe("2026-10-28T10:00:00Z");
+  });
+
   it.each(["missing", "size", "sha256"])(
     "rejects a %s artifact without changing the manifest",
     async (problem) => {

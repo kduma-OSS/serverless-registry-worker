@@ -129,6 +129,7 @@ function credential(): Credential {
     yank_grants: [],
     delete_grants: [],
     include_public: false,
+    group_display: "full",
     migrationIssues: [],
   };
 }
@@ -267,6 +268,7 @@ describe("the picker on the credential pages", () => {
       bases: ["https://packages.example.com/public"],
       dependenciesKnown: true,
       migrationIssues: [],
+      groupDisplay: "off",
     });
     expect(html).toContain("data-grants");
     for (const absent of [

@@ -36,6 +36,10 @@ archives go straight to and from R2 through presigned URLs, never through the Wo
   environment.
 - **Immutable versions**: a published version never changes; an admin can yank it (hidden
   from resolution, lockfiles keep working), unyank it again, or delete it.
+- **Trustworthy publication times**: every version carries the time it was committed to the
+  registry, which the publisher cannot choose, in each ecosystem's native field (npm `time`,
+  Composer `published-time`, cargo `pubtime`, NuGet `published`, Swift `publishedAt`), so
+  client-side cooldowns such as Composer's `policy.cooldown` or Cargo's `min-publish-age` work.
 - **Admin panel**: credentials, grants and secrets, packages and versions, settings and an
   update check, with no framework and no external resources.
 - **Nothing to run**: one Worker, one R2 bucket and one KV namespace; the free plan is enough

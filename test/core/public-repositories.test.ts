@@ -33,6 +33,7 @@ const SDK: PublicRepository = {
   name: "Acme SDK",
   hosts: ["sdk.example.com"],
   grants: [{ eco: "npm", package: "@acme/sdk", versions: "*", transitive: false }],
+  group_display: "off",
   migrationIssues: [],
 };
 
@@ -60,8 +61,43 @@ describe("parseRepositoryBody", () => {
       name: "docs",
       hosts: ["docs.example.com"],
       grants: [],
+      group_display: "off",
       migrationIssues: [],
     });
+  });
+
+  it("sets how much of the package groups it shows, and keeps it when absent", () => {
+    const body = { id: "docs", hosts: ["docs.example.com"] };
+    expect(parseRepositoryBody({ ...body, group_display: "full" }, [], main).group_display).toBe(
+      "full",
+    );
+    const current: PublicRepository = { ...SDK, group_display: "simplified" };
+    expect(parseRepositoryBody({ name: "New" }, [current], main, current).group_display).toBe(
+      "simplified",
+    );
+    for (const bad of ["on", true, null]) {
+      expect(refused(() => parseRepositoryBody({ group_display: bad }, [SDK], main, SDK))).toBe(
+        "`group_display` must be `off`, `full` or `simplified`.",
+      );
+    }
+  });
+
+  it("stores the display unless it is off, and reads an unknown one as off", async () => {
+    await writePublicRepositories(env, [
+      SDK,
+      { ...SDK, id: "docs", hosts: ["docs.example.com"], group_display: "simplified" },
+    ]);
+    const text = (await env.AUTH.get(PUBLIC_REPOSITORIES_KEY)) ?? "";
+    expect(text.match(/group_display/g)).toHaveLength(1);
+    const read = await readPublicRepositories(env, { fresh: true });
+    expect(read.map((r) => [r.id, r.group_display])).toEqual([
+      ["acme-sdk", "off"],
+      ["docs", "simplified"],
+    ]);
+    await env.AUTH.put(PUBLIC_REPOSITORIES_KEY, text.replace('"simplified"', '"everything"'));
+    const odd = await readPublicRepositories(env, { fresh: true });
+    expect(odd.map((r) => r.group_display)).toEqual(["off", "off"]);
+    await writePublicRepositories(env, []);
   });
 
   it("validates the id, name, hosts and grants", () => {
@@ -139,8 +175,8 @@ describe("stored repositories", () => {
     );
     const read = await readPublicRepositories(env, { fresh: true });
     expect(read).toEqual([
-      { id: "aa", name: "aa", hosts: ["a.example"], grants: [], migrationIssues: [] },
-      { id: "bb", name: "bb", hosts: ["same.example"], grants: [], migrationIssues: [] },
+      { ...SDK, id: "aa", name: "aa", hosts: ["a.example"], grants: [] },
+      { ...SDK, id: "bb", name: "bb", hosts: ["same.example"], grants: [] },
     ]);
   });
 

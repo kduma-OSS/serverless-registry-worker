@@ -275,6 +275,29 @@ fieldset.plain {
   margin-top: 0;
 }
 
+.group-display {
+  margin: 1rem 0;
+}
+
+.group-display-label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.group-display .seg {
+  max-width: 24rem;
+  margin-bottom: 0.5rem;
+}
+
+.group-display .seg label {
+  margin: 0;
+}
+
+.group-display .hint {
+  margin-top: 0;
+}
+
 fieldset label,
 label.inline {
   display: inline-flex;
@@ -1339,6 +1362,15 @@ th {
   border-radius: 0 var(--radius) var(--radius) 0;
   background: var(--surface);
   color: var(--muted);
+  font-size: 0.9rem;
+}
+
+/* Dependency confusion: the residual risk of an ecosystem, above the snippets. */
+.snippet-warning {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
   font-size: 0.9rem;
 }
 

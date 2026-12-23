@@ -54,7 +54,7 @@ beforeAll(async () => {
 
 describe("the grants tab of a credential", () => {
   it("shows what the saved grants match and reach", async () => {
-    const html = await page("/admin/credentials/gpanel-reader?tab=grants");
+    const html = await page("/admin/credentials/gpanel-reader?tab=grants&check=1");
     expect(html).toContain("Matches 1 package, 1 version.");
     expect(html).toContain('data-warning="not_transitive"');
     expect(html).toContain("gpanel/app depends on gpanel/lib ^1.0");
@@ -62,8 +62,17 @@ describe("the grants tab of a credential", () => {
     expect(html).toContain('<a href="/packages/composer/gpanel%2Fapp">gpanel/app</a>');
   });
 
+  it("renders the grants without the analysis until it is asked for", async () => {
+    const html = await page("/admin/credentials/gpanel-reader?tab=grants");
+    expect(html).toContain('value="gpanel/app"');
+    expect(html).toContain("Save read grants");
+    expect(html).toContain('href="/admin/credentials/gpanel-reader?tab=grants&amp;check=1"');
+    expect(html).not.toContain("data-effective-access");
+    expect(html).not.toContain("Matches 1 package");
+  });
+
   it("does the analysis on the grants tab only", async () => {
-    const html = await page("/admin/credentials/gpanel-reader");
+    const html = await page("/admin/credentials/gpanel-reader?check=1");
     expect(html).not.toContain("data-effective-access");
     expect(html).not.toContain("data-grant-hint");
   });
