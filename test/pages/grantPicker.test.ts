@@ -15,6 +15,10 @@ interface Candidate {
 interface GrantPicker {
   parseKey(key: string): Candidate;
   missing(existing: Grant[], candidates: Candidate[], versions: string): Candidate[];
+  shows(
+    candidate: Candidate & { group: string },
+    filters: { text: string; eco: string; group: string; covered: string[] },
+  ): boolean;
   hintText(match: { packages: number; versions: number }, disabled: boolean): string;
   hintWarns(match: { packages: number; versions: number }, disabled: boolean): boolean;
   listWarnings(
@@ -68,6 +72,30 @@ describe("the pure part of the picker", async () => {
     expect(
       picker.missing([grant("composer", "other")], [{ eco: "npm", name: "other" }], "*"),
     ).toEqual([{ eco: "npm", name: "other" }]);
+  });
+
+  it("filters by the package name, the ecosystem and the group with its subgroups", () => {
+    const candidates = [
+      { eco: "composer", name: "acme/app", group: "g2" },
+      { eco: "npm", name: "Composer-Tools", group: "" },
+      { eco: "maven", name: "com.acme:sdk", group: "g3" },
+    ];
+    const names = (filters: Partial<Parameters<GrantPicker["shows"]>[1]>) =>
+      candidates
+        .filter((c) => picker.shows(c, { text: "", eco: "", group: "", covered: [""], ...filters }))
+        .map((c) => c.name);
+    expect(names({})).toEqual(["acme/app", "Composer-Tools", "com.acme:sdk"]);
+    // The name only: the ecosystem of `acme/app` is not part of it.
+    expect(names({ text: "composer" })).toEqual(["Composer-Tools"]);
+    expect(names({ text: "maven:" })).toEqual([]);
+    expect(names({ text: " ACME " })).toEqual(["acme/app", "com.acme:sdk"]);
+    expect(names({ text: "acme:sdk" })).toEqual(["com.acme:sdk"]);
+    expect(names({ eco: "composer" })).toEqual(["acme/app"]);
+    expect(names({ group: "g1", covered: ["g1", "g2"] })).toEqual(["acme/app"]);
+    expect(names({ group: "g2", covered: ["g2"], eco: "npm" })).toEqual([]);
+    expect(names({ group: "_" })).toEqual(["Composer-Tools"]);
+    // A group never covers the ungrouped packages, whatever the page lists for it.
+    expect(names({ group: "g4", covered: [""] })).toEqual([]);
   });
 
   it("writes the same hints as the server, with the same plurals", () => {

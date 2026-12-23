@@ -297,3 +297,21 @@ describe("a page that came without hints", () => {
     expect(publish.status()).toBeNull();
   });
 });
+
+describe("the picker dialog", () => {
+  it("selects only the packages whose name has the text of the filter", async () => {
+    const page = await open(grantsTab(["a"]));
+    const dialog = page.dialog();
+    page.list("read").fieldset.get("[data-grants-picker]").dispatch("click");
+    const filter = dialog.get("[data-picker-filter]");
+    filter.value = "composer";
+    filter.dispatch("input");
+    dialog.get("[data-picker-all]").dispatch("click");
+    expect(
+      dialog
+        .querySelectorAll("[data-picker-item] input")
+        .filter((box) => box.checked)
+        .map((box) => box.value),
+    ).toEqual(["npm:composer-tools"]);
+  });
+});

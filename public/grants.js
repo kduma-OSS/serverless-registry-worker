@@ -155,6 +155,20 @@ const GrantPicker = (function () {
     });
   }
 
+  // Whether the filters of the dialog show a candidate (`{eco, name, group}`, the group `""`
+  // when it has none). `text` is a substring of the NAME, ignoring case: the ecosystem has a
+  // filter of its own. `group` is `""` (any), `"_"` (ungrouped) or a group id; `covered` are
+  // the ids that group stands for, itself and its subgroups.
+  function shows(candidate, filters) {
+    if (candidate.name.toLowerCase().indexOf(filters.text.trim().toLowerCase()) === -1) {
+      return false;
+    }
+    if (filters.eco !== "" && candidate.eco !== filters.eco) return false;
+    if (filters.group === "") return true;
+    if (filters.group === "_") return candidate.group === "";
+    return candidate.group !== "" && filters.covered.indexOf(candidate.group) !== -1;
+  }
+
   function plural(count, noun) {
     return count + " " + noun + (count === 1 ? "" : "s");
   }
@@ -203,6 +217,7 @@ const GrantPicker = (function () {
   return {
     parseKey: parseKey,
     missing: missing,
+    shows: shows,
     hintText: hintText,
     hintWarns: hintWarns,
     listWarnings: listWarnings,
@@ -783,23 +798,21 @@ if (typeof document !== "undefined") {
       );
     }
 
-    // Hides the packages the filters rule out: the name (a substring, ignoring case), the
-    // ecosystem and the group. A chosen group covers its subgroups (`data-groups` lists them).
+    // Hides the packages the filters rule out (`data-groups` lists the ids a group covers).
     function filterPicker() {
-      const text = part("filter").value.trim().toLowerCase();
-      const eco = part("eco").value;
       const group = part("group");
-      const choice = group.value;
-      const covered = group.selectedOptions[0]
-        ? (group.selectedOptions[0].getAttribute("data-groups") || "").split(" ")
-        : [];
+      const option = group.selectedOptions[0];
+      const filters = {
+        text: part("filter").value,
+        eco: part("eco").value,
+        group: group.value,
+        covered: ((option && option.getAttribute("data-groups")) || "").split(" "),
+      };
       let shown = 0;
       boxes().forEach(function (box) {
-        const inGroup = box.getAttribute("data-group");
-        const matches =
-          box.value.toLowerCase().indexOf(text) !== -1 &&
-          (eco === "" || box.getAttribute("data-eco") === eco) &&
-          (choice === "" || (choice === "_" ? inGroup === "" : covered.indexOf(inGroup) !== -1));
+        const candidate = GrantPicker.parseKey(box.value);
+        candidate.group = box.getAttribute("data-group") || "";
+        const matches = GrantPicker.shows(candidate, filters);
         box.closest("[data-picker-item]").hidden = !matches;
         if (matches) shown++;
       });
