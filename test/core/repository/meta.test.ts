@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ensureState, readAvailableState } from "../../../src/core/repository/availability";
+import { commitGeneration } from "../../../src/core/repository/commit";
 import { findDigest } from "../../../src/core/repository/entries";
 import { settleRepositoryMeta } from "../../../src/core/repository/meta";
 import { deleteVersion, setYanked } from "../../../src/core/repository/modify";
@@ -9,6 +10,8 @@ import { MemoryBucket } from "../../support/memoryBucket";
 import {
   blob,
   context,
+  existing,
+  input,
   keysOf,
   NAME,
   patchState,
@@ -179,6 +182,34 @@ describe("findDigest", () => {
     expect((await find(() => false)).readable).toBeNull();
     const nothing = await findDigest(context(bucket), state, "0".repeat(64), () => true);
     expect(nothing).toEqual({ readable: null, other: null });
+  });
+
+  it("passes over objects that are not intact, asking once for each", async () => {
+    const bucket = new MemoryBucket();
+    const first = await publish(bucket, "1.0.0", uploadId("A"), [ROOT, LAYER]);
+    const existingLayer = existing(first, LAYER);
+    await publish(bucket, "1.1.0", uploadId("B"), [ROOT]);
+    await commitGeneration(
+      context(bucket, "C"),
+      input("1.2.0", uploadId("C"), [
+        [ROOT, { existing: existing(first, ROOT), uploaded: false }],
+        [LAYER, { existing: existingLayer, uploaded: false }],
+      ]),
+    );
+    await publish(bucket, "2.0.0", uploadId("D"), [ROOT, LAYER]);
+    const asked: string[] = [];
+    const find = (good: string) =>
+      findDigest(
+        context(bucket),
+        state,
+        LAYER.hex,
+        () => true,
+        (object) => Promise.resolve(asked.push(object) > 0 && object.endsWith(good)),
+      );
+    const state = await stateOf(bucket);
+    expect((await find(uploadId("D"))).readable?.via.version).toBe("2.0.0");
+    expect(asked).toEqual([existingLayer.object, `sha256/${LAYER.hex}/${uploadId("D")}`]);
+    expect(await find("none")).toEqual({ readable: null, other: null });
   });
 
   it("skips malformed entries", async () => {

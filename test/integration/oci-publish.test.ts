@@ -176,9 +176,55 @@ describe("init", () => {
         allows: () => true,
       });
     }
-    // An intact object that has lost its checksum is hashed.
+  });
+
+  it("has a file whose object lost its checksum uploaded once more, and never hashes it", async () => {
+    await publishImage(token, V1, "1.0.0");
+    const [key = ""] = await objectsOf(SHARED);
+    // As a tool restores it that does not know of checksums.
     await env.R2_BUCKET.put(key, SHARED.bytes);
-    expect((await init(token, V2, "1.2.0")).present).toEqual([nameOf(SHARED)]);
+    const { bucket, calls } = recording(env.R2_BUCKET);
+    const publish = async (version: string, by = token) => {
+      const started = await post<OciInit>("publish/init", by, initBody(V2, version), {
+        R2_BUCKET: bucket,
+      });
+      await upload(started.body, V2);
+      const { status } = await commit(by, started.body.uploadId, { R2_BUCKET: bucket });
+      return { status, present: started.body.present, uploadId: started.body.uploadId };
+    };
+    const first = await publish("1.1.0");
+    expect(first).toMatchObject({ status: 201, present: [] });
+    const own = `sha256/${SHARED.hex}/${first.uploadId}`;
+    expect((await stored("1.1.0")).objects[nameOf(SHARED)]).toBe(own);
+    // 1.0.0 comes first in the index and still has the old object.
+    expect(await publish("1.2.0")).toMatchObject({
+      status: 201,
+      present: V2.blobs.map(nameOf),
+    });
+    expect((await stored("1.2.0")).objects[nameOf(SHARED)]).toBe(own);
+    // Nor does the upload of somebody who had to prove that he has the file.
+    await deleteVersion(context(env.R2_BUCKET, "d"), { version: "1.1.0", allows: () => true });
+    await deleteVersion(context(env.R2_BUCKET, "e"), { version: "1.2.0", allows: () => true });
+    const narrow = await credential("narrow", "publish", only("2.*"));
+    const proof = await publish("2.0.0", narrow);
+    expect(proof).toMatchObject({ status: 201, present: [] });
+    expect((await stored("2.0.0")).objects[nameOf(SHARED)]).toBe(
+      `sha256/${SHARED.hex}/${proof.uploadId}`,
+    );
+    expect(calls.filter((call) => call.startsWith("get oci/blobs/"))).toEqual([]);
+    await expectSound();
+  });
+
+  it("hashes an object that lost its checksum after init had called it present", async () => {
+    await publishImage(token, V1, "1.0.0");
+    const started = await init(token, V2, "1.1.0");
+    expect(started.present).toEqual([nameOf(SHARED)]);
+    await upload(started, V2);
+    const [key = ""] = await objectsOf(SHARED);
+    await env.R2_BUCKET.put(key, new Uint8Array(SHARED.bytes.byteLength));
+    expect((await commit(token, started.uploadId)).body.error).toBe("upload_stale");
+    await env.R2_BUCKET.put(key, SHARED.bytes);
+    expect((await commit(token, started.uploadId)).status).toBe(201);
   });
 
   it("ignores index entries of versions that are not live", async () => {

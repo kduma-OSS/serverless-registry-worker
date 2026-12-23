@@ -185,19 +185,24 @@ function checkReferrer(
   return checkReferable(c, state, subject, (version) => input.mayReference(version));
 }
 
-/** Compares a stored object with the declaration of a file. */
+/**
+ * Compares a stored object with the declaration of a file. One for which R2 has no SHA-256, e.g.
+ * because a backup tool restored it, is read and hashed by `hash`, or is `unverified` when that
+ * is `null`.
+ */
 export async function verifyObject(
   c: RepoContext,
   ref: ObjectRef,
   file: Pick<ManifestFile, "size" | "sha256">,
-  hash: Hasher = sha256Hex,
-): Promise<"ok" | "missing" | "mismatch"> {
+  hash: Hasher | null,
+): Promise<"ok" | "missing" | "mismatch" | "unverified"> {
   const key = objectRefKey(c.adapter.eco, c.name, ref);
   const head = await c.bucket.head(key);
   if (head === null) return "missing";
   if (head.size !== file.size) return "mismatch";
   let sha256 = head.checksums.sha256 === undefined ? null : toHex(head.checksums.sha256);
   if (sha256 === null) {
+    if (hash === null) return "unverified";
     const object = await c.bucket.get(key);
     if (object === null) return "missing";
     sha256 = await hash(object.body);
@@ -224,7 +229,12 @@ async function requireUpload(
   }
 }
 
-/** Picks and verifies the object of one file. */
+/**
+ * Picks and verifies the object of one file. The Worker hashes an object itself only where there
+ * is no other to refer to: the caller's own upload, or one that `init` called present and that has
+ * lost its checksum since. Where the caller has uploaded the file, too, that object is taken
+ * instead, and so the next version need not ask again.
+ */
 async function chooseObject(
   c: RepoContext,
   state: RepositoryState | null,
@@ -247,7 +257,8 @@ async function chooseObject(
       !state.condemned.includes(object) &&
       (uploaded || inScope);
     if (usable && !inScope) await requireUpload(c, own, file, hash);
-    if (usable && (await verifyObject(c, object, file, hash)) === "ok") return object;
+    const found = usable && (await verifyObject(c, object, file, uploaded ? null : hash));
+    if (found === "ok") return object;
   }
   if (!uploaded) throw new ValidationError("upload_stale");
 

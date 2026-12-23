@@ -1885,6 +1885,8 @@ For **oci** the response to the example above is:
   caller's `publish` scope** (its `publish` grants and, for a login token, its `scopes`)
   already references. A blob the repository holds only in versions outside that scope is not
   `present`: the caller uploads it, and the upload is its proof of holding the content.
+  Neither is a blob whose object is damaged or has no SHA-256 stored in R2 (after a restore that
+  dropped the checksums): uploaded once more it has one.
 - `uploads` lists every other file. Each `putUrl` points at an object key of this upload alone
   (`oci/blobs/<repo>/sha256/<hex>/<uploadId>`), not at staging: R2 stores and enforces the
   SHA-256 of the presigned `PUT`, so the object is final once uploaded and `commit` copies
@@ -2065,7 +2067,8 @@ against garbage collection through the state document of the repository (spec, "
 1. The Worker reads the state document and picks the object of every file: an existing object
    for a file that was `present` (still referenced by a version inside the caller's `publish`
    scope and not marked for removal), or the caller's own upload, checked with `head()` (size
-   and SHA-256; an object for which R2 has no stored SHA-256 is hashed by the Worker). It
+   and SHA-256; an object for which R2 has no stored SHA-256 is hashed by the Worker, but only
+   when there is no other for the file). It
    checks immutability, the tags, the owners of a referrer's subject and the referrer limit
    again.
 2. It writes the version manifest and its index entries under keys of this commit attempt.

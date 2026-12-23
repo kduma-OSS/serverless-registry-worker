@@ -380,18 +380,24 @@ export async function readDescriptor(
 /**
  * Looks a digest up in the index: a holder among the live versions for which `readable` holds,
  * at which the search ends, and a holder among the others. Nothing may be told about `other` to
- * a caller who may not read its version, not even that it exists.
+ * a caller who may not read its version, not even that it exists. A readable holder whose object
+ * is not `intact`, which is asked once for each, is passed over.
  */
 export async function findDigest(
   c: RepoContext,
   state: RepositoryState,
   hex: string,
   readable: (version: string, role: EntryRole) => boolean,
+  intact: (object: ObjectRef) => Promise<boolean> = () => Promise.resolve(true),
 ): Promise<{ readable: DigestHolder | null; other: DigestHolder | null }> {
   let other: DigestHolder | null = null;
+  const damaged = new Set<ObjectRef>();
   for await (const holder of holdersOf(c, state, hex)) {
-    if (readable(holder.via.version, holder.role)) return { readable: holder, other };
-    other ??= holder;
+    if (!readable(holder.via.version, holder.role)) other ??= holder;
+    else if (!damaged.has(holder.object)) {
+      if (await intact(holder.object)) return { readable: holder, other };
+      damaged.add(holder.object);
+    }
   }
   return { readable: null, other };
 }

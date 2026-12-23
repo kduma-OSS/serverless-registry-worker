@@ -1237,18 +1237,20 @@ elsewhere:
     or rename anything.
   - **Stored checksums may be lost; that is handled.** R2 keeps the SHA-256 of an object that
     was uploaded through the registry, and the registry relies on it. Many S3 tools restore an
-    object without that checksum. The Worker then reads and hashes such an object itself the
-    first time a version references it (measured: 50 MiB in 0.6 s), and refuses it when the
-    bytes do not match the digest in its key. Nothing has to be done by hand, but the first
-    publish that reuses a large restored layer takes longer.
+    object without that checksum. Pulls work all the same, but the registry does not reuse such
+    an object for a new version: the first publish that contains the layer uploads it again, with
+    a checksum, and later ones reuse that copy. Nothing has to be done by hand, but the first
+    publish of every image after the restore uploads all of its layers, and until the versions
+    from before the restore are deleted those layers are stored twice.
 
   With [retention](#docker-and-oci-images) enabled, check the manual tags before the cron runs: a
   recovered repository has lost them, so images that only a tag kept are untagged now and
   can be deleted when they are old enough. Unset `OCI_UNTAGGED_RETENTION_DAYS` until the tags are
   set again.
 
-  After the restore, pull one image by tag and one by digest, and publish a rebuilt image:
-  only its changed layers should be uploaded.
+  After the restore, pull one image by tag and one by digest, and publish a rebuilt image. Only
+  its changed layers should be uploaded, or, when the checksums were lost, all of them the first
+  time and only the changed ones after that.
 
 ### Backfill Composer archive checksums
 

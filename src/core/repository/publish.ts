@@ -33,7 +33,7 @@ import {
 } from "./commit";
 import { repositoryContext } from "./context";
 import { type DigestHolder, findDigest, mapLimit } from "./entries";
-import { blobKey } from "./keys";
+import { blobKey, type ObjectRef } from "./keys";
 import { settleRepositoryMeta } from "./meta";
 import { checkReferable, refuseSubject } from "./referrers";
 import { checkNotPurging, entryOf, type RepoContext } from "./state";
@@ -120,17 +120,17 @@ export async function initRepository(
   // write per second to a key.
   const epoch = state?.epoch ?? (await ensureState(c));
   const choices = await mapLimit(c.concurrency, files, async (file): Promise<Choice> => {
-    const unknown: Choice = { name: file.name, holder: null, present: false };
-    if (state === null) return unknown;
-    const found = await findDigest(c, state, file.sha256, inScope);
-    const holder = found.readable ?? found.other;
-    // With another size the declaration is wrong, and R2 will refuse the upload.
-    if (holder === null || holder.size !== file.size) return unknown;
-    if (found.readable === null) return { name: file.name, holder, present: false };
+    const nobody: Choice = { name: file.name, holder: null, present: false };
+    if (state === null) return nobody;
     // The commit refuses a damaged object, and then the caller has to have uploaded the file:
-    // told that it is present, it would start again from here for ever.
-    const intact = (await verifyObject(c, holder.object, file)) === "ok";
-    return intact ? { name: file.name, holder, present: true } : unknown;
+    // told that it is present, it would start again from here for ever. And one without a stored
+    // SHA-256 would have to be hashed for every publish; uploaded once more it has one.
+    const isIntact = async (object: ObjectRef) =>
+      (await verifyObject(c, object, file, null)) === "ok";
+    const { readable, other } = await findDigest(c, state, file.sha256, inScope, isIntact);
+    if (readable !== null) return { name: file.name, holder: readable, present: true };
+    // With another size the declaration is wrong, and R2 will refuse the upload.
+    return other?.size === file.size ? { name: file.name, holder: other, present: false } : nobody;
   });
   const present = choices.filter((choice) => choice.present).map((choice) => choice.name);
 
