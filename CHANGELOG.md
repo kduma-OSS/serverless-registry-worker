@@ -29,6 +29,29 @@ out breaking changes and changes that require a data migration in their own sect
 - `docs/spec.md` (Publishing) lists the field each ecosystem fills from `published` for
   client-side cooldowns; npm, NuGet, Swift, generic and Maven already had theirs and are
   unchanged.
+- Dev builds: a version published by CI for a push or a pull request,
+  `<base>-alpha.0.<channel>.<number>.g<sha>` (`1.4.3-alpha.0.main.20261223101502.g3f2a1bc`),
+  in npm, cargo, generic, NuGet, Swift and Maven (Composer not yet). `POST /api/v1/publish/init`
+  takes a `dev` object for one, the manifest and `/api/v1/packages` gain `build` (channel,
+  commit, run and whether a GitHub Actions token vouched for them), and a GitHub token can only
+  publish into the dev channel of its own `ref`, so a pull request cannot move `main`.
+- The grant clause `dev:<pattern>` (`dev:*`, `dev:main`, `dev:pr-*`) in `versions`, for every
+  role and for public grants: the only way to a dev build.
+- npm serves the newest build of a dev channel under the dist-tag `dev-<channel>`, and the
+  generic feed under `?channel=<channel>` (`latest` and its download).
+- `DEV_RETENTION_DAYS` (default `7`, `0` turns it off): when a dev build is committed, the dev
+  builds of the package older than that are deleted, except the newest of each dev channel.
+
+### Changed
+
+- A grant whose `versions` is `*` no longer covers a version in the dev build format, and such a
+  version can only be published with the `dev` field. No other version is affected.
+- No "latest" names a dev build while the package has another visible version: npm `latest` and
+  `next`, Maven `<latest>` and `<release>`, the Swift `latest-version` link, cargo
+  `max_version`, the generic `latest`, NuGet search and the panel.
+- npm refuses a `tag` of the form `dev-<channel>` for an ordinary version, and the generic
+  feed answers `404` instead of `400` to `?channel=<name>` when the name is a dev channel
+  without a visible build.
 
 ### Requires migration
 
