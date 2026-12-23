@@ -142,6 +142,7 @@ import {
   GRANT_ISSUE_NOTICES,
   newCredentialPage,
   type CredentialPageData,
+  type NewCredentialData,
   type ScopeEdit,
   type SecretFormValues,
 } from "./pages/credentials";
@@ -939,8 +940,36 @@ const adminCredentials = adminRoute(async (r, _identity, ctx) =>
   htmlResponse(credentialsPage(ctx, (await listCredentialViews(r.env)).credentials, r.now)),
 );
 
-const newCredential = adminRoute(async (r, _identity, ctx) =>
-  htmlResponse(newCredentialPage(ctx, { ecosystems: enabledEcosystems(r.env) })),
+/**
+ * What the grant pickers of the credential pages offer: every package an admin sees and the
+ * groups (docs/spec.md, the panel). Nothing is loaded while the bucket check fails (the lists
+ * would be those of the wrong bucket), and a failing load only leaves the picker out: the live
+ * preview and the rest of the page do not depend on it.
+ */
+async function pickerData(
+  env: Env,
+  identity: Identity,
+  ctx: PageContext,
+): Promise<Pick<NewCredentialData, "picker" | "live">> {
+  if (ctx.bucketProblem !== undefined) return {};
+  try {
+    const [packages, groups] = await Promise.all([
+      listPackageSummaries(env, identity),
+      readGroups(env),
+    ]);
+    return { live: true, picker: { packages, groups } };
+  } catch {
+    return { live: true };
+  }
+}
+
+const newCredential = adminRoute(async (r, identity, ctx) =>
+  htmlResponse(
+    newCredentialPage(ctx, {
+      ecosystems: enabledEcosystems(r.env),
+      ...(await pickerData(r.env, identity, ctx)),
+    }),
+  ),
 );
 
 /** The login of a project's tokens. */
@@ -982,20 +1011,28 @@ function handoverResponse(page: string): Response {
 }
 
 /** `POST /admin/credentials/new`: the page with the first secret, or the form again. */
-const createCredentialPost = adminRoute(async (r, _identity, ctx) => {
+const createCredentialPost = adminRoute(async (r, identity, ctx) => {
   const form = (await readForm(r.request)) ?? new URLSearchParams();
   const { body, values, password, repeat } = credentialForm(form);
   const ecosystems = enabledEcosystems(r.env);
-  const again = (error: string, status: number) =>
-    htmlResponse(newCredentialPage(ctx, { ecosystems, error, values }), status);
+  const again = async (error: string, status: number) =>
+    htmlResponse(
+      newCredentialPage(ctx, {
+        ecosystems,
+        error,
+        values,
+        ...(await pickerData(r.env, identity, ctx)),
+      }),
+      status,
+    );
   const problem = passwordProblem(password, repeat);
-  if (problem !== null) return again(problem, 400);
+  if (problem !== null) return await again(problem, 400);
   let created: Awaited<ReturnType<typeof createCredential>>;
   try {
     created = await createCredential(r.env, body, r.now);
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
-    return again(err.message, err.status);
+    return await again(err.message, err.status);
   }
   const { project, roles } = created.credential;
   const kind = roles.join(" + ");
@@ -1095,6 +1132,7 @@ async function analyseGrants(
  */
 async function renderCredential(
   r: PanelRequest,
+  identity: Identity,
   ctx: PageContext,
   project: string,
   refused?: { error: string; values: SecretFormValues; status: number },
@@ -1138,6 +1176,7 @@ async function renderCredential(
       : edit === null && editScope === undefined
         ? credentialTab(r.url.searchParams.get("tab"))
         : "secrets";
+  const picker = tab === "grants" ? await pickerData(r.env, identity, ctx) : {};
   // Only when asked for: a broad grant in a large registry may cost more CPU than a request has,
   // and that must not take the page that edits the grants with it.
   const asked = tab === "grants" && r.url.searchParams.get("check") === "1";
@@ -1149,6 +1188,7 @@ async function renderCredential(
     login: loginOf(r.env, project),
     tab,
     ...analysis,
+    ...picker,
     addSecret: r.url.searchParams.get("add") === "1" || edit !== null,
     secretError: refused?.error,
     secretValues: refused?.values ?? edit ?? undefined,
@@ -1169,8 +1209,8 @@ function grantsNotice(r: PanelRequest): { notice?: string } {
   return publicNotice(r, GRANT_ISSUE_NOTICES);
 }
 
-const credentialView = adminRoute(async (r, _identity, ctx) =>
-  renderCredential(r, ctx, r.params.project ?? ""),
+const credentialView = adminRoute(async (r, identity, ctx) =>
+  renderCredential(r, identity, ctx, r.params.project ?? ""),
 );
 
 /**
@@ -1178,13 +1218,13 @@ const credentialView = adminRoute(async (r, _identity, ctx) =>
  * `login` secret with the password page, a `gh` secret goes back to the credential; an error
  * shows the credential with the form again.
  */
-const addSecretPost = adminRoute(async (r, _identity, ctx) => {
+const addSecretPost = adminRoute(async (r, identity, ctx) => {
   const project = r.params.project ?? "";
   const form = (await readForm(r.request)) ?? new URLSearchParams();
   const { body, values, password, repeat } = secretForm(form);
   const problem = passwordProblem(password, repeat);
   if (problem !== null) {
-    return renderCredential(r, ctx, project, { error: problem, values, status: 400 });
+    return renderCredential(r, identity, ctx, project, { error: problem, values, status: 400 });
   }
   let added: Awaited<ReturnType<typeof addSecret>>;
   try {
@@ -1193,9 +1233,13 @@ const addSecretPost = adminRoute(async (r, _identity, ctx) => {
     if (!(err instanceof ValidationError)) throw err;
     // A credential that is gone is answered with its `404` page.
     if (err.code === "not_found" && err.message === "Credential not found.") {
-      return renderCredential(r, ctx, project);
+      return renderCredential(r, identity, ctx, project);
     }
-    return renderCredential(r, ctx, project, { error: err.message, values, status: err.status });
+    return renderCredential(r, identity, ctx, project, {
+      error: err.message,
+      values,
+      status: err.status,
+    });
   }
   const next = { href: `${credentialHref(project)}?tab=secrets`, label: "Back to the credential" };
   if (added.login !== undefined) {
@@ -1235,7 +1279,7 @@ const addSecretPost = adminRoute(async (r, _identity, ctx) => {
  * `POST /admin/credentials/<project>/secrets/<id>`: changes the roles of a secret in place and
  * goes back to the secrets tab; an error shows the form again.
  */
-const updateSecretPost = adminRoute(async (r, _identity, ctx) => {
+const updateSecretPost = adminRoute(async (r, identity, ctx) => {
   const project = r.params.project ?? "";
   const id = r.params.id ?? "";
   const form = (await readForm(r.request)) ?? new URLSearchParams();
@@ -1245,9 +1289,9 @@ const updateSecretPost = adminRoute(async (r, _identity, ctx) => {
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
     if (err.code === "not_found" && err.message === "Credential not found.") {
-      return renderCredential(r, ctx, project);
+      return renderCredential(r, identity, ctx, project);
     }
-    return renderCredential(r, ctx, project, undefined, {
+    return renderCredential(r, identity, ctx, project, undefined, {
       id,
       scope,
       error: err.message,
@@ -1477,7 +1521,7 @@ const ISSUE_DONE: Readonly<Record<IssueAction, string>> = {
  * `POST /admin/credentials/<project>/grant-issues/<id>`: "Mark as reviewed", "Replace with…" or
  * "Remove" on a migration issue of a credential, written as the `PATCH` of `/api/v2` is.
  */
-const credentialIssuePost = adminRoute(async (r, _identity, ctx) => {
+const credentialIssuePost = adminRoute(async (r, identity, ctx) => {
   const form = (await readForm(r.request)) ?? new URLSearchParams();
   const project = r.params.project ?? "";
   try {
@@ -1489,7 +1533,7 @@ const credentialIssuePost = adminRoute(async (r, _identity, ctx) => {
     if (err.code === "not_found" && (await getCredential(r.env, project)) === null) {
       return htmlResponse(messagePage(ctx, "Not found", "This credential does not exist."), 404);
     }
-    return renderCredential(r, ctx, project, undefined, undefined, {
+    return renderCredential(r, identity, ctx, project, undefined, undefined, {
       error: err.message,
       status: err.status,
     });

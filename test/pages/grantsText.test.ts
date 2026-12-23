@@ -225,6 +225,9 @@ class FakeElement {
   closest(selector: string) {
     return selector === "[data-grants-toggle]" ? this.hit : null;
   }
+  matches() {
+    return false;
+  }
 }
 
 class FakeField extends FakeElement {
@@ -316,6 +319,9 @@ class FakeFieldset {
   }
   getAttribute(name: string) {
     return { "data-grant-kind": this.role, "data-grant-role": this.role }[name] ?? null;
+  }
+  hasAttribute(name: string) {
+    return this.getAttribute(name) !== null;
   }
   closest() {
     return this.form;

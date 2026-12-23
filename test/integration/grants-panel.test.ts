@@ -77,3 +77,48 @@ describe("the grants tab of a credential", () => {
     expect(html).not.toContain("data-grant-hint");
   });
 });
+
+describe("the package picker of the credential pages", () => {
+  it("lists the packages with their group on the grants tab and the creation form", async () => {
+    // Put gpanel/lib in a new group, as the Organize mode of the package list does.
+    const moved = await exports.default.fetch(
+      new Request(`${ORIGIN}/admin/packages/move`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: ORIGIN,
+          "sec-fetch-site": "same-origin",
+          cookie,
+        },
+        body: new URLSearchParams([
+          ["package", "composer:gpanel/lib"],
+          ["target", ""],
+          ["new_name", "Picker group"],
+          ["new_parent", ""],
+        ]),
+        redirect: "manual",
+      }),
+    );
+    expect(moved.status).toBe(303);
+    const id = /to=([^&]+)/.exec(moved.headers.get("location") ?? "")?.[1] ?? "";
+    expect(id).not.toBe("");
+
+    for (const path of ["/admin/credentials/gpanel-reader?tab=grants", "/admin/credentials/new"]) {
+      const html = await page(path);
+      expect(html).toContain('<dialog id="grant-picker"');
+      expect(html).toContain('<datalist id="grant-packages-composer">');
+      expect(html).toContain('<option value="gpanel/lib"></option>');
+      expect(html).toContain(`value="composer:gpanel/lib" data-eco="composer" data-group="${id}"`);
+      expect(html).toContain('value="composer:gpanel/app" data-eco="composer" data-group=""');
+      expect(html).toContain(`<option value="${id}" data-groups="${id}">Picker group</option>`);
+      expect(html).toContain('data-grants-check="/api/v1/grants/check"');
+      expect(html).toContain("data-grants-picker hidden");
+    }
+  });
+
+  it("loads the picker on the grants tab only", async () => {
+    const html = await page("/admin/credentials/gpanel-reader");
+    expect(html).not.toContain("grant-picker");
+    expect(html).not.toContain("<datalist");
+  });
+});

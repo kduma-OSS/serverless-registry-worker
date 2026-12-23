@@ -55,6 +55,7 @@ import {
   grantsHint,
   textHint,
 } from "./grantHelp";
+import { grantPicker, hasPicker, type PickerData } from "./grantPicker";
 import { inlineCode, markup, reasonSentence, type SafeHtml } from "./html";
 import { layout, type PageContext } from "./layout";
 
@@ -222,6 +223,9 @@ ${narrowed.map(
 </div>`;
 }
 
+/** Where the script posts the grants it previews. */
+const CHECK_PATH = "/api/v1/grants/check";
+
 /** What the analysis found about one saved grant row. */
 export interface RowHint {
   match: GrantMatch;
@@ -244,7 +248,7 @@ function rowHint(check: GrantCheck | null | undefined, index: number): RowHint |
  * The slot under a grant row's fields (`data-grant-hint`, a polite live region the script
  * updates): what the grant matches, in the warning style when it matches nothing.
  */
-function grantHint(hint: RowHint | null): SafeHtml {
+export function grantHint(hint: RowHint | null): SafeHtml {
   let text = "";
   let warn = false;
   if (hint !== null) {
@@ -292,6 +296,14 @@ function grantWarnings(grants: readonly Grant[], check: GrantCheck): SafeHtml {
 <p class="hint" data-grant-yank-incomplete${attr("hidden", !check.yankCheckIncomplete)}>Not every dependency was checked for yanked versions.</p>`;
 }
 
+/** The same slots with nothing in them, for a form whose script fills them while it is edited. */
+const EMPTY_WARNINGS = grantWarnings([], {
+  grants: [],
+  packages: [],
+  warnings: [],
+  yankCheckIncomplete: false,
+});
+
 /**
  * The collapsed "Effective access" under the read grants: every package the grants reach, with
  * how many of its versions are covered explicitly and through dependencies.
@@ -317,6 +329,7 @@ function effectiveAccess(check: GrantCheck): SafeHtml {
 </table>`;
   return markup`<details class="effective-access" data-effective-access>
 <summary>Effective access (${plural(check.packages.length, "package")})</summary>
+<p class="hint" data-effective-stale hidden>Shows the saved grants; save to update.</p>
 ${body}
 </details>`;
 }
@@ -341,12 +354,19 @@ export function grantsFieldset(
     prefix?: string;
     stored?: StoredGrants;
     check?: GrantCheck | null;
+    /** The script previews the grants while they are edited (`POST /api/v1/grants/check`). */
+    live?: boolean;
+    /** The page has a package picker: show its "Add packages…" button (once scripts run). */
+    picker?: boolean;
   } = {},
 ): SafeHtml {
   // The public grants open no dependencies unless told to (docs/api.md 6.25).
   const opens = options.transitiveDefault ?? true;
   const prefix = options.prefix ?? `${role}_`;
-  const { stored, check } = options;
+  const { stored } = options;
+  // A live fieldset always has the slots of the analysis, for the script to fill.
+  const live = options.live === true;
+  const check = live && options.check === undefined ? null : options.check;
   const hasNotes =
     stored !== undefined &&
     grants.some(
@@ -365,13 +385,18 @@ export function grantsFieldset(
       rowHint(check, i),
     ),
   );
-  const warnings = check === undefined || check === null ? "" : grantWarnings(grants, check);
-  return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}"${opens ? "" : markup` data-transitive-default="false"`} aria-labelledby="${headingId}"${attr("hidden", hidden)}>
+  const warnings =
+    check === undefined || check === null
+      ? live
+        ? EMPTY_WARNINGS
+        : ""
+      : grantWarnings(grants, check);
+  return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}"${opens ? "" : markup` data-transitive-default="false"`} aria-labelledby="${headingId}"${live ? markup` data-grants-check="${CHECK_PATH}"` : ""}${attr("hidden", hidden)}>
 ${grantsHint(opens)}
-<div class="grants-tools"><button type="button" class="secondary small" data-grants-toggle hidden>Edit as text</button></div>
+<div class="grants-tools">${options.picker === true ? markup`<button type="button" class="secondary small" data-grants-picker hidden>Add packages…</button>` : ""}<button type="button" class="secondary small" data-grants-toggle hidden>Edit as text</button></div>
 <p class="error" role="alert" data-grants-text-error hidden></p>
 <div data-grants-rows-pane>
-${warnings}
+${live ? markup`<p class="hint" role="status" data-grants-check-status hidden></p>` : ""}${warnings}
 <div data-grant-rows>${rows}</div>
 <button type="button" class="secondary small" data-add-grant>Add grant</button>
 </div>
@@ -583,6 +608,10 @@ export interface NewCredentialData {
   ecosystems: Eco[];
   error?: string;
   values?: CredentialFormValues;
+  /** The grants preview while they are edited. */
+  live?: boolean;
+  /** The packages and groups the picker offers; absent: no suggestions and no picker. */
+  picker?: PickerData;
 }
 
 /** `GET /admin/credentials/new`: the create form alone. */
@@ -613,7 +642,10 @@ export function newCredentialPage(ctx: PageContext, data: NewCredentialData): st
   const sections = GRANT_ROLES.map((role) => {
     const shown = roles.includes(role);
     return markup`<h2 class="form-heading" id="new-${role}-grants"${attr("hidden", !shown)} data-grants-heading data-role="${role}">${grantsHeading(role)}</h2>
-${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown)}${role === "read" ? readSettings(values.includePublic, values.groupDisplay, !shown) : ""}`;
+${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown, {
+  live: data.live === true,
+  picker: hasPicker(data.picker),
+})}${role === "read" ? readSettings(values.includePublic, values.groupDisplay, !shown) : ""}`;
   });
   return layout(
     ctx,
@@ -650,7 +682,8 @@ ${grantSyntaxHelp()}
 ${sections}
 <button type="submit">Create credential</button>
 </form>
-${grantTemplate(ecosystems)}
+${grantTemplate(ecosystems, true, data.live === true)}
+${grantPicker(data.picker)}
 </div>`,
     { page: "credential-new", section: "credentials", scripts: [GRANTS_SCRIPT] },
   );
@@ -826,6 +859,8 @@ function grantsSection(
   feedback: GrantsFeedback,
   checks: CredentialPageData["checks"],
   failed: boolean,
+  live: boolean,
+  picker: boolean,
 ): SafeHtml {
   const { project } = credential;
   const url = apiPathV2("credentials", project);
@@ -837,7 +872,12 @@ function grantsSection(
   const shown = GRANT_ROLES.filter((role) => credential.roles.includes(role));
   const forms = shown.map((role) => {
     const form = markup`<form class="box" data-api-form="grants" data-api-method="PATCH" data-api-url="${url}" data-grants-field="${role}_grants">
-${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`, false, { stored, check: failed ? null : checks?.[role] })}${role === "read" ? readSettings(credential.include_public, credential.group_display) : ""}
+${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`, false, {
+  stored,
+  check: failed ? null : checks?.[role],
+  live,
+  picker,
+})}${role === "read" ? readSettings(credential.include_public, credential.group_display) : ""}
 ${FORM_ERROR}
 <div class="form-actions"><button type="submit">Save ${role} grants</button></div>
 </form>
@@ -1063,6 +1103,10 @@ export interface CredentialPageData {
   checks?: Partial<Record<GrantRole, GrantCheck>>;
   /** The analysis was skipped or failed: the grants show without it, with a note. */
   checksFailed?: boolean;
+  /** The grants preview while they are edited (`tab=grants`, the bucket check passed). */
+  live?: boolean;
+  /** The packages and groups the picker offers; absent: no suggestions and no picker. */
+  picker?: PickerData;
 }
 
 /** The tab bar under the heading: plain links, the current one marked. */
@@ -1098,8 +1142,13 @@ export function credentialPage(ctx: PageContext, data: CredentialPageData): stri
       body = overview(credential, data.login, now);
       break;
     case "grants":
-      body = markup`${grantsSection(credential, ecosystems, data.grants ?? {}, data.checks, data.checksFailed === true)}
-${isAdminOnly(credential) ? "" : grantTemplate(ecosystems, true, true)}`;
+      body = markup`${grantsSection(credential, ecosystems, data.grants ?? {}, data.checks, data.checksFailed === true, data.live === true, hasPicker(data.picker))}
+${
+  isAdminOnly(credential)
+    ? ""
+    : markup`${grantTemplate(ecosystems, true, true)}
+${grantPicker(data.picker)}`
+}`;
       break;
     case "secrets": {
       const values = data.secretValues ?? NO_SECRET_VALUES;
