@@ -172,7 +172,7 @@
   }
 
   const BODIES = {
-    // `data-grants-field` names the list a form saves (`read_grants`, `publish_grants`, `yank_grants`, `delete_grants`).
+    // `data-grants-field` names the list a form saves (`read_grants`, `publish_grants`, `yank_grants`, `delete_grants`, `deprecate_grants`).
     grants: function (form) {
       const body = {};
       body[form.getAttribute("data-grants-field") || "grants"] = grants(form);

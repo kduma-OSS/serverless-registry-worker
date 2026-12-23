@@ -177,6 +177,19 @@ describe("credential records without the marker (0.5.0)", () => {
     expect(record?.migrationIssues.map((i) => i.id)).toEqual(["read-2"]);
   });
 
+  it("reads without deprecate grants, which 0.5.0 did not have", async () => {
+    const project = unique("no-deprecate-");
+    await putRaw(project, {
+      project,
+      roles: ["yank"],
+      auth: [KEY_ENTRY],
+      grants: { read: [], publish: [], yank: LEGACY_READ, delete: [] },
+    });
+    const record = await getCredential(env, project);
+    expect(record?.grants.deprecate).toEqual([]);
+    expect(record?.grants.yank).toHaveLength(3);
+  });
+
   it("is translated again, identically, on every read (nothing is written by a read)", async () => {
     const project = unique("readonly-");
     const raw = {

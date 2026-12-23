@@ -506,7 +506,7 @@ function packageRoute(
     if (!hasRole(identity, ...allowed)) {
       const shown = await asPublic(r, ctx);
       if (shown !== null) return shown;
-      // A credential that only yanks or deletes sees its packages but cannot read their files.
+      // A credential that only yanks, deletes or deprecates sees its packages but cannot read their files.
       if (hasRole(identity, "yank", "delete", "deprecate")) {
         const text = "This page is only for credentials that can read packages.";
         return htmlResponse(messagePage(ctx, "Forbidden", text), 403);
@@ -1537,7 +1537,7 @@ async function startSession(
 
 /**
  * Whether a secret with these roles opens the panel of its credential: it needs a role other
- * than `publish` (`read`, `yank`, `delete` or `admin`). A secret limited to `publish` does not
+ * than `publish` (`read`, `yank`, `delete`, `deprecate` or `admin`). A secret limited to `publish` does not
  * open the panel of a credential that has others (a credential that only publishes gets the
  * publish notice).
  */
@@ -1605,7 +1605,7 @@ const login: PanelHandler = async (r) => {
     if (!(err instanceof ValidationError) || err.code !== "unauthorized") throw err;
     error = err.message;
   }
-  // A yank, unyank or delete login token is not a panel login.
+  // A yank, unyank, delete or deprecate login token is not a panel login.
   if (auth !== null && auth.identity.ops !== undefined) auth = null;
   // A secret limited to `publish` does not open the panel of a credential that can also read.
   if (auth !== null && !opensPanel(auth.identity.record, auth.identity.roles)) auth = null;
@@ -1757,7 +1757,7 @@ async function authorizePending(r: PanelRequest, state: AuthorizeState) {
   if (record === null) return null;
   const entry = await findLogin(record, pending.entry, r.now.getTime());
   // A pull or publish login token carries `read` or `publish`, so a login with neither signs in
-  // on those pages no more than it issues such a token; a yank, unyank or delete is for any login.
+  // on those pages no more than it issues such a token; a yank, unyank, delete or deprecate is for any login.
   if (
     entry === null ||
     (!isAdminPurpose(state.session.purpose) &&

@@ -617,7 +617,7 @@ function parseScope(value: unknown, roles: readonly Kind[]): Kind[] | undefined 
   }
   for (const role of value) {
     if (!SCOPE_ROLES.includes(role as Kind)) {
-      invalid("`scope` may only list read, publish, yank, delete and admin.");
+      invalid("`scope` may only list read, publish, yank, delete, deprecate and admin.");
     }
     if (!roles.includes(role as Kind)) invalid(`This credential has no ${String(role)} role.`);
   }
@@ -650,7 +650,9 @@ function parseRoles(body: Record<string, unknown>): Kind[] {
   if (roles !== undefined) {
     if (kind !== undefined) invalid("Give `roles` or `kind`, not both.");
     if (!isRoleSet(roles)) {
-      invalid("`roles` must be a non-empty list of read, publish, yank, delete and admin.");
+      invalid(
+        "`roles` must be a non-empty list of read, publish, yank, delete, deprecate and admin.",
+      );
     }
     return roles;
   }
@@ -891,7 +893,9 @@ export async function updateGrants(
   let roles = record.roles;
   if (body.roles !== undefined) {
     if (!isRoleSet(body.roles)) {
-      invalid("`roles` must be a non-empty list of read, publish, yank, delete and admin.");
+      invalid(
+        "`roles` must be a non-empty list of read, publish, yank, delete, deprecate and admin.",
+      );
     }
     if (record.roles.includes("admin") && !body.roles.includes("admin")) {
       const admins = (await listCredentials(env)).filter((r) => r.roles.includes("admin"));

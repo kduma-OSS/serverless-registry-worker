@@ -1,7 +1,7 @@
 /**
  * Package listing for the home page, the panel and the CLI (docs/api.md 6.6–6.7). `read`
  * credentials see only the versions their explicit grants cover, and under each package the
- * dependencies its grant opens transitively (5.3); `yank` and `delete` credentials see the
+ * dependencies its grant opens transitively (5.3); `yank`, `delete` and `deprecate` credentials see the
  * versions their own grants cover (no dependencies); `admin` sees everything; `publish`
  * credentials may not list packages.
  */

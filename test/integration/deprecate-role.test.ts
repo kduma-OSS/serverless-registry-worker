@@ -128,6 +128,30 @@ describe("the deprecate role", () => {
     expect((await patch([ALL])).status).toBe(200);
   });
 
+  it("keeps the deprecate grants when another role's grants are saved", async () => {
+    const yank: Grant = { eco: "npm", package: "@acme/*", versions: "1.*" };
+    const saved = await call("PATCH", "/api/v2/credentials/tidy", {
+      token: admin,
+      body: { yank_grants: [yank] },
+    });
+    expect(saved.status).toBe(200);
+    const read = await call("GET", "/api/v2/credentials/tidy", { token: admin });
+    expect(await read.json()).toMatchObject({
+      yank_grants: [yank],
+      deprecate_grants: [{ ...ALL, transitive: true }],
+      migrationIssues: [],
+    });
+  });
+
+  it("names the role when a request lists an unknown one", async () => {
+    const res = await call("PATCH", "/api/v2/credentials/tidy", {
+      token: admin,
+      body: { roles: ["nope"] },
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json<ErrorBody>()).message).toContain("delete, deprecate and admin");
+  });
+
   it("cannot yank or delete with only the deprecate role", async () => {
     const res = await call("POST", "/api/v1/packages/composer/acme%2Fone/1.0.0/yank", {
       token: deprecator,
