@@ -515,8 +515,8 @@ the cost of PBKDF2 and the one-time code itself. Operators should add a rate lim
   - a write that replaces a list from which entries were left out answers
     `426 client_too_old` as well, and changes nothing: an update of a credential or of the
     public-access rules (`/api/v2`, 6.12 to 6.16, 6.24 to 6.30) whose stored grants include an
-    `oci` grant. Such a client never saw those grants, so writing its list back would delete
-    them silently. Credentials and rules without `oci` grants are written as before.
+    `oci` grant, and the removal of all public grants (6.25.1). Such a client never saw those grants, so writing its list back would delete
+    them silently. A credential or a public repository can be deleted by its name. Credentials and rules without `oci` grants are written as before.
 
   `X-Min-Client-Version` and `minClientVersion` (6.2) keep reporting the general minimum. A
   request without `X-Client-Version` (a browser, the panel, a script) is never filtered. The
@@ -3034,7 +3034,8 @@ every `/public/…` path of this host answers `404`. The public repositories (6.
 affected. It is idempotent: when the default registry is off already it answers the same.
 Response `200`: the resulting `PublicAccess` (`grants: []`, `dependencies: []`, and
 `migrationIssues`: the `narrowed` issues drop with their grants, the `unsupported` ones stay,
-5.4).
+5.4). Errors: `426 client_too_old`, and nothing is removed, for a client that was not shown all of
+the grants (section 3).
 
 ### 6.25.2 `PATCH /api/v2/public-access`
 

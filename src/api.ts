@@ -309,6 +309,9 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
     {
       auth: ADMIN,
       handler: async (c) => {
+        if (c.hidden.size > 0) {
+          requireCompleteGrants(c.hidden, (await readPublicAccess(c.env, { fresh: true })).grants);
+        }
         const access = await replacePublicGrants(c.env, [], []);
         return ok(visibleGrants(c.hidden, { ...access, dependencies: [] }));
       },

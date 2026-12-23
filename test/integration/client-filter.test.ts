@@ -282,6 +282,7 @@ describe("writes that replace a list", () => {
     ["a credential", "PATCH", "/api/v2/credentials/reader", { read_grants: [composer] }],
     ["its other roles", "PATCH", "/api/v2/credentials/mixed", { read_grants: [composer] }],
     ["the public grants", "PUT", "/api/v2/public-access", { grants: [composer] }],
+    ["the removal of all public grants", "DELETE", "/api/v2/public-access", undefined],
     ["a repository", "PATCH", "/api/v2/public-repositories/images", { grants: [composer] }],
   ];
 
@@ -315,14 +316,18 @@ describe("writes that replace a list", () => {
     }
   });
 
-  it("are possible again once no oci grant is left, and removing all always is", async () => {
+  it("are possible again once no oci grant is left", async () => {
     const put = (version: string | undefined, grants: Grant[]) =>
       send("PUT", "/api/v2/public-access", admin, version, { grants });
     expect((await put(OLD, [composer])).status).toBe(200);
     expect((await put("0.7.0", both)).status).toBe(200);
     expect((await put(OLD, [composer])).status).toBe(426);
-    const removed = await send("DELETE", "/api/v2/public-access", admin, OLD);
-    expect(removed).toMatchObject({ status: 200, body: { grants: [] } });
+    // Removing all would remove the ones it was not shown, too.
+    const remove = (version: string) => send("DELETE", "/api/v2/public-access", admin, version);
+    expect((await remove(OLD)).status).toBe(426);
+    expect((await put("0.7.0", [composer])).status).toBe(200);
+    expect(await remove(OLD)).toMatchObject({ status: 200, body: { grants: [] } });
+    // A credential is deleted as a whole, by its name.
     expect((await send("DELETE", "/api/v2/credentials/fresh", admin, OLD)).status).toBe(200);
   });
 });
