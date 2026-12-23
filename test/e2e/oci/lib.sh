@@ -9,7 +9,8 @@
 
 KEYS="E2E_URL E2E_ADMIN_PROJECT E2E_ADMIN_PASSWORD E2E_ADMIN_TOKEN E2E_SREG_SRC E2E_SREG_VERSION
 E2E_FIRST_RUN E2E_ONLY E2E_SKIP E2E_KEEP E2E_KIND E2E_SCALE E2E_BIG_MB E2E_PARALLEL E2E_TIMEOUT
-E2E_REGISTRY_PORT E2E_BASE_IMAGE E2E_TAIL_WORKER E2E_LAB_PORT"
+E2E_REGISTRY_PORT E2E_BASE_IMAGE E2E_TAIL_WORKER E2E_LAB_PORT
+E2E_S3_ENDPOINT E2E_S3_BUCKET E2E_S3_ACCESS_KEY_ID E2E_S3_SECRET_ACCESS_KEY"
 
 harness_error() { printf 'harness error: %s\n' "$*" >&2; exit 2; }
 
@@ -38,8 +39,9 @@ set_defaults() {
   : "${E2E_FIRST_RUN:=0}" "${E2E_KEEP:=0}" "${E2E_KIND:=0}" "${E2E_SCALE:=0}" "${E2E_BIG_MB:=64}"
   : "${E2E_PARALLEL:=8}" "${E2E_TIMEOUT:=300}" "${E2E_REGISTRY_PORT:=5055}"
   : "${E2E_BASE_IMAGE:=busybox:stable}" "${E2E_TAIL_WORKER:=}" "${E2E_LAB_PORT:=8790}"
+  : "${E2E_S3_ENDPOINT:=}" "${E2E_S3_BUCKET:=}" "${E2E_S3_ACCESS_KEY_ID:=}" "${E2E_S3_SECRET_ACCESS_KEY:=}"
   # Tools started from here have no business with these.
-  export -n E2E_ADMIN_PASSWORD E2E_ADMIN_TOKEN
+  export -n E2E_ADMIN_PASSWORD E2E_ADMIN_TOKEN E2E_S3_ACCESS_KEY_ID E2E_S3_SECRET_ACCESS_KEY
 }
 
 check_number() { case "$2" in ''|*[!0-9]*) harness_error "$1 must be a number" ;; esac; }
@@ -48,7 +50,7 @@ check_filters() {
   local item
   for item in $(printf '%s,%s' "$E2E_ONLY" "$E2E_SKIP" | tr ',' ' '); do
     case "$item" in
-      [1-9]|setup|publish|pull|protocol|grants|lifecycle|concurrency|scale|teardown) ;;
+      [1-9]|10|setup|publish|pull|protocol|grants|lifecycle|concurrency|scale|restore|teardown) ;;
       *) harness_error "unknown section: $item" ;;
     esac
   done
@@ -78,11 +80,26 @@ check_config() {
   if [ -z "$E2E_ADMIN_TOKEN" ] && { [ -z "$E2E_ADMIN_PROJECT" ] || [ -z "$E2E_ADMIN_PASSWORD" ]; }; then
     harness_error "set E2E_ADMIN_TOKEN, or E2E_ADMIN_PROJECT and E2E_ADMIN_PASSWORD"
   fi
+  check_s3
   if [ -z "$CLEANUP" ]; then
     [ -f "$E2E_SREG_SRC/crates/cli/Cargo.toml" ] ||
       harness_error "E2E_SREG_SRC is not a checkout of serverless-registry-cli"
     command -v cargo >/dev/null 2>&1 || harness_error "cargo is required to build sreg"
   fi
+}
+
+# The S3 access to the bucket: all of it or none.
+check_s3() {
+  case "$E2E_S3_ENDPOINT$E2E_S3_BUCKET$E2E_S3_ACCESS_KEY_ID$E2E_S3_SECRET_ACCESS_KEY" in '') return 0 ;; esac
+  if [ -z "$E2E_S3_ENDPOINT" ] || [ -z "$E2E_S3_BUCKET" ] || [ -z "$E2E_S3_ACCESS_KEY_ID" ] || [ -z "$E2E_S3_SECRET_ACCESS_KEY" ]; then
+    harness_error "set all of E2E_S3_ENDPOINT, E2E_S3_BUCKET, E2E_S3_ACCESS_KEY_ID and E2E_S3_SECRET_ACCESS_KEY, or none"
+  fi
+  E2E_S3_ENDPOINT="${E2E_S3_ENDPOINT%/}"
+  [ "$LAB" = 1 ] && return 0
+  case "$E2E_S3_ENDPOINT" in https://*) ;; *) harness_error "E2E_S3_ENDPOINT must use https" ;; esac
+  case "${E2E_S3_ENDPOINT#https://}" in
+    */*|*@*|*\?*|'') harness_error "E2E_S3_ENDPOINT must be https://<host>, without the bucket" ;;
+  esac
 }
 
 # --- a run ----------------------------------------------------------------------------------------
@@ -109,6 +126,11 @@ start_run() {
   SECTION=setup
   [ -z "$E2E_ADMIN_TOKEN" ] || secret "$E2E_ADMIN_TOKEN"
   [ -z "$E2E_ADMIN_PASSWORD" ] || secret "$E2E_ADMIN_PASSWORD"
+  if [ -n "$E2E_S3_BUCKET" ]; then
+    secret "$E2E_S3_ACCESS_KEY_ID"
+    secret "$E2E_S3_SECRET_ACCESS_KEY"
+    printf '%s\n' "$E2E_S3_ENDPOINT" "$E2E_S3_BUCKET" "$E2E_S3_ACCESS_KEY_ID" "$E2E_S3_SECRET_ACCESS_KEY" > "$WORK/cred/s3"
+  fi
   # The CLI finds its daemon through a context in ~/.docker, which an own DOCKER_CONFIG hides.
   DOCKER_ENDPOINT="${DOCKER_HOST:-}"
   if [ -z "$DOCKER_ENDPOINT" ] && command -v docker >/dev/null 2>&1; then
@@ -130,7 +152,7 @@ on_exit() {
     wait "$WATCHDOG" 2>/dev/null
   fi
   [ -z "$CHECK_PID" ] || kill -TERM -- "-$CHECK_PID" 2>/dev/null
-  section 9 teardown "Teardown" section_teardown
+  section 10 teardown "Teardown" section_teardown
   lab_stop
   write_report
   if [ -n "$CLEANUP" ]; then
@@ -194,6 +216,7 @@ run_sections() {
   section 6 lifecycle "Lifecycle" section_lifecycle
   section 7 concurrency "Concurrency" section_concurrency
   section 8 scale "Scale" section_scale
+  section 9 restore "Backup and restore" section_restore
 }
 
 # --- state, shared by the checks ---------------------------------------------------------------------
@@ -214,6 +237,7 @@ need_problem() {
   case "$1" in
     -) ;;
     +*) has "${1#+}" || echo "needs an earlier step that did not run or succeed (${1#+})" ;;
+    s3) [ -f "$WORK/cred/s3" ] || echo "set E2E_S3_ENDPOINT, E2E_S3_BUCKET, E2E_S3_ACCESS_KEY_ID and E2E_S3_SECRET_ACCESS_KEY to run it" ;;
     kind)
       if [ "$E2E_KIND" != 1 ]; then echo "set E2E_KIND=1 to run it"
       elif [ -n "$PLAIN_HTTP" ]; then echo "a cluster cannot reach a registry on localhost"
@@ -418,6 +442,19 @@ status() { # expected
 json() { h get "$CK/b" "$1"; }
 encode() { printf '%s' "$1" | sed 's#/#%2F#g'; }
 package() { printf '/api/v1/packages/oci/%s' "$(encode "$1")"; }
+
+# All steps of a reindex; the last answer stays in $CK/b. Fails with the STATUS of a step.
+reindex() { # repo
+  local cursor="" steps=0
+  while :; do
+    steps=$((steps + 1))
+    [ "$steps" -lt 100 ] || fail "the reindex does not end"
+    api_patient admin POST "$(package "$1")/reindex" "${cursor:+{\"cursor\":\"$cursor\"\}}"
+    [ "$STATUS" = 200 ] || return 1
+    same damaged "$(json damaged.#)" 0
+    cursor="$(json cursor)" || return 0
+  done
+}
 
 ACCEPT='Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
 

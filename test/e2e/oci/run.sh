@@ -63,8 +63,10 @@ done
 . "$HERE/sections/7-concurrency.sh"
 # shellcheck source=sections/8-scale.sh
 . "$HERE/sections/8-scale.sh"
-# shellcheck source=sections/9-teardown.sh
-. "$HERE/sections/9-teardown.sh"
+# shellcheck source=sections/9-restore.sh
+. "$HERE/sections/9-restore.sh"
+# shellcheck source=sections/10-teardown.sh
+. "$HERE/sections/10-teardown.sh"
 
 load_env "$HERE/.env"
 set_defaults
@@ -77,7 +79,7 @@ if [ "$PLAN" = 1 ]; then
   WORK="<tmp>"
   section 1 setup "Setup" section_setup
   run_sections
-  section 9 teardown "Teardown" section_teardown
+  section 10 teardown "Teardown" section_teardown
   exit 0
 fi
 

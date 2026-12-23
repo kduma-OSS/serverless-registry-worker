@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-/* global Buffer, URL, console, performance, process, setTimeout -- Node globals; the repo eslint config targets the Worker */
+/* global Buffer, URL, URLSearchParams, console, performance, process, setTimeout -- Node globals; the repo eslint config targets the Worker */
 // Helper of run.sh for everything that is awkward in bash 3.2: JSON, OCI layouts, complete
 // verified pulls and timed or parallel API calls. Node built-ins only. Tokens are read from
 // files (--token-file), never from the command line, and are never printed.
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import {
   createReadStream,
   existsSync,
@@ -686,6 +686,238 @@ function printScale(report) {
   console.log(`medians in ms; ${report.rateLimited} answer(s) were 429 and were repeated`);
 }
 
+// --- the bucket, through the S3 API ---------------------------------------------------------------------
+
+const hmac = (key, text) => createHmac("sha256", key).update(text).digest();
+/** Percent-encodes everything but the unreserved characters, as SigV4 wants it. */
+const s3Encode = (text) =>
+  encodeURIComponent(text).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+/** The headers of a request signed with SigV4 (`Authorization`), region and time injected. */
+function signS3({ method, url, headers = {}, payload, id, secret, region = "auto", now }) {
+  const time = now.toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const scope = `${time.slice(0, 8)}/${region}/s3/aws4_request`;
+  const all = { ...headers, host: url.host, "x-amz-content-sha256": payload, "x-amz-date": time };
+  const names = Object.keys(all).sort();
+  const query = [...url.searchParams]
+    .map(([k, v]) => `${s3Encode(k)}=${s3Encode(v)}`)
+    .sort()
+    .join("&");
+  const canonical = [
+    method,
+    url.pathname,
+    query,
+    ...names.map((name) => `${name}:${all[name]}`),
+    "",
+    names.join(";"),
+    payload,
+  ].join("\n");
+  let key = `AWS4${secret}`;
+  for (const part of scope.split("/")) key = hmac(key, part);
+  const signature = hmac(
+    key,
+    ["AWS4-HMAC-SHA256", time, scope, sha256(canonical)].join("\n"),
+  ).toString("hex");
+  delete all.host; // node sets the same one
+  all.authorization = `AWS4-HMAC-SHA256 Credential=${id}/${scope}, SignedHeaders=${names.join(";")}, Signature=${signature}`;
+  return all;
+}
+
+const DURABLE = ["pkg", "blobs", "state"];
+
+/**
+ * The objects of one repository of the run, and nothing else: every key that is read, listed,
+ * written or deleted passes `own`. The config file has the endpoint, bucket, key id and secret,
+ * one per line.
+ */
+function repositoryObjects(options) {
+  const [endpoint, bucket, id, secret] = readFileSync(one(options, "config"), "utf8").split("\n");
+  const repo = one(options, "repo");
+  if (!/^e2e-\d{14}\/restore(-[a-z]+)?$/.test(repo)) {
+    throw new HelperError(`${repo} is not a repository of the restore section`);
+  }
+  const encoded = repo.replace("/", "__");
+  const prefixes = {
+    pkg: `oci/pkg/${encoded}/`,
+    blobs: `oci/blobs/${encoded}/`,
+    index: `oci/index/${encoded}/`,
+  };
+  const single = { state: `oci/state/${encoded}.json`, gc: `oci/gc/${encoded}.json` };
+  const own = (key) => {
+    const inside = Object.values(prefixes).some((p) => key.startsWith(p));
+    if ((!inside && !Object.values(single).includes(key)) || /(^|\/)\.{1,2}(\/|$)/.test(key)) {
+      throw new HelperError("refused to touch a key outside the repository");
+    }
+    return key;
+  };
+  const base = `${endpoint.replace(/\/+$/, "")}/${s3Encode(bucket)}`;
+
+  const send = async (method, path, { query = "", headers = {}, body } = {}) => {
+    const url = new URL(`${base}${path}${query}`);
+    const payload = sha256(body ?? "");
+    for (let attempt = 1; ; attempt++) {
+      const signed = signS3({ method, url, headers, payload, id, secret, now: new Date() });
+      const res = await request(url, { method, headers: signed, body });
+      const again = res.status === 429 || res.status >= 500;
+      if (!again || attempt === 5) return res;
+      await sleep(1000 * attempt);
+    }
+  };
+  const failed = (what, res) => {
+    // The message of a signature error quotes the request, so only the code is shown.
+    const code = /<Code>(\w+)<\/Code>/.exec(res.body.toString("utf8"))?.[1] ?? "";
+    return new HelperError(`${what}: the bucket answered ${res.status} ${code}`);
+  };
+  const path = (key) => `/${own(key).split("/").map(s3Encode).join("/")}`;
+  const checked = async (method, key, options) => {
+    const res = await send(method, path(key), options);
+    if (res.status >= 300) throw failed(`${method} ${key}`, res);
+    return res;
+  };
+
+  return {
+    repo,
+    single,
+    get: (key) => checked("GET", key),
+    /** As a simple tool restores: the bytes and nothing else. */
+    put: (key, body) => checked("PUT", key, { body }),
+    delete: (key) => checked("DELETE", key),
+    /** Whether the bucket reports a stored SHA-256 of the object. */
+    async hasChecksum(key) {
+      const headers = { "x-amz-checksum-mode": "ENABLED" };
+      const res = await checked("HEAD", key, { headers });
+      return res.headers["x-amz-checksum-sha256"] !== undefined;
+    },
+    async list(kind) {
+      if (single[kind] !== undefined) {
+        const res = await send("HEAD", path(single[kind]));
+        if (res.status === 404) return [];
+        if (res.status !== 200) throw failed(`HEAD ${single[kind]}`, res);
+        return [single[kind]];
+      }
+      const keys = [];
+      for (let token; ;) {
+        const query = new URLSearchParams({ "list-type": "2", prefix: prefixes[kind] });
+        if (token !== undefined) query.set("continuation-token", token);
+        const res = await send("GET", "", { query: `?${query}` });
+        if (res.status !== 200) throw failed("the listing", res);
+        const text = res.body.toString("utf8");
+        for (const [, key] of text.matchAll(/<Key>([^<]*)<\/Key>/g)) keys.push(own(key));
+        token = /<NextContinuationToken>([^<]*)</.exec(text)?.[1];
+        if (!/<IsTruncated>true</.test(text)) return keys;
+        if (token === undefined) throw new HelperError("the listing cannot be continued");
+      }
+    },
+  };
+}
+
+/** Runs `work` on every item, 8 at a time. */
+async function each(items, work) {
+  const queue = items.values();
+  const worker = async () => {
+    for (const item of queue) await work(item);
+  };
+  await Promise.all(Array.from({ length: 8 }, worker));
+}
+
+/** A backup is a directory with numbered files; index.json has their keys, sizes and hashes. */
+const readBackup = (dir) =>
+  readJson(join(dir, "index.json")).map((entry) => {
+    const body = readFileSync(join(dir, entry.file));
+    if (sha256(body) !== entry.sha256) throw new HelperError(`the backup of ${entry.key} changed`);
+    return { ...entry, body };
+  });
+
+/**
+ * s3 count|backup|wipe|restore|checksums|drop-state|stale-scan|drop-scan
+ *    --config FILE --repo R [--dir BACKUP] [--corrupt HEX]
+ *
+ * wipe and drop-state delete only what the backup in --dir has (and the index, which can be
+ * rebuilt). --corrupt restores the blob of that digest with other bytes of the same length.
+ */
+async function s3Command([action, ...argv]) {
+  const options = parseArgs(argv);
+  const objects = repositoryObjects(options);
+  const listAll = async (kinds) => (await Promise.all(kinds.map(objects.list))).flat();
+
+  if (action === "count") {
+    for (const kind of [...DURABLE, "index", "gc"]) {
+      console.log(`${kind} ${(await objects.list(kind)).length}`);
+    }
+  } else if (action === "backup") {
+    const dir = one(options, "dir");
+    mkdirSync(dir, { recursive: true });
+    const entries = [];
+    // The state first, as the deployment guide says.
+    const keys = [...(await objects.list("state")), ...(await listAll(["pkg", "blobs"]))];
+    await each([...keys.entries()], async ([i, key]) => {
+      const { body, sha256: hex } = await objects.get(key);
+      const named = /^oci\/blobs\/[^/]+\/sha256\/([0-9a-f]{64})\//.exec(key)?.[1];
+      if (named !== undefined && named !== hex) throw new HelperError(`${key} has other bytes`);
+      writeFileSync(join(dir, String(i)), body);
+      entries[i] = { key, file: String(i), size: body.length, sha256: hex };
+    });
+    writeFileSync(join(dir, "index.json"), JSON.stringify(entries));
+    console.log(`${entries.length} object(s) backed up`);
+  } else if (action === "wipe" || action === "drop-state") {
+    const saved = new Set(readBackup(one(options, "dir")).map(({ key }) => key));
+    const keys = await listAll(action === "wipe" ? DURABLE : ["state"]);
+    const unsaved = keys.filter((key) => !saved.has(key));
+    if (unsaved.length > 0) throw new HelperError(`not in the backup: ${unsaved.join(", ")}`);
+    if (keys.length === 0) throw new HelperError("there is nothing to delete");
+    if (action === "wipe") keys.push(...(await listAll(["index", "gc"])));
+    await each(keys, objects.delete);
+    console.log(`${keys.length} object(s) deleted`);
+  } else if (action === "restore") {
+    const corrupt = one(options, "corrupt", "");
+    const entries = readBackup(one(options, "dir"));
+    let corrupted = 0;
+    await each(entries, async ({ key, body }) => {
+      if (corrupt !== "" && key.includes(`/sha256/${corrupt}/`)) {
+        body[body.length >> 1] ^= 0xff;
+        corrupted += 1;
+      }
+      await objects.put(key, body);
+    });
+    if (corrupt !== "" && corrupted !== 1) throw new HelperError(`${corrupted} blobs corrupted`);
+    console.log(`${entries.length} object(s) restored, ${corrupted} of them with other bytes`);
+  } else if (action === "checksums") {
+    const keys = await objects.list("blobs");
+    let stored = 0;
+    await each(keys, async (key) => {
+      if (await objects.hasChecksum(key)) stored += 1;
+    });
+    console.log(`${stored} of ${keys.length}`);
+  } else if (action === "stale-scan") {
+    // What a collection before the loss might have left: nothing it lists is referenced, and no
+    // referrer has an owner. Only the epoch tells that it is of another history.
+    const saved = readBackup(one(options, "dir"));
+    const { key, body } = saved.find((entry) => entry.key === objects.single.state);
+    const state = JSON.parse(body.toString("utf8"));
+    const strip = `oci/blobs/${objects.repo.replace("/", "__")}/`;
+    const versions = Object.keys(state.versions).sort();
+    const scan = {
+      epoch: state.epoch,
+      start: 1,
+      after: versions.at(-1),
+      unreferenced: saved
+        .filter((entry) => entry.key.startsWith(strip))
+        .map((entry) => entry.key.slice(strip.length)),
+      unowned: Object.values(state.versions).map(({ digest }) => digest),
+      links: [],
+    };
+    await objects.put(objects.single.gc, Buffer.from(JSON.stringify(scan)));
+    console.log(`the scan of ${key} before the loss: ${scan.unreferenced.length} blob(s)`);
+  } else if (action === "drop-scan") {
+    await objects.delete(objects.single.gc);
+  } else {
+    throw new HelperError(`unknown s3 command ${action}`);
+  }
+}
+
 // --- small things for bash -----------------------------------------------------------------------------
 
 /** get FILE PATH: a value of a JSON document; a list prints one item per line, `#` its length. */
@@ -776,6 +1008,7 @@ const COMMANDS = {
   pull: pullCommand,
   "move-tags": moveTagsCommand,
   scale: scaleCommand,
+  s3: s3Command,
   get: getCommand,
   "oci-packages": packagesCommand,
   credentials: credentialsCommand,

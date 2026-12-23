@@ -107,17 +107,10 @@ life_prune() {
 }
 
 life_reindex() {
-  local repo="$P/life-shared" cursor="" steps=0
+  local repo="$P/life-shared"
   referrers "$repo" "$(val life.child)" 1
   cp "$CK/b" "$CK/before"
-  while :; do
-    steps=$((steps + 1))
-    [ "$steps" -lt 100 ] || fail "the reindex does not end"
-    api_patient admin POST "$(package "$repo")/reindex" "${cursor:+{\"cursor\":\"$cursor\"\}}"
-    status 200
-    same damaged "$(json damaged.#)" 0
-    cursor="$(json cursor)" || break
-  done
+  reindex "$repo" || status 200
   referrers "$repo" "$(val life.child)" 1
   cmp "$CK/b" "$CK/before" || fail "the Referrers API answers something else"
   pulls reader "$repo" 1.0.0 "$(val life.index)"

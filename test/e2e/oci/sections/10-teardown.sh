@@ -1,8 +1,8 @@
-# 9. Teardown: everything the run created, here and in the registry. Also runs after an interrupt.
+# 10. Teardown: everything the run created, here and in the registry. Also runs after an interrupt.
 # shellcheck shell=bash disable=SC2329,SC2034
 
 section_teardown() {
-  check 9.01 - "Remove containers, images, logins and processes from this machine" teardown_local
+  check 10.01 - "Remove containers, images, logins and processes from this machine" teardown_local
   if [ "$PLAN" = 1 ] || has created || [ -n "$CLEANUP" ]; then
     if [ "$PLAN" != 1 ] && [ "$E2E_KEEP" = 1 ]; then
       say "E2E_KEEP=1: the repositories $P/... and the credentials $P-... stay; remove them with"
@@ -10,8 +10,8 @@ section_teardown() {
       return 0
     fi
     CHECK_TIMEOUT=3600
-    check 9.02 - "Delete the repositories of the run" teardown_repositories
-    check 9.03 - "Delete the credentials of the run" teardown_credentials
+    check 10.02 - "Delete the repositories of the run" teardown_repositories
+    check 10.03 - "Delete the credentials of the run" teardown_credentials
     CHECK_TIMEOUT=""
   fi
 }
@@ -45,9 +45,20 @@ teardown_local() {
   return 0
 }
 
+# A check of the restore section that broke off leaves a repository without its state document or
+# without anything; the registry lists and deletes it only after a reindex.
+teardown_restore() {
+  local name
+  for name in $RESTORE_REPOS; do
+    if has "restore.lost.$name"; then s3 restore "$name"; elif [ -z "$CLEANUP" ]; then continue; fi
+    ( reindex "$P/$name" ) || echo "$P/$name was not reindexed"
+  done
+}
+
 teardown_repositories() {
   local repo left
   [ -f "$WORK/cred/admin.curlrc" ] || fail "there is no admin access; run.sh --cleanup $P tries again"
+  teardown_restore
   api admin GET /api/v1/packages
   status 200
   h oci-packages "$CK/b" "$P" > "$CK/repos" || fail "the packages cannot be listed"

@@ -14,6 +14,11 @@ lab_config() {
   E2E_FIRST_RUN=1
   E2E_KEEP=0
   E2E_TAIL_WORKER=""
+  # Never the bucket that .env names.
+  E2E_S3_ENDPOINT="$E2E_URL/__s3"
+  E2E_S3_BUCKET="serverless-registry"
+  E2E_S3_ACCESS_KEY_ID="lab"
+  E2E_S3_SECRET_ACCESS_KEY="lab"
 }
 
 lab_random() { node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))'; }
