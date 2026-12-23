@@ -14,7 +14,7 @@
  */
 
 import { ValidationError } from "../errors";
-import { holdersOf, manifestDigests, objectsOf, type StoredGeneration } from "./entries";
+import { type Contents, holdersOf } from "./entries";
 import { generationRef, type ObjectRef, parseObjectRef } from "./keys";
 import {
   entryOf,
@@ -198,11 +198,11 @@ function bereft(versions: Versions, digests: Iterable<string>): ObjectRef[] {
   return refs;
 }
 
-/** A live version that is to be deleted; `generation` is `null` when its manifest is damaged. */
+/** A live version that is to be deleted; `contents` is `null` when its manifest is damaged. */
 export interface Doomed {
   readonly version: string;
   readonly live: LiveVersion;
-  readonly generation: StoredGeneration | null;
+  readonly contents: Contents | null;
 }
 
 /**
@@ -217,16 +217,12 @@ export function withoutVersions(
   const gone = new Set(doomed.map(({ version }) => version));
   const manifests = doomed.map(({ version, live }) => generationRef(version, live.gen));
   const versions = withoutEntry(state.versions, ...gone);
-  const objects = doomed.flatMap(({ generation }) =>
-    generation === null ? [] : objectsOf(generation),
-  );
-  const referrers = doomed.some(({ generation }) => generation === null)
+  const objects = doomed.flatMap(({ contents }) => contents?.objects ?? []);
+  const referrers = doomed.some(({ contents }) => contents === null)
     ? allReferrerRefs(versions)
     : bereft(
         versions,
-        doomed.flatMap(({ generation }) =>
-          generation === null ? [] : manifestDigests(generation),
-        ),
+        doomed.flatMap(({ contents }) => contents?.manifests ?? []),
       );
   const tags = Object.entries(state.tags)
     .filter(([, holder]) => gone.has(holder.version))
@@ -260,18 +256,24 @@ export function openSubjects(state: RepositoryState): string[] {
   return [...new Set(subjects)];
 }
 
+/** A live version whose manifest a scan has read. */
+export type ReadVersion = Pick<Contents, "manifests"> &
+  Pick<LiveVersion, "kind"> & {
+    readonly version: string;
+  };
+
 /** Takes the manifests of some live versions into account. */
-export function withOwners(scan: OwnerScan, read: readonly StoredGeneration[]): OwnerScan {
+export function withOwners(scan: OwnerScan, read: readonly ReadVersion[]): OwnerScan {
   if (scan.unowned.length === 0) return scan;
-  const owned = new Set(read.filter(({ kind }) => kind !== "referrer").flatMap(manifestDigests));
+  const owned = new Set(read.filter(({ kind }) => kind !== "referrer").flatMap((v) => v.manifests));
   const unowned = scan.unowned.filter((subject) => !owned.has(subject));
   const open = new Set(unowned);
   const links = read
     .filter(({ kind }) => kind === "referrer")
-    .flatMap((g) =>
-      manifestDigests(g)
+    .flatMap(({ version, manifests }) =>
+      manifests
         .filter((digest) => open.has(digest))
-        .map((digest): [string, string] => [g.version, digest]),
+        .map((digest): [string, string] => [version, digest]),
     );
   return { unowned, links: [...scan.links.filter(([, subject]) => open.has(subject)), ...links] };
 }

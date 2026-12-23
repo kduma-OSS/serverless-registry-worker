@@ -319,7 +319,8 @@ export function declaredFile({ hex, bytes, role }: OciBlob): DeclaredFile {
 }
 
 export function declaredManifest({ digest, mediaType, bytes }: OciBlob): DeclaredManifest {
-  return { digest, mediaType, body: btoa(String.fromCharCode(...bytes)) };
+  // Not spread: large manifests have more bytes than a call may have arguments.
+  return { digest, mediaType, body: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join("")) };
 }
 
 /** The body of `publish/init` for an image. */

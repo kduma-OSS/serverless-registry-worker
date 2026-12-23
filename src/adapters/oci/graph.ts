@@ -11,6 +11,11 @@ export const MAX_FILES = 512;
 export const MAX_MANIFESTS = 64;
 /** Referrers of one subject, cosign artifacts included. */
 export const MAX_REFERRERS = 16;
+/**
+ * Annotations of one manifest or descriptor, as JSON. The largest ones in use, the certificates
+ * and transparency log entries that cosign adds, take some 10 KiB.
+ */
+export const MAX_ANNOTATIONS_BYTES = 256 * 1024;
 
 /** The accepted manifest formats; `index` is a list of the other kind. */
 const MANIFEST_TYPES: Readonly<Record<string, "image" | "index">> = {
@@ -69,6 +74,11 @@ export function isDigest(value: unknown): value is string {
   return typeof value === "string" && DIGEST_RE.test(value);
 }
 
+/** The length of a value as it is stored: JSON in UTF-8. */
+export function storedBytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+}
+
 function isRecord(value: unknown): value is Fields {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -110,6 +120,9 @@ function parseAnnotations(value: unknown, where: string): Record<string, string>
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value) || !Object.values(value).every((v) => typeof v === "string")) {
     return invalid(`${where}.annotations must be an object of strings.`);
+  }
+  if (storedBytes(value) > MAX_ANNOTATIONS_BYTES) {
+    invalid(`${where}.annotations is limited to ${MAX_ANNOTATIONS_BYTES} bytes.`);
   }
   return value as Record<string, string>;
 }
@@ -251,6 +264,29 @@ function parseFiles(files: readonly ManifestFile[]): Map<string, ManifestFile> {
 // The walk
 // ---------------------------------------------------------------------------------------------
 
+/** What tells two platforms apart; fields and features have no order. */
+function platformKey(platform: Fields | undefined): string {
+  const fields = Object.entries(platform ?? {})
+    .map(([key, value]) => [key, Array.isArray(value) ? [...(value as unknown[])].sort() : value])
+    .sort(([a], [b]) => (String(a) < String(b) ? -1 : 1));
+  return JSON.stringify(fields);
+}
+
+/**
+ * One manifest may serve several platforms (arm/v6 and arm/v7), with an entry for each. A second
+ * entry for the same platform means nothing to a client, and no tool writes one.
+ */
+function checkRepeatedEntries(entries: readonly Descriptor[]): void {
+  const seen = new Set<string>();
+  for (const { digest, platform } of entries) {
+    const key = `${digest} ${platformKey(platform)}`;
+    if (seen.has(key)) {
+      invalid(`The index contains ${digest} more than once for the same platform.`);
+    }
+    seen.add(key);
+  }
+}
+
 /**
  * Decodes and checks the graph of a publish: `root` and `manifests` are the fields of the `init`
  * body's `manifest`, `declared` its files.
@@ -290,6 +326,7 @@ export async function readGraph(
   };
 
   visit(rootManifest);
+  checkRepeatedEntries(rootManifest.manifests);
   const children = rootManifest.manifests.map((entry) => {
     const { digest } = entry;
     if (

@@ -11,9 +11,12 @@ import type {
   VersionKind,
   VersionPart,
 } from "../types";
-import { type Graph, type GraphManifest, invalid, readGraph } from "./graph";
+import { type Graph, type GraphManifest, invalid, readGraph, storedBytes } from "./graph";
 import { isRepositoryName } from "./name";
 import { isReservedName, isSemverLike, isTagSyntax, isVersionName } from "./version";
+
+/** The stored metadata of a version ({@link nativeOf}), as JSON. */
+export const MAX_NATIVE_BYTES = 1024 * 1024;
 
 const UNTAGGED_RE = /^untagged-sha256-([0-9a-f]{64})$/;
 const COSIGN_VERSION_RE = /^sha256-([0-9a-f]{64})\.(?:sig|att|sbom)$/;
@@ -101,18 +104,37 @@ function describe({ digest, mediaType, artifactType, annotations, subject }: Gra
  * The stored metadata: digest, media type, `artifactType`, `annotations` and `subject` of the
  * root manifest, and in `manifests` the same with the `platform` for every entry of an index.
  * An entry's own annotations are merged over those of the manifest it names.
+ *
+ * Every entry repeats what its manifest says, so a small request can describe a lot of metadata.
+ * It is measured entry by entry, and the first one over the limit ends it.
  */
 function nativeOf({ root, children }: Graph): Record<string, unknown> {
-  return {
-    ...describe(root),
-    manifests: children.map(({ manifest, entry }) => ({
+  const manifests: Record<string, unknown>[] = [];
+  const native = { ...describe(root), manifests };
+  let size = storedBytes(native);
+  const check = () => {
+    if (size > MAX_NATIVE_BYTES) {
+      invalid(
+        "The metadata of an oci version (the annotations, types and platforms of its manifests) " +
+          `is limited to ${MAX_NATIVE_BYTES} bytes.`,
+      );
+    }
+  };
+  check();
+  for (const { manifest, entry } of children) {
+    const child = {
       ...describe(manifest),
       ...(entry.platform === undefined ? {} : { platform: entry.platform }),
       ...(entry.annotations === undefined
         ? {}
         : { annotations: { ...manifest.annotations, ...entry.annotations } }),
-    })),
-  };
+    };
+    // With the comma in front of it.
+    size += storedBytes(child) + 1;
+    check();
+    manifests.push(child);
+  }
+  return native;
 }
 
 /** The config of a Helm chart; its media type is what tells a chart from an image. */

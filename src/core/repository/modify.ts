@@ -6,7 +6,7 @@
  */
 
 import { ValidationError } from "../errors";
-import { deleteGeneration, readGeneration, type StoredGeneration } from "./entries";
+import { contentsOf, deleteGeneration, readGeneration, type StoredGeneration } from "./entries";
 import { nominatedReferrer, withoutVersions } from "./referrers";
 import {
   AmbiguousWriteError,
@@ -195,7 +195,8 @@ export async function deleteVersion(
       generation = typeof read === "string" ? null : read;
     }
     last.target = { live, generation };
-    const write = withoutVersions(state, [{ version, live, generation }]);
+    const contents = generation === null ? null : contentsOf(generation);
+    const write = withoutVersions(state, [{ version, live, contents }]);
     return { write, result: { live, damaged: generation === null, cascade: cascades(write) } };
   };
   const deleted = await change<DeletedVersion>(c, plan, (state) => {

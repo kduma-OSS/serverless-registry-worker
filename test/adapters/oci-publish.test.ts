@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ociAdapter } from "../../src/adapters/oci";
-import { checkTagName, referrerDetails } from "../../src/adapters/oci/prepare";
+import { MAX_ANNOTATIONS_BYTES } from "../../src/adapters/oci/graph";
+import { MAX_NATIVE_BYTES, checkTagName, referrerDetails } from "../../src/adapters/oci/prepare";
 import type { PreparedPublish, PublishInit } from "../../src/adapters/types";
 import { ValidationError } from "../../src/core/errors";
 import {
@@ -424,6 +425,62 @@ describe("refused manifests", () => {
     const child = await variant({ subject: descriptor(other) });
     const of = await index([descriptor(child.root)], [...child.blobs, other]);
     expect(await refusal(initBody(of, "1.4.2"))).toContain("cannot be reached");
+  });
+});
+
+describe("the size of the stored metadata", () => {
+  const platform = (variant: string) => ({ architecture: "arm", os: "linux", variant });
+  const entry = (extra: Json) => descriptor(ROOT, { platform: platform("v7"), ...extra });
+
+  it.each([
+    ["the same entry", [entry({}), entry({})]],
+    ["entries that differ in their annotations", [entry({}), entry({ annotations: { a: "b" } })]],
+    ["entries without a platform", [descriptor(ROOT), descriptor(ROOT)]],
+    [
+      "platforms that differ in the order of their fields and features",
+      [
+        entry({ platform: { os: "linux", architecture: "arm", "os.features": ["a", "b"] } }),
+        entry({ platform: { "os.features": ["b", "a"], architecture: "arm", os: "linux" } }),
+      ],
+    ],
+  ])("refuses an index with %s twice for one digest", async (_, entries) => {
+    const of = await index(entries, SINGLE.blobs);
+    expect(await refusal(initBody(of, "1.4.2"))).toContain(
+      `contains ${ROOT.digest} more than once for the same platform`,
+    );
+  });
+
+  it("refuses annotations over their limit, wherever they are", async () => {
+    const annotations = (bytes: number) => ({ a: "x".repeat(bytes - '{"a":""}'.length) });
+    const fits = await variant({ annotations: annotations(MAX_ANNOTATIONS_BYTES) });
+    await prepare(initBody(fits, "1.4.2"));
+    // Bytes count, not characters.
+    const wide = { a: "\u00e9".repeat(MAX_ANNOTATIONS_BYTES / 2) };
+    const over = annotations(MAX_ANNOTATIONS_BYTES + 1);
+    for (const of of [
+      await variant({ annotations: over }),
+      await variant({ annotations: wide }),
+      await variant({ layers: [descriptor(LAYER, { annotations: over })] }),
+      await index([entry({ annotations: over })], SINGLE.blobs),
+    ]) {
+      expect(await refusal(initBody(of, "1.4.2"))).toContain(
+        "annotations is limited to 262144 bytes",
+      );
+    }
+  });
+
+  it("refuses to copy the annotations of one manifest into many entries", async () => {
+    // A request of some 100 KiB that would be stored as 60 MiB.
+    const child = await variant({ annotations: { a: "x".repeat(60_000) } });
+    const entries = Array.from({ length: 1000 }, (_, i) =>
+      descriptor(child.root, { platform: platform(`v${i}`) }),
+    );
+    const of = await index(entries, child.blobs);
+    expect(await refusal(initBody(of, "1.4.2"))).toContain("limited to 1048576 bytes");
+    const few = await index(entries.slice(0, 16), child.blobs);
+    const { manifest } = await prepare(initBody(few, "1.4.2"));
+    const stored = new TextEncoder().encode(JSON.stringify(manifest.native)).byteLength;
+    expect(stored).toBeLessThanOrEqual(MAX_NATIVE_BYTES);
   });
 });
 

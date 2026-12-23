@@ -1530,6 +1530,11 @@ Rules per ecosystem:
   - every declared file must be reachable from the root, and every descriptor of the graph
     (configs, layers, the manifests of an index) must be declared in `files` with the same
     size and digest; a descriptor that occurs more than once is counted once;
+  - an index may name one manifest for several platforms, but not twice for the same platform
+    (two entries without a `platform` count as the same);
+  - the `annotations` of one manifest or descriptor are at most 256 KiB, and the metadata the
+    Worker keeps of a version (the annotations, types and platforms of its manifests, with an
+    entry's annotations merged over those of its manifest) at most 1 MiB, both as JSON in UTF-8;
   - the `subject` of a manifest is not a declared file;
   - every file with the role `manifest` has exactly one entry in `manifest.manifests`, and
     the reverse.

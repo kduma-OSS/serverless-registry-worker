@@ -145,6 +145,21 @@ export function manifestDigests({ files }: Pick<StoredGeneration, "files">): str
   return files.filter(({ role }) => role === "manifest").map(({ sha256 }) => `sha256:${sha256}`);
 }
 
+/**
+ * What a decision about the live versions needs of a manifest. The rest of it, up to a few
+ * megabytes, need not stay in memory for that.
+ */
+export interface Contents {
+  /** {@link objectsOf} */
+  readonly objects: readonly ObjectRef[];
+  /** {@link manifestDigests} */
+  readonly manifests: readonly string[];
+}
+
+export function contentsOf(generation: StoredGeneration): Contents {
+  return { objects: objectsOf(generation), manifests: manifestDigests(generation) };
+}
+
 /** Every index entry of a generation: one per digest, and for a referrer that of its subject. */
 export function entriesOf(c: RepoContext, generation: StoredGeneration): IndexEntry[] {
   const { gen, version, files, objects, mediaTypes, kind, subject } = generation;

@@ -15,12 +15,12 @@
 
 import {
   chunks,
+  type Contents,
+  contentsOf,
   DELETE_LIMIT,
   deleteEntries,
   mapLimit,
-  objectsOf,
   readGeneration,
-  type StoredGeneration,
 } from "./entries";
 import {
   gcScratchKey,
@@ -202,17 +202,17 @@ interface Verdict {
  */
 function condemn(c: RepoContext, scan: Scan): Promise<Verdict> {
   const unreferenced = new Set(scan.unreferenced);
-  /** Manifests of referrers to delete, by generation; they never change. */
-  const manifests = new Map<string, StoredGeneration>();
+  /** Of the referrers to delete, by generation; they never change. */
+  const known = new Map<string, Contents>();
   const doom = async (version: string, live: LiveVersion): Promise<Doomed | null> => {
-    let generation = manifests.get(live.gen);
-    if (generation === undefined) {
+    let contents = known.get(live.gen);
+    if (contents === undefined) {
       const read = await readGeneration(c, version, live.gen);
       // Damaged since the scan has read it: the next one stops there.
       if (typeof read === "string") return null;
-      manifests.set(live.gen, (generation = read));
+      known.set(live.gen, (contents = contentsOf(read)));
     }
-    return { version, live, generation };
+    return { version, live, contents };
   };
   return mutateState<Verdict>(c, async (state) => {
     if (state === null || state.purge !== undefined || state.epoch !== scan.epoch) {
@@ -290,14 +290,17 @@ async function scan(
     const found = await mapLimit(c.concurrency, versions, async (version) => {
       const { gen } = entryOf(state.versions, version) ?? { gen: "" };
       const generation = await readGeneration(c, version, gen);
-      if (typeof generation !== "string") return generation;
+      // Only what is needed: the manifests of a page together can take more than there is memory.
+      if (typeof generation !== "string") {
+        return { version, gen, kind: generation.kind, ...contentsOf(generation) };
+      }
       // Deleted since: that made its objects candidates again, with a later revision.
       return (await isStillLive(c, version, gen)) ? "unreadable" : "deleted";
     });
     if (found.includes("unreadable")) return { outcome: "unreadable", condemned: 0 };
-    const read = found.filter((generation) => typeof generation !== "string");
+    const read = found.filter((version) => typeof version !== "string");
     const referenced = new Set(
-      read.flatMap((g) => [...objectsOf(g), generationRef(g.version, g.gen)]),
+      read.flatMap(({ version, gen, objects }) => [...objects, generationRef(version, gen)]),
     );
     current = {
       ...current,
