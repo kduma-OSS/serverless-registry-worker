@@ -747,7 +747,8 @@ acme/api:edge`) creates a version without a name, and when the tag moves on, the
 behind untagged. Such versions are kept until somebody removes them:
 
 - by hand: `sreg oci prune` (`--dry-run` first) deletes the untagged versions of a repository
-  that are at least as old as the period and have no manual tag. It is
+  that are at least as old as the period and have no manual tag. The age counts from the moment
+  the last manual tag left the version, or from its publication when it never had one. It is
   `POST /api/v1/packages/oci/<name>/prune` and needs an `admin` credential or a `delete` grant
   for all versions (`*`) of the repository. A request deletes at most 20 versions, one state write
   each, and the client repeats it until nothing is left;
@@ -1252,9 +1253,11 @@ elsewhere:
     from before the restore are deleted those layers are stored twice.
 
   With [retention](#docker-and-oci-images) enabled, check the manual tags before the cron runs: a
-  recovered repository has lost them, so images that only a tag kept are untagged now and
-  can be deleted when they are old enough. Unset `OCI_UNTAGGED_RETENTION_DAYS` until the tags are
-  set again.
+  recovered repository (one whose state document was rebuilt by the reindex) has lost them, so
+  images that only a tag kept are untagged now. Their age counts from the recovery, so you have
+  the whole period to set the tags again; if that is too short, unset
+  `OCI_UNTAGGED_RETENTION_DAYS` until it is done. `sreg oci prune` with a shorter period, such as
+  `--older-than-days 0`, takes them earlier.
 
   After the restore, pull one image by tag and one by digest, and publish a rebuilt image. Only
   its changed layers should be uploaded, or, when the checksums were lost, all of them the first

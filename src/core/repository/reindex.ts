@@ -14,6 +14,7 @@
 
 import { ValidationError } from "../errors";
 import { packagePrefix } from "../storage";
+import { rfc3339 } from "../time";
 import {
   deleteEntries,
   liveOf,
@@ -226,7 +227,12 @@ async function recoverStep(
     // Another recovery was faster.
     if (state !== null) return { keep: null };
     const empty = emptyState(c.newId());
-    const adopted = record(versions);
+    // Which versions had a manual tag is lost. Retention counts from now for all of them, so that
+    // there is time to set the tags again.
+    const released = rfc3339(c.now);
+    const adopted = record(
+      versions.map(([version, live]): [string, LiveVersion] => [version, { ...live, released }]),
+    );
     // One whose last owner was deleted may have been adopted; collection decides on each.
     const candidates = withEntries(empty.candidates, allReferrerRefs(adopted), nextRevision(null));
     return { write: { ...empty, versions: adopted, candidates }, result: null };

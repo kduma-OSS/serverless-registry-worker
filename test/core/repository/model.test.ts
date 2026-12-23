@@ -129,6 +129,11 @@ describe("tag, delete and untag", () => {
       const problems = await invariant(end, {});
       const { tags, versions } = await stateOf(end.bucket);
       const holder = tags.stable?.version;
+      // Whoever takes the last tag away says since when the version has none.
+      const isTagged = Object.values(tags).some(({ version }) => version === "1.0");
+      if ((versions["1.0"]?.released === undefined) !== isTagged) {
+        problems.push(`1.0 is ${isTagged ? "" : "not "}tagged but says otherwise`);
+      }
       if (D?.status !== "done" || versions["1.1"] !== undefined) problems.push("1.1 is live");
       if (U?.status === "done" && holder === "1.0") problems.push("the removed tag is back");
       if (U?.status !== "done" && failure(U) !== "not_found") problems.push("untag failed");

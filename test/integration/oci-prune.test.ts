@@ -65,9 +65,10 @@ beforeEach(async () => {
   deleter = await credential("deleter", "delete", grants());
   await publishImage(publisher, NAMED, "1.0.0");
   await publishImage(publisher, TAGGED, untaggedName(TAGGED), ["stable"]);
-  // The tag has moved away from the old ones since.
+  // The tag left the old ones on the same day.
   await publishImage(publisher, OLD, untaggedName(OLD), ["edge"]);
   await publishImage(publisher, OLD_2, untaggedName(OLD_2), ["edge"]);
+  expect((await send("DELETE", `${BASE}/tags/edge`, publisher)).status).toBeLessThan(300);
   at(5);
   await publishImage(publisher, YOUNG, untaggedName(YOUNG), ["edge"]);
   await publishImage(publisher, await singleArch([25]), "2.0.0", ["edge"]);
@@ -117,6 +118,19 @@ describe("POST …/prune", () => {
     await cleanup(env, LATER);
     const garbage = await leftovers(env.R2_BUCKET, []);
     expect(garbage.filter((problem) => !problem.startsWith("left over: _meta/"))).toEqual([]);
+  });
+
+  it("keeps an old version for the whole period after its tag moved away", async () => {
+    const target = { version: untaggedName(OLD), digest: OLD.root.digest };
+    expect((await send("PUT", `${BASE}/tags/current`, publisher, target)).status).toBe(200);
+    at(-1);
+    const other = { version: "1.0.0", digest: NAMED.root.digest };
+    expect((await send("PUT", `${BASE}/tags/current`, publisher, other)).status).toBe(200);
+    expect((await prune()).body.deletedVersions).toEqual([untaggedName(OLD_2)]);
+    at(-31);
+    expect((await prune({ olderThanDays: 30, dryRun: true })).body.deletedVersions).toContain(
+      untaggedName(OLD),
+    );
   });
 
   it("takes every age with 0 days", async () => {

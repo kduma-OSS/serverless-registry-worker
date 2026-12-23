@@ -2389,6 +2389,8 @@ available again. **All yanks and manual tags are lost**, and a publish or delete
 interrupted may turn out as completed or undone. The responses have two more fields,
 `"recovered": true` and a `message` that says so, and `damaged` lists the versions that could not
 be adopted. Nothing is deleted; 6.33 finds what was not adopted.
+For 6.34 and retention the age of every version counts from the recovery, which leaves time to
+set the tags again.
 
 Additional errors of `oci`: `400 invalid_request` (a `cursor` that is malformed or cannot be
 continued any more: start again without one), `429 rate_limited`.
@@ -3234,7 +3236,10 @@ clients repeat the call with it, and with the same `dryRun`, until it is `null`.
 (`versions: *`: the names of untagged versions are opaque, 5.1.5), or `admin`; `403 forbidden`
 otherwise, and for every login token that is limited to operations (2.6): none of them stands
 for a prune. Deletes, as 6.9 does, the versions of the repository that are of kind `untagged`,
-that no manual tag points at and that were published at least `olderThanDays` days ago. Named
+that no manual tag points at and that are at least `olderThanDays` days old. The age counts from
+the later of the publication and the moment the last manual tag left the version (moved by 6.5
+or 6.31, removed by 6.32); after the recovery of a lost state document (6.11) it counts from
+that recovery for every version, since it is not known which had a tag. Named
 versions are never pruned. Neither are referrers: they go with the last owner of their subject,
 as in 6.9, so the signatures and SBOMs of every version that stays are kept. A version that gets
 a manual tag while the request runs is kept.

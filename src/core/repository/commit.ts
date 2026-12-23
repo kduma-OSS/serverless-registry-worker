@@ -51,6 +51,7 @@ import {
   withEntries,
   withEntry,
   withoutEntry,
+  withTags,
 } from "./state";
 
 /**
@@ -362,9 +363,11 @@ export async function commitGeneration(c: RepoContext, input: CommitInput): Prom
 
     return {
       write: {
-        ...base,
-        versions: withEntry(base.versions, version, live),
-        tags: withEntries(base.tags, input.tags, { version, digest: root.digest }),
+        ...withTags(
+          { ...base, versions: withEntry(base.versions, version, live) },
+          withEntries(base.tags, input.tags, { version, digest: root.digest }),
+          c.now,
+        ),
         candidates: withEntries(
           // Referrers of its manifests that may have lost their last owner have one again.
           withoutEntry(

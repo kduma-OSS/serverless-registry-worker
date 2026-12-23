@@ -21,6 +21,7 @@ import {
   type RepositoryState,
   withEntry,
   withoutEntry,
+  withTags,
 } from "./state";
 
 /** Whether the caller may do this to a version; asked on every fresh state. */
@@ -135,7 +136,7 @@ export function setTag(
         throw new ValidationError("tag_conflict", `${version} has another digest.`);
       }
       if (isTarget(holder)) return { keep: target };
-      return { write: { ...state, tags: withEntry(state.tags, tag, target) }, result: target };
+      return { write: withTags(state, withEntry(state.tags, tag, target), c.now), result: target };
     },
     (state) => (state !== null && isTarget(entryOf(state.tags, tag)) ? target : null),
   );
@@ -161,7 +162,7 @@ export async function removeTag(
           `The repository has no manual tag ${tag} that this credential may remove.`,
         );
       }
-      return { write: { ...state, tags: withoutEntry(state.tags, tag) }, result: true };
+      return { write: withTags(state, withoutEntry(state.tags, tag), c.now), result: true };
     },
     (state) => (state === null || entryOf(state.tags, tag) === undefined ? true : null),
   );

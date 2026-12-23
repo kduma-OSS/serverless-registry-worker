@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, pruneRepositories } from "../../../src/core/cron";
 import { rebuildPackagesMeta } from "../../../src/core/packagesMeta";
 import { RETENTION_CURSOR_KEY } from "../../../src/core/repository/keys";
-import { setTag } from "../../../src/core/repository/modify";
+import { removeTag, setTag, setYanked } from "../../../src/core/repository/modify";
 import {
   DAY_MS,
   previewPrune,
@@ -11,6 +11,7 @@ import {
   type PruneOptions,
   pruneStep,
 } from "../../../src/core/repository/prune";
+import { reindexStep } from "../../../src/core/repository/reindex";
 import {
   emptyState,
   type LiveVersion,
@@ -42,6 +43,7 @@ const SIGNATURE = await blob("a signature");
 const LAYER = await blob("a layer");
 
 const days = (n: number) => NOW.getTime() - n * DAY_MS;
+const day = (n: number) => iso(days(n));
 const iso = (time: number) => new Date(time).toISOString().replace(".000Z", "Z");
 
 let errors: string[];
@@ -112,6 +114,8 @@ describe("prunable", () => {
     ["untagged, young", live("untagged", 29), false, false],
     ["untagged, old, yanked", { ...live("untagged", 31), yanked: true as const }, false, true],
     ["untagged, old, with a manual tag", live("untagged", 31), true, false],
+    ["untagged, old, just released", { ...live("untagged", 400), released: day(1) }, false, false],
+    ["untagged, released long ago", { ...live("untagged", 400), released: day(30) }, false, true],
     ["named, old", live("image", 400), false, false],
     ["a referrer, old, whether it has an owner or not", live("referrer", 400), false, false],
   ])("%s", (_, version, tagged, expected) => {
@@ -155,6 +159,59 @@ describe("pruneStep", () => {
     expect(await versions()).toEqual(["u0"]);
     expect((await stateOf(env.R2_BUCKET)).tags).toMatchObject({ edge: { version: "u0" } });
     expect(await damage(env.R2_BUCKET)).toEqual([]);
+  });
+
+  describe("counts the age from when the last manual tag left the version", () => {
+    const target = (version: string, root: Blob, tag = "edge") => ({
+      tag,
+      version,
+      digest: `sha256:${root.hex}`,
+      allows: () => true,
+    });
+    const c = () => context(env.R2_BUCKET, "t");
+    const released = async (version: string) =>
+      (await stateOf(env.R2_BUCKET)).versions[version]?.released;
+
+    it("when a publish or a retag moves it", async () => {
+      await store("u0", 90, A, { tags: ["edge"] });
+      await store("u1", 40, B, { tags: ["edge"] });
+      expect(await released("u0")).toBe(day(40));
+      expect(await released("u1")).toBeUndefined();
+      await setTag(c(), target("u0", A));
+      expect(await released("u0")).toBeUndefined();
+      expect(await released("u1")).toBe(iso(NOW.getTime()));
+      expect(await step()).toMatchObject({ deleted: [] });
+      const later = { before: NOW.getTime() };
+      expect(await step(later)).toMatchObject({ deleted: ["u1"] });
+    });
+
+    it("when it is removed, and only when it is the last one", async () => {
+      await store("u0", 90, A, { tags: ["edge", "beta"] });
+      await store("u1", 90, B);
+      await removeTag(c(), { tag: "beta", allows: () => true });
+      expect(await released("u0")).toBeUndefined();
+      await removeTag(c(), { tag: "edge", allows: () => true });
+      expect(await released("u0")).toBe(iso(NOW.getTime()));
+      // One that never had a tag counts from its publication.
+      expect(await step()).toMatchObject({ deleted: ["u1"] });
+      await setYanked(c(), { version: "u0", yanked: true, allows: () => true });
+      expect(await released("u0")).toBe(iso(NOW.getTime()));
+    });
+
+    it("or the recovery that lost the tags", async () => {
+      await store("u0", 90, A, { tags: ["edge"] });
+      await store("u1", 90, B);
+      // A recovery takes the publication time from the manifests.
+      for (const key of await keysOf(env.R2_BUCKET, "oci/pkg/")) {
+        const manifest = await (await env.R2_BUCKET.get(key))?.json<object>();
+        await env.R2_BUCKET.put(key, JSON.stringify({ ...manifest, published: day(90) }));
+      }
+      await env.R2_BUCKET.delete(STATE_KEY);
+      await reindexStep(c(), null, UNLIMITED);
+      expect(await versions()).toEqual(["u0", "u1"]);
+      expect(await step()).toMatchObject({ deleted: [] });
+      expect(await step({ before: NOW.getTime() })).toMatchObject({ deleted: ["u0", "u1"] });
+    });
   });
 
   it("reports what it has deleted when a later delete fails; the next step fails", async () => {

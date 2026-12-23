@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { collect } from "../../../src/core/repository/gc";
 import { type ReindexCursor, reindexStep } from "../../../src/core/repository/reindex";
+import { rfc3339 } from "../../../src/core/time";
 import { MemoryBucket } from "../../support/memoryBucket";
 import {
   blob,
@@ -9,6 +10,7 @@ import {
   input,
   keysOf,
   LATER,
+  NOW,
   patchState,
   publish,
   putBlob,
@@ -94,7 +96,16 @@ describe("the recovery of a lost state document", () => {
       const { versions, tags, epoch } = await stateOf(bucket);
       const { yanked, ...unyanked } = before.versions["1.1"] ?? {};
       expect(yanked).toBe(true);
-      expect(versions).toEqual({ ...before.versions, "1.1": unyanked });
+      // Which of them had a tag is not known, so retention counts from now for all.
+      const released = rfc3339(NOW);
+      expect(versions).toEqual(
+        Object.fromEntries(
+          Object.entries({ ...before.versions, "1.1": unyanked }).map(([v, live]) => [
+            v,
+            { ...live, released },
+          ]),
+        ),
+      );
       expect(tags).toEqual({});
       expect(epoch).not.toBe(before.epoch);
       expect(await damage(bucket)).toEqual([]);

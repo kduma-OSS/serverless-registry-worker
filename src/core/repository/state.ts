@@ -7,7 +7,7 @@
 
 import type { Adapter, VersionKind } from "../../adapters/types";
 import { ValidationError } from "../errors";
-import { parseTimestamp } from "../time";
+import { parseTimestamp, rfc3339 } from "../time";
 import { isGeneration, isVersionPart, type ObjectRef, parseObjectRef, stateKey } from "./keys";
 
 // ---------------------------------------------------------------------------------------------
@@ -39,6 +39,11 @@ export interface LiveVersion {
   readonly mediaType: string;
   readonly size: number;
   readonly published: string;
+  /**
+   * When the version lost its last manual tag, or a recovery could not tell whether it had one.
+   * Missing while it has a tag, and for a version that never had one.
+   */
+  readonly released?: string;
   readonly yanked?: true;
   /** Digest of the manifest a referrer refers to. */
   readonly subject?: string;
@@ -207,6 +212,36 @@ export function withoutEntry<T>(
   return record(Object.entries(from).filter(([key]) => !removed.has(key)));
 }
 
+/**
+ * The document with other manual tags. A version that loses its last tag by that is `released`
+ * now, and one that gets a tag no longer is. Every change of `tags` goes through here, except
+ * that of a delete, which removes the version as well.
+ */
+export function withTags(
+  state: RepositoryState,
+  tags: RepositoryState["tags"],
+  now: Date,
+): RepositoryState {
+  const holders = (of: RepositoryState["tags"]) =>
+    new Set(Object.values(of).map(({ version }) => version));
+  const after = holders(tags);
+  const versions = record(Object.entries(state.versions));
+  for (const version of holders(state.tags)) {
+    const live = versions[version];
+    if (live !== undefined && !after.has(version)) {
+      versions[version] = { ...live, released: rfc3339(now) };
+    }
+  }
+  for (const version of after) {
+    const live = versions[version];
+    if (live?.released === undefined) continue;
+    const tagged: Omit<LiveVersion, "released"> & { released?: string } = { ...live };
+    delete tagged.released;
+    versions[version] = tagged;
+  }
+  return { ...state, tags, versions };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------------------------------
@@ -287,20 +322,27 @@ function parseRecord<T>(
   );
 }
 
+function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && parseTimestamp(value) !== null;
+}
+
 function parseVersion(version: string, value: unknown, path: string): LiveVersion {
   if (!isVersionPart(version)) malformed(path, "is not named like a version");
   const v = fields(
     value,
     path,
     ["gen", "kind", "digest", "mediaType", "size", "published"],
-    ["yanked", "subject"],
+    ["released", "yanked", "subject"],
   );
   if (typeof v.gen !== "string" || !isGeneration(v.gen)) {
     return malformed(`${path}.gen`, "is not a generation");
   }
   if (!KINDS.has(v.kind)) malformed(`${path}.kind`, "is not a known kind");
-  if (typeof v.published !== "string" || parseTimestamp(v.published) === null) {
+  if (!isTimestamp(v.published)) {
     return malformed(`${path}.published`, "is not a timestamp");
+  }
+  if (Object.hasOwn(v, "released") && !isTimestamp(v.released)) {
+    return malformed(`${path}.released`, "is not a timestamp");
   }
   if (Object.hasOwn(v, "yanked") && v.yanked !== true) malformed(`${path}.yanked`, "is not true");
   return Object.freeze({
@@ -310,6 +352,7 @@ function parseVersion(version: string, value: unknown, path: string): LiveVersio
     mediaType: text(v.mediaType, `${path}.mediaType`),
     size: integer(v.size, `${path}.size`, 0, Number.MAX_SAFE_INTEGER),
     published: v.published,
+    ...(isTimestamp(v.released) ? { released: v.released } : {}),
     ...(v.yanked === true ? { yanked: true as const } : {}),
     ...(Object.hasOwn(v, "subject") ? { subject: digest(v.subject, `${path}.subject`) } : {}),
   });

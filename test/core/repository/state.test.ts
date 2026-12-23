@@ -76,7 +76,7 @@ const full = {
   swept: 3,
   versions: {
     "1.0.0": VERSION,
-    "untagged-x": { ...VERSION, kind: "untagged", yanked: true },
+    "untagged-x": { ...VERSION, kind: "untagged", released: "2026-12-22T12:00:00Z", yanked: true },
     sig: { ...VERSION, kind: "referrer", subject: DIGEST },
   },
   tags: { stable: { version: "1.0.0", digest: DIGEST } },
@@ -140,6 +140,7 @@ describe("parseState", () => {
     ["a negative size", version({ size: -1 }), ".size"],
     ["a bad timestamp", version({ published: "yesterday" }), ".published"],
     ["yanked: false", version({ yanked: false }), ".yanked"],
+    ["a release that is no time", version({ released: "yesterday" }), ".released"],
     ["a bad subject", version({ subject: "x" }), ".subject"],
     ["an unknown version field", version({ note: "x" }), 'unknown field "note"'],
     [

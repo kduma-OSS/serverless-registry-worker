@@ -1,6 +1,6 @@
 /**
  * Pruning a repository: deletes the versions of kind `untagged` that no manual tag points at and
- * that are older than a period. Which ones is decided by the state document alone, and again by
+ * that are older than a period, counted from when the last tag left them. Which ones is decided by the state document alone, and again by
  * the state that each delete replaces, so a version that is tagged meanwhile stays. Referrers are
  * never chosen: they go with the last version that contains their subject (referrers.ts).
  */
@@ -21,11 +21,16 @@ import {
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Whether a version is untagged and was published at `before` (in milliseconds) or earlier. */
-function isOld({ kind, published }: LiveVersion, before: number): boolean {
+/**
+ * Whether a version is untagged and both was published and lost its last manual tag, if it ever
+ * had one, at `before` (in milliseconds) or earlier.
+ */
+function isOld({ kind, published, released }: LiveVersion, before: number): boolean {
   if (kind !== "untagged") return false;
-  const time = parseTimestamp(published)?.getTime();
-  return time !== undefined && time <= before;
+  return [published, released ?? published].every((value) => {
+    const time = parseTimestamp(value)?.getTime();
+    return time !== undefined && time <= before;
+  });
 }
 
 /** The versions to prune, by name. */
@@ -57,7 +62,7 @@ class CalledOff extends Error {
 }
 
 export interface PruneOptions {
-  /** Latest publication time of the versions to delete, in milliseconds. */
+  /** Versions published, or released by their last tag, after this time stay; in milliseconds. */
   readonly before: number;
   /** Goes on after the version of this name. */
   readonly after: string | null;
