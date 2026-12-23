@@ -823,6 +823,10 @@ if (typeof document !== "undefined") {
       boxes().forEach(function (box) {
         box.checked = false;
       });
+      part("versions").value = "*";
+      ["filter", "eco", "group"].forEach(function (name) {
+        part(name).value = "";
+      });
       part("note").hidden = true;
       pickedCount();
     }
@@ -909,7 +913,7 @@ if (typeof document !== "undefined") {
         if (!el) return;
         const open = el.closest("[data-grants-picker]");
         if (open) {
-          // A fresh pick for every list: what was checked for another list does not carry over.
+          // A fresh pick for every list: nothing chosen for another list carries over.
           target = open.closest("[data-grants]");
           resetPicker();
           filterPicker();

@@ -314,4 +314,32 @@ describe("the picker dialog", () => {
         .map((box) => box.value),
     ).toEqual(["npm:composer-tools"]);
   });
+
+  it("starts afresh for every list: versions, filters and checks", async () => {
+    const page = await open(grantsTab(["a"], ["b"]));
+    const dialog = page.dialog();
+    const part = (name: string) => dialog.get(`[data-picker-${name}]`);
+    page.list("read").fieldset.get("[data-grants-picker]").dispatch("click");
+    part("versions").value = "1.*";
+    part("filter").value = "app";
+    part("eco").value = "composer";
+    part("group").value = "_";
+    part("filter").dispatch("input");
+    part("all").dispatch("click");
+    part("cancel").dispatch("click");
+    expect(dialog.open).toBe(false);
+
+    page.list("publish").fieldset.get("[data-grants-picker]").dispatch("click");
+    expect(dialog.open).toBe(true);
+    expect(["versions", "filter", "eco", "group"].map((name) => part(name).value)).toEqual([
+      "*",
+      "",
+      "",
+      "",
+    ]);
+    const items = dialog.querySelectorAll("[data-picker-item]");
+    expect(items).toHaveLength(3);
+    expect(items.some((item) => item.hidden || item.get("input").checked)).toBe(false);
+    expect(part("count").textContent).toBe("0");
+  });
 });
