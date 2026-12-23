@@ -681,6 +681,20 @@ interface PackageVersion {
   published: string; // RFC 3339, the first publish of the version (appends do not change it)
   yanked: boolean;
   files: PackageFile[]; // in upload order; appended files come last
+  build?: Build; // only on a dev build (6.4.2)
+}
+
+// Where a dev build was built (6.4.2). Set by the Worker at commit; never changed afterwards.
+interface Build {
+  channel: string; // the dev channel of the version
+  sha: string; // the commit, 40 lower-case hex characters
+  number: string; // the build number of the version, decimal
+  ref?: string; // e.g. "refs/heads/main", "refs/pull/7/merge"
+  repository?: string; // "owner/repo"
+  runId?: string; // decimal
+  runAttempt?: string; // decimal
+  event?: string; // the event of the workflow run ("push", "pull_request"); only when verified
+  verified: boolean; // true: taken from the claims of the GitHub Actions OIDC token that published it; false: as sent by the client
 }
 
 // Stored at <eco>/pkg/<name>/<version>/manifest.json; no endpoint returns it as a whole.
@@ -693,6 +707,7 @@ interface Manifest {
   publishedBy: string; // [<source>.]<project> of the credential that published it
   yanked: boolean;
   native: Record<string, unknown>; // the init `manifest` as normalised by the adapter (generic: `meta`)
+  build?: Build; // only on a dev build; owned by the Worker, adapters do not write it
 }
 
 interface Package {
@@ -1432,6 +1447,7 @@ Request:
 | `manifest` | object   | yes      | ecosystem-native metadata, or the free-form `meta` for generic; see below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `tag`      | string   | no       | npm only: dist-tag to point at this version. Default `latest`; for a prerelease version without `tag` the default is `next`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `append`   | boolean  | no       | default `false`; `true` adds files to an existing version, generic only (6.4.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `dev`      | object   | no       | publishes a dev build: its dev channel, commit and where it was built (6.4.2); required for a dev build version, refused for any other                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 `tag` must match `^[a-z][a-z0-9._-]{0,63}$` and must not itself be a valid semver range (for
 example `v1` or `x`); sending it for any ecosystem other than npm is `400 invalid_request`.
@@ -1692,10 +1708,11 @@ modify `putUrl`. The signature covers both headers, so R2 rejects any other cont
 `200` on success. The files may be uploaded in any order, also in parallel.
 
 Errors: `400 invalid_request` (validation, name or version mismatch with `manifest`, `append`
-for an ecosystem other than generic; a name whose storage keys already hold another package's
-manifests, 1.3, without naming the other package), `403 forbidden` (no `publish` grant covering
-the name and version), `409 version_exists`, `409 version_closed`, `409 file_exists`,
-`413 payload_too_large`.
+for an ecosystem other than generic; a dev build version without `dev`, or a `dev` that does not
+fit the version, 6.4.2; a name whose storage keys already hold another package's manifests, 1.3,
+without naming the other package), `403 forbidden` (no `publish` grant covering the name and
+version; a GitHub Actions OIDC token whose `ref` or `sha` is not the dev build's, 6.4.2),
+`409 version_exists`, `409 version_closed`, `409 file_exists`, `413 payload_too_large`.
 
 A pending `init` reserves neither the version nor the file names: two uploads of the same
 version may coexist, and `commit` checks the rules again (6.5). Uncommitted uploads are deleted
@@ -1718,6 +1735,77 @@ A CI matrix that builds one file per job publishes them as one version by sendin
 
 A file, once committed, is immutable; appending only adds entries to the version's `files`.
 
+#### 6.4.2 Publishing a dev build
+
+A dev build (docs/spec.md, "Grant versions") is a version
+`<base>-alpha.0.<channel>.<number>.g<sha>`, e.g. `1.4.3-alpha.0.main.20261223101502.g3f2a1bc`.
+It is published with the `dev` field (`sreg <eco> publish --dev`):
+
+```json
+{
+  "eco": "npm",
+  "name": "@acme/sdk",
+  "version": "1.4.3-alpha.0.main.20261223101502.g3f2a1bc",
+  "files": [{ "name": "sdk.tgz", "size": 48213, "sha256": "9f2c…", "role": "archive" }],
+  "manifest": { "name": "@acme/sdk", "version": "1.4.3-alpha.0.main.20261223101502.g3f2a1bc" },
+  "dev": {
+    "channel": "main",
+    "sha": "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4",
+    "ref": "refs/heads/main",
+    "repository": "acme/sdk",
+    "runId": "12345678901",
+    "runAttempt": "1"
+  }
+}
+```
+
+| Field        | Type   | Required | Description                                                                |
+| ------------ | ------ | -------- | -------------------------------------------------------------------------- |
+| `channel`    | string | yes      | the dev channel; must be the channel of `version`                          |
+| `sha`        | string | yes      | the commit: 40 lower-case hex characters, starting with the 7 of `version` |
+| `ref`        | string | no       | the git ref: starts with `refs/`, at most 255 printable ASCII characters   |
+| `repository` | string | no       | `owner/repo` (`[A-Za-z0-9._-]+` each), at most 140 characters              |
+| `runId`      | string | no       | the id of the CI run: 1 to 20 decimal digits                               |
+| `runAttempt` | string | no       | the attempt of the CI run: 1 to 20 decimal digits                          |
+
+Unknown fields of `dev` are ignored. The rules, each checked at `init` and again at `commit`
+(6.5); the ecosystem's own version check (5.2) comes first, so a dev build of an ecosystem whose
+versions cannot have this shape (composer) is `400 invalid_request` "Invalid composer version."
+with or without `dev`:
+
+1. With `dev`, `version` must be a dev build version, sent exactly in its stored form; its
+   channel must equal `dev.channel` and `dev.sha` must start with its seven-character commit.
+   Otherwise `400 invalid_request`, as for a malformed `dev` field.
+2. Without `dev`, a `version` that is a dev build (as sent or in its stored form, e.g. nuget
+   `1.4.3-ALPHA.0.main…`) is `400 invalid_request`: the format is reserved for dev builds. Whether
+   a version is a dev build is decided by its text alone, exactly as for grants (5.1.1).
+3. `dev` together with `append: true` is `400 invalid_request`, and an append to an existing dev
+   build is refused by rule 2: a dev build is published once, with all its files.
+4. The grant check is unchanged: a `publish` grant must cover the version, which for a dev build
+   means a `dev:<pattern>` clause matching its channel (5.1.1); otherwise `403 forbidden`.
+5. When the request is authenticated with a GitHub Actions OIDC token (a `gh` entry, also through
+   the `_` login, 2.5), the dev channel must be the one that belongs to the token's `ref` claim
+   and `dev.sha` must equal the token's `sha` claim; a token without a `ref` or `sha` claim, a
+   `ref` that is neither a branch nor a pull request, or any mismatch is `403 forbidden`. The
+   channel of a ref is `pr-<N>` for `refs/pull/<N>/merge` and `refs/pull/<N>/head`; for
+   `refs/heads/<branch>` it is the branch name when that is a valid dev channel not shaped like
+   `pr-<N>` or `b-…`, and otherwise `b-<slug>-<hash8>`, where the slug is the branch name
+   lower-cased with every run of characters outside `a-z0-9` replaced by `-`, trimmed of `-` and
+   cut to 28 characters, and `hash8` is the first 8 hex characters of the SHA-256 of the whole
+   ref (`b-<hash8>` when the slug is empty). So the workflow of a pull request cannot publish into
+   the channel of a branch, whatever the grant allows. The rule applies only to dev builds: any
+   other version is published by such a token as before.
+
+The Worker records where the build came from in the version's `build` (`Build`, section 5),
+returned with the version by 6.6 to 6.8.1. `channel`, `sha` and `number` are those of the
+version. For a GitHub Actions OIDC token the rest comes from the token's claims (`ref`,
+`repository`, `run_id`, `run_attempt`, `event_name`) with `verified: true`, and `dev.ref`,
+`dev.repository`, `dev.runId` and `dev.runAttempt` are ignored. For any other credential it is
+what the client sent (no `event`), with `verified: false`: informational, not evidence. `build`
+is resolved at `init`, when the files are declared, and written as resolved then: the credential
+that calls `commit` is held to rule 5 again, but changes nothing in `build`. Yank, unyank,
+reindex and `backfill-digests` keep it.
+
 ### 6.5 `POST /api/v1/publish/commit`
 
 Role `publish`, and the credential must be the one that called `init`.
@@ -1729,7 +1817,8 @@ Request:
 ```
 
 The Worker runs `head()` on every staged file and compares it with the declaration, checks
-immutability again (for an upload with `append: true`, the rules of 6.4.1), writes the version
+immutability again (for an upload with `append: true`, the rules of 6.4.1) and the dev build
+rules (6.4.2, with the same `400` and `403` answers as `init`), writes the version
 manifest (an append adds its entries to `files` with a conditional write, retried on conflict),
 copies the files to their final keys, deleting each staged file once copied (computing the
 adapter's extra digests on the way, see below), records its result as pending, writes the

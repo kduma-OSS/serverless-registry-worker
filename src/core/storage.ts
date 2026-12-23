@@ -7,10 +7,12 @@
 import type {
   Adapter,
   Dependency,
+  DevPublish,
   DigestAlgorithm,
   Eco,
   IndexFile,
   Manifest,
+  ManifestBuild,
   ManifestFile,
 } from "../adapters/types";
 import { DIGEST_ALGORITHMS, ECOS, isEco, isManifestFile } from "../adapters/types";
@@ -210,7 +212,11 @@ function hasValidFiles(files: unknown): files is ManifestFile[] {
   );
 }
 
-/** Whether a stored value is a well-formed version manifest. */
+/**
+ * Whether a stored value is a well-formed version manifest. The optional `build` is not looked
+ * at: a version with a damaged `build` must stay readable (served, yanked, deleted), so its
+ * shape is checked where it is shown ({@link isManifestBuild}).
+ */
 export function isManifest(value: unknown): value is Manifest {
   return (
     isRecord(value) &&
@@ -1049,6 +1055,14 @@ export interface StagingMeta {
   append?: boolean;
   /** Extra digests the adapter declared at `init`, computed at `commit` (docs/api.md 6.5). */
   digests?: DigestAlgorithm[];
+  /** The `dev` field as sent to `init`; `commit` checks it against the version again. */
+  dev?: DevPublish;
+  /**
+   * For a dev build: the provenance resolved at `init` (from the claims of a GitHub Actions OIDC
+   * token, or from `dev`), written to the manifest as is by `commit`. Present exactly when `dev`
+   * is.
+   */
+  build?: ManifestBuild;
   /** `[<source>.]<project>` of the credential that called `init`. */
   publishedBy: string;
   /** RFC 3339. */
@@ -1085,6 +1099,33 @@ export interface StagedDigests {
   digests: Record<string, string>;
 }
 
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function isDevPublish(value: unknown): value is DevPublish {
+  return (
+    isRecord(value) &&
+    typeof value.channel === "string" &&
+    typeof value.sha === "string" &&
+    [value.ref, value.repository, value.runId, value.runAttempt].every(isOptionalString)
+  );
+}
+
+/** Whether a value has the shape of the `build` of a manifest (types only, not formats). */
+export function isManifestBuild(value: unknown): value is ManifestBuild {
+  return (
+    isRecord(value) &&
+    typeof value.channel === "string" &&
+    typeof value.sha === "string" &&
+    typeof value.number === "string" &&
+    typeof value.verified === "boolean" &&
+    [value.ref, value.repository, value.runId, value.runAttempt, value.event].every(
+      isOptionalString,
+    )
+  );
+}
+
 function isStagingMeta(value: unknown): value is StagingMeta {
   return (
     isRecord(value) &&
@@ -1098,6 +1139,10 @@ function isStagingMeta(value: unknown): value is StagingMeta {
     (value.digests === undefined ||
       (Array.isArray(value.digests) &&
         value.digests.every((d) => (DIGEST_ALGORITHMS as readonly unknown[]).includes(d)))) &&
+    // Both or neither, each well formed: the kernel wrote them, so anything else is damage.
+    (value.dev === undefined) === (value.build === undefined) &&
+    (value.dev === undefined || isDevPublish(value.dev)) &&
+    (value.build === undefined || isManifestBuild(value.build)) &&
     typeof value.publishedBy === "string" &&
     typeof value.createdAt === "string" &&
     typeof value.expires === "string"

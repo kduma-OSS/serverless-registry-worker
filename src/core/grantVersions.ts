@@ -33,6 +33,7 @@ import {
   isValidChannelPattern,
   matchesChannelPattern,
   parseDevVersion,
+  type DevVersion,
 } from "./devbuild";
 
 /** What the grammar needs from an adapter. */
@@ -771,14 +772,15 @@ function matchesClause(
 }
 
 /**
- * The dev build a version text names, `null` for any other version. The text is classified as
+ * The dev build a version text names, `null` for any other version: the one implementation of
+ * "is this a dev build in this ecosystem" (grants and publishing). The text is classified as
  * given and in its stored form (NuGet: normalised), so a spelling of a stored dev build that a
  * route accepts (`1.4.3-ALPHA.0.main...`, a leading zero, build metadata) is a dev build too.
  */
-function devBuildOf(
+export function devBuildOf(
   version: string,
-  scheme: GrantVersionScheme,
-): ReturnType<typeof parseDevVersion> {
+  scheme: Pick<GrantVersionScheme, "validateVersion" | "storedVersion">,
+): DevVersion | null {
   const dev = parseDevVersion(version);
   if (dev !== null || scheme.storedVersion === undefined) return dev;
   if (!scheme.validateVersion(version)) return null;

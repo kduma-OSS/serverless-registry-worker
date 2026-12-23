@@ -5,7 +5,7 @@
  */
 
 import { getAdapter } from "../adapters/index";
-import type { Adapter, Eco, Manifest, ManifestFile } from "../adapters/types";
+import type { Adapter, Eco, Manifest, ManifestBuild, ManifestFile } from "../adapters/types";
 import type { Env } from "../env";
 import { tokenPrefix } from "./config";
 import {
@@ -52,6 +52,7 @@ import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
 import {
   deleteVersion as deleteVersionObjects,
   isManifest,
+  isManifestBuild,
   listManifests,
   manifestKey,
   readManifest,
@@ -73,11 +74,19 @@ export interface PackageVersion {
   published: string;
   yanked: boolean;
   files: ManifestFile[];
+  /** Only on a dev build: where it was built (docs/api.md 6.4.2). */
+  build?: ManifestBuild;
 }
 
-/** The API view of a version manifest. */
+/** The API view of a version manifest; a `build` that is not well formed is left out. */
 export function toPackageVersion(m: Manifest): PackageVersion {
-  return { version: m.version, published: m.published, yanked: m.yanked, files: m.files };
+  return {
+    version: m.version,
+    published: m.published,
+    yanked: m.yanked,
+    files: m.files,
+    ...(isManifestBuild(m.build) ? { build: m.build } : {}),
+  };
 }
 
 function notFound(message = "Not found."): ValidationError {

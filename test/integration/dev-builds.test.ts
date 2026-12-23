@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { parseDevVersion } from "../../src/core/devbuild";
 import { stagingKey } from "../../src/core/storage";
 import {
   call,
@@ -35,6 +36,8 @@ async function publishNpm(
   const bytes = new TextEncoder().encode(`${name}@${version}`);
   const sha = await sha256Hex(bytes);
   const file = `${name.slice(name.indexOf("/") + 1)}-${version}.tgz`;
+  // A dev build is published as one (docs/api.md 6.4.2): the `dev` field of its channel and commit.
+  const dev = parseDevVersion(version);
   const init = await call("POST", "/api/v1/publish/init", {
     token,
     body: {
@@ -43,6 +46,7 @@ async function publishNpm(
       version,
       files: [{ name: file, size: bytes.length, sha256: sha }],
       manifest: { name, version, main: "index.js", ...manifest },
+      ...(dev === null ? {} : { dev: { channel: dev.channel, sha: dev.sha.padEnd(40, "0") } }),
     },
   });
   if (init.status !== 200) return init;
