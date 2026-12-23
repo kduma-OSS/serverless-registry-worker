@@ -268,3 +268,32 @@ describe("the live preview", () => {
     expect(page.requests).toHaveLength(1);
   });
 });
+
+describe("a page that came without hints", () => {
+  it("checks every list on its own, and a failed one stays usable", async () => {
+    const page = await open(grantsTab(["a", "zzz"], ["b"]));
+    const read = page.list("read");
+    const publish = page.list("publish");
+    expect([...read.hints(), ...publish.hints()]).toEqual(["", "", ""]);
+    page.wait();
+    expect(page.requests.map((r) => [r.body.role, r.body.grants.map((g) => g.package)])).toEqual([
+      ["read", ["a", "zzz"]],
+      ["publish", ["b"]],
+    ]);
+    await page.request(1).fail();
+    await page.request(0).answer();
+    expect(read.hints()).toEqual([MATCHES, "Matches no package."]);
+    expect(read.status()).toBeNull();
+    expect(publish.hints()).toEqual([""]);
+    expect(publish.status()).toBe("The grants could not be checked right now.");
+    // The form can be sent, shown as text and back, and is checked again by the next change.
+    expect((publish.fieldset.closest("form") as El).dispatch("submit")).toBe(false);
+    publish.toggle();
+    expect(publish.fieldset.get("[data-grants-text]").value).toBe("npm:b:*");
+    publish.toggle();
+    page.wait();
+    await page.request(2).answer();
+    expect(publish.hints()).toEqual([MATCHES]);
+    expect(publish.status()).toBeNull();
+  });
+});
