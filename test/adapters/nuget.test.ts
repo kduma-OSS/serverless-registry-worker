@@ -9,6 +9,7 @@ import {
   type NativeRoute,
   type PublishInit,
 } from "../../src/adapters/types";
+import { isDevVersion, parseDevVersion } from "../../src/core/devbuild";
 import { ValidationError } from "../../src/core/errors";
 import { SAMPLE_NUSPEC, metadataFromNuspec, nuspecFor } from "../fixtures/nuget/nuspec";
 
@@ -719,5 +720,94 @@ describe("public access", () => {
       flat,
     );
     expect(adapter.rebaseIndex?.("x", PUBLIC, KEY)).toBe("x");
+  });
+});
+
+// One package with releases, an ordinary prerelease and dev builds of two channels. The newest
+// build of `main` has the highest base, so it is also the highest version of the package.
+const DEV_MAIN_OLD = "1.4.3-alpha.0.main.100.gaaaaaaa";
+const DEV_MAIN_MID = "1.4.3-alpha.0.main.200.gbbbbbbb";
+const DEV_MAIN_NEW = "2.0.0-alpha.0.main.50.gddddddd";
+const DEV_PR = "1.4.3-alpha.0.pr-7.150.gccccccc";
+const ORDINARY_VERSIONS = ["1.4.1", "1.4.2", "1.4.3-alpha.1"];
+const DEV_VERSIONS = [DEV_MAIN_OLD, DEV_MAIN_MID, DEV_MAIN_NEW, DEV_PR];
+const noDevBuilds = (_name: string, version: string): boolean => !isDevVersion(version);
+const onlyDevMain = (_name: string, version: string): boolean =>
+  parseDevVersion(version)?.channel === "main";
+
+describe("dev builds", () => {
+  const ordinary = (): Manifest[] => ORDINARY_VERSIONS.map((v) => stored(v));
+  const dev = (): Manifest[] => DEV_VERSIONS.map((v) => stored(v));
+  const search = async (
+    manifests: Manifest[],
+    prerelease: boolean,
+    allowed: Allowed = all,
+  ): Promise<{
+    totalHits: number;
+    data: { version: string; versions: { version: string }[] }[];
+  }> => {
+    const stored = indexes(manifests);
+    const ctx: ListingContext = {
+      publicUrl: BASE,
+      route: {
+        kind: "listing",
+        listing: "search",
+        options: { q: "", skip: 0, take: 20, prerelease },
+      },
+      allowed,
+      readIndex: (key) => Promise.resolve(stored[key] ?? null),
+    };
+    return (await adapter.buildListing?.(["acme.sdk"], ctx)) as Awaited<ReturnType<typeof search>>;
+  };
+  const versionsOf = (result: Awaited<ReturnType<typeof search>>) =>
+    result.data[0]?.versions.map((v) => v.version);
+
+  it("never offers a dev build in search", async () => {
+    const mixed = [...ordinary(), ...dev()];
+    const stable = await search(mixed, false);
+    expect(stable.data[0]?.version).toBe("1.4.2");
+    expect(versionsOf(stable)).toEqual(["1.4.1", "1.4.2"]);
+    const pre = await search(mixed, true);
+    expect(pre.data[0]?.version).toBe("1.4.3-alpha.1");
+    expect(versionsOf(pre)).toEqual(ORDINARY_VERSIONS);
+  });
+
+  it("serves a reader without dev grants the search results there are without dev builds", async () => {
+    const mixed = [...ordinary(), ...dev()];
+    for (const prerelease of [false, true]) {
+      expect(await search(mixed, prerelease, noDevBuilds)).toEqual(
+        await search(ordinary(), prerelease),
+      );
+      expect(await search(mixed, prerelease)).toEqual(await search(ordinary(), prerelease));
+    }
+  });
+
+  it("leaves a package with only dev builds visible out of search", async () => {
+    const mixed = [...ordinary(), ...dev()];
+    expect(await search(mixed, true, onlyDevMain)).toEqual({ totalHits: 0, data: [] });
+    expect(await search(dev(), true)).toEqual({ totalHits: 0, data: [] });
+  });
+
+  it("keeps listing dev builds in the flat container and the registration", () => {
+    const stored = indexes([...ordinary(), ...dev()]);
+    const flat = adapter.filterIndex(
+      stored[nugetIndexKey("acme.sdk", "flat.json")],
+      all,
+      get("/nuget/flat/acme.sdk/index.json") as IndexRoute,
+    ) as { versions: string[] };
+    expect(flat.versions).toEqual(expect.arrayContaining(DEV_VERSIONS));
+    const registration = get("/nuget/registration/acme.sdk/index.json") as IndexRoute;
+    const key = nugetIndexKey("acme.sdk", "registration.json");
+    const leaves = (body: unknown): string[] =>
+      (body as { items: { items: { catalogEntry: { version: string } }[] }[] }).items.flatMap((p) =>
+        p.items.map((leaf) => leaf.catalogEntry.version),
+      );
+    expect(leaves(adapter.filterIndex(stored[key], all, registration))).toEqual(
+      expect.arrayContaining(DEV_VERSIONS),
+    );
+    expect(JSON.stringify(adapter.filterIndex(stored[key], noDevBuilds, registration))).toBe(
+      JSON.stringify(adapter.filterIndex(indexes(ordinary())[key], all, registration)),
+    );
+    expect(leaves(adapter.filterIndex(stored[key], onlyDevMain, registration))).toHaveLength(3);
   });
 });
