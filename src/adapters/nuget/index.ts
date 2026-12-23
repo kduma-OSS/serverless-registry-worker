@@ -699,7 +699,7 @@ function cooldownSnippet(): Snippet {
   const hours = COOLDOWN_DAYS * 24;
   return {
     title: "Cooldown (.NET SDK 11+)",
-    description: `Delays only nuget.org, by ${COOLDOWN_DAYS} days (${hours} hours); this registry's source has no minimum age. It applies when dotnet package add or dotnet package update chooses a version, not to an ordinary restore. Floating versions from nuget.org then fail to restore (NU1020).`,
+    description: `Delays only nuget.org, by ${COOLDOWN_DAYS} days (${hours} hours); this registry's source has no minimum age. Run it next to the nuget.config that declares nuget.org. It applies when dotnet package add or dotnet package update chooses a version, not to an ordinary restore. Floating versions from nuget.org then fail to restore (NU1020).`,
     filename: "terminal",
     language: "shell",
     body: `dotnet nuget update source nuget.org --min-publish-age-hours ${hours} --configfile nuget.config\n`,
