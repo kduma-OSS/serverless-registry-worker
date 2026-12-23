@@ -14,6 +14,7 @@ import { toPackageVersion } from "./core/admin";
 import { hasRole } from "./core/auth";
 import { accessFor, allowsVersion, type AccessIdentity } from "./core/closure";
 import { presignConfig } from "./core/config";
+import { headlineOf } from "./core/devbuild";
 import { ValidationError } from "./core/errors";
 import { foldCase } from "./core/grants";
 import { allDependencies, getPackage, type PackageView } from "./core/packages";
@@ -48,7 +49,10 @@ function storedName(adapter: Adapter, name: string): string {
   return adapter.storedName?.(name) ?? foldCase(adapter.eco, name);
 }
 
-/** The page details taken from the manifest of a package's highest visible version. */
+/**
+ * The page details taken from the manifest of a package's latest visible version: the highest
+ * one that is not a dev build, or the highest dev build when no other is visible.
+ */
 function detailsOf(manifest: Manifest): PackageDetails {
   if (manifest.eco !== "generic") return {};
   const details: PackageDetails = {};
@@ -68,7 +72,7 @@ async function packageDetails(
   stored: string,
   view: PackageView,
 ): Promise<PackageDetails> {
-  const top = view.versions[0];
+  const top = headlineOf(view.versions, (v) => v.version);
   if (adapter.eco !== "generic" || top === undefined) return {};
   const manifest = await readManifest(env, adapter.eco, stored, top.version);
   // A manifest under a shared prefix that is another package's is as good as missing.
@@ -110,7 +114,7 @@ export async function visiblePackage(
   const visible = manifests.filter(
     (m) => ownsManifest(adapter, stored, m) && access.allows(m.name, m.version),
   );
-  const highest = visible[visible.length - 1];
+  const highest = headlineOf(visible.toReversed(), (m) => m.version);
   if (highest === undefined) return null;
   const shown = adapter.displayName?.(highest) ?? stored;
   const versions = visible.map(toPackageVersion).reverse();

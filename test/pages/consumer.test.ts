@@ -439,3 +439,27 @@ describe("public badges", () => {
     expect(page).toContain(">public: Acme SDK</span>");
   });
 });
+
+describe("dev builds in the package list", () => {
+  const DEV = "2.0.0-alpha.0.main.50.gddddddd";
+
+  it("never shows a dev build as the latest version while another is listed", () => {
+    const page = consumerPage(ctx, [
+      {
+        eco: "npm",
+        name: "@acme/sdk",
+        versions: [{ version: DEV }, { version: "1.4.2", yanked: true }, { version: "1.4.1" }],
+      },
+    ]);
+    expect(page).toContain(
+      '<span>3 versions</span><span class="pkg-latest">latest <span class="version">1.4.2</span> <span class="badge warn">yanked</span></span>',
+    );
+  });
+
+  it("shows the highest dev build when nothing else is listed", () => {
+    const page = consumerPage(ctx, [
+      { eco: "npm", name: "@acme/sdk", versions: [{ version: DEV, yanked: false }] },
+    ]);
+    expect(page).toContain(`<span class="pkg-latest">latest <span class="version">${DEV}</span>`);
+  });
+});

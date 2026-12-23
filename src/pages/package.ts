@@ -9,6 +9,7 @@
  */
 
 import type { Snippet } from "../adapters/types";
+import { headlineOf, isDevVersion } from "../core/devbuild";
 import { groupPath, isGroupHidden, type PackageGroups } from "../core/groups";
 import type { PackageDependency, PackageView } from "../core/packages";
 import {
@@ -151,7 +152,7 @@ function versionList(
   const items = view.versions.map(
     (v) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
-${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}
+${isDevVersion(v.version) ? markup`<span class="badge">dev build</span>` : ""}${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}
 <span class="version-meta"><time datetime="${v.published}">${day(v.published)}</time> · ${plural(v.files.length, "file")}</span>${manage ? versionActions(view, v, actions, home) : ""}
 </li>`,
   );
@@ -266,7 +267,8 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
         { message: `Rebuild the index of ${view.name} from its manifests?` },
       )}</div>`
     : "";
-  const top = view.versions[0];
+  // The headline is never a dev build while the page lists any other version.
+  const top = headlineOf(view.versions, (v) => v.version);
   const latest =
     top === undefined
       ? ""

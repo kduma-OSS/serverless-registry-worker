@@ -19,6 +19,7 @@ import {
   walkDependencies,
   type VersionRef,
 } from "./closure";
+import { headlineOf } from "./devbuild";
 import { ValidationError } from "./errors";
 import { compileGrants, type CompiledGrants, type Grant } from "./grants";
 import { ownsManifest } from "./identity";
@@ -62,7 +63,11 @@ export interface PackageView {
   dependency?: boolean;
 }
 
-/** A package as the admin's list shows it: the versions, highest first, and whether the top one is yanked. */
+/**
+ * A package as the admin's list shows it: the versions, highest first, and whether the latest
+ * one is yanked. Only the latest version carries `yanked`: the highest one that is not a dev
+ * build, or the highest dev build when nothing else is listed (`headlineOf`).
+ */
 export interface PackageSummary {
   eco: Eco;
   name: string;
@@ -137,11 +142,12 @@ function visibleManifests(
 }
 
 /**
- * The name a listing shows: the adapter's display name from the manifest of the highest
- * visible version (NuGet and Swift: the casing it was published with), else the stored name.
+ * The name a listing shows: the adapter's display name from the manifest of the latest visible
+ * version (NuGet and Swift: the casing it was published with), else the stored name. The latest
+ * is the highest version that is not a dev build, or the highest dev build when there is no other.
  */
 function listedName(adapter: Adapter, name: string, visible: readonly Manifest[]): string {
-  const highest = visible[visible.length - 1];
+  const highest = headlineOf(visible.toReversed(), (m) => m.version);
   if (highest === undefined || adapter.displayName === undefined) return name;
   return adapter.displayName(highest);
 }
@@ -355,12 +361,13 @@ function mayShare(adapter: Adapter, name: string): boolean {
  * The packages of the home page and the admin's list, without their manifests: `admin` sees
  * every package, `read` those with a version its explicit grants cover. A package whose entry in
  * `_meta/packages.json` carries its version numbers costs nothing beyond that one file: the
- * summary is made from the entry (a `read` credential whose newest visible version is not the
- * newest one costs a read of that version's manifest, for its `yanked` flag). A package with an
- * older entry costs one listing and one read (the highest visible version's manifest, for its
- * display name and `yanked` flag) however many versions it has, so the page stays within the
- * limit on the calls to R2 that a single request may make. Only the highest version is
- * described; the others carry just their number.
+ * summary is made from the entry (a `read` credential whose latest visible version is not the
+ * package's latest one costs a read of that version's manifest, for its `yanked` flag). A package
+ * with an older entry costs one listing and one read (the latest visible version's manifest, for
+ * its display name and `yanked` flag) however many versions it has, so the page stays within the
+ * limit on the calls to R2 that a single request may make. Only the latest version is described
+ * (the highest one that is not a dev build, or the highest dev build when no other is visible);
+ * the others carry just their number.
  */
 export async function listPackageSummaries(
   env: PackagesEnv,
@@ -399,11 +406,16 @@ export async function listPackageSummaries(
         }
         all ??= await listVersionNames(env, adapter.eco, name, adapter.compareVersions);
         const versions = admin ? [...all] : all.filter((version) => listing.allows(name, version));
-        const top = versions[versions.length - 1];
+        const same = (version: string): string => version;
+        const top = headlineOf(versions.toReversed(), same);
         if (top === undefined) return null;
         let listed = name;
         let yanked: boolean;
-        if (stored !== undefined && entry !== undefined && top === stored[stored.length - 1]) {
+        if (
+          stored !== undefined &&
+          entry !== undefined &&
+          top === headlineOf(stored.toReversed(), same)
+        ) {
           listed = entry.display ?? name;
           yanked = entry.latestYanked ?? false;
         } else {
@@ -429,7 +441,7 @@ export async function listPackageSummaries(
           name: listed,
           versions: versions
             .reverse()
-            .map((version, i) => (i === 0 ? { version, yanked } : { version })),
+            .map((version) => (version === top ? { version, yanked } : { version })),
           ...(dependency ? { dependency: true } : {}),
         };
       }),

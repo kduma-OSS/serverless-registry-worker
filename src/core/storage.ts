@@ -17,6 +17,7 @@ import type {
 } from "../adapters/types";
 import { DIGEST_ALGORITHMS, ECOS, isEco, isManifestFile } from "../adapters/types";
 import type { Env } from "../env";
+import { headlineOf } from "./devbuild";
 import { ValidationError } from "./errors";
 import { compareVersions, parseVersion } from "./semver";
 
@@ -604,9 +605,15 @@ export interface PackageMetaEntry {
    * read the bucket as before.
    */
   names?: string[];
-  /** Whether the newest version is yanked (set with `names`). */
+  /**
+   * Whether the latest version is yanked (set with `names`): the highest one that is not a dev
+   * build, or the highest dev build when the package has nothing else (`headlineOf`).
+   */
   latestYanked?: boolean;
-  /** The name the lists show when it is not the stored one (NuGet, Swift: the listed casing). */
+  /**
+   * The name the lists show when it is not the stored one (NuGet, Swift: the listed casing),
+   * taken from the same version as `latestYanked`.
+   */
   display?: string;
 }
 
@@ -732,7 +739,9 @@ export function addPackageToMeta(
 
 /**
  * The entry of a package from its manifests, lowest version first (what the ecosystem's order
- * gives): the version numbers, whether the newest is yanked and the name the lists show.
+ * gives): the version numbers, whether the latest is yanked and the name the lists show. The
+ * latest version is the highest one that is not a dev build; a dev build describes the package
+ * only when it has no other version.
  */
 export function packageMetaEntry(
   adapter: Pick<Adapter, "displayName">,
@@ -740,7 +749,7 @@ export function packageMetaEntry(
   updated: string,
 ): PackageMetaEntry {
   const entry: PackageMetaEntry = { versions: manifests.length, updated };
-  const newest = manifests[manifests.length - 1];
+  const newest = headlineOf(manifests.toReversed(), (m) => m.version);
   if (newest === undefined) return entry;
   entry.names = manifests.map((m) => m.version);
   entry.latestYanked = newest.yanked;
