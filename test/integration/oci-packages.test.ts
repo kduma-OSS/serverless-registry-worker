@@ -488,7 +488,9 @@ describe("the panel pages of other artifacts", () => {
       const { status } = await publishImage(publisher, image, version, undefined, "acme/signed");
       expect(status, version).toBe(201);
     }
-    await credential("signed", "read", [oci("acme/signed", "1.*")]);
+    const signedOnly = await credential("signed", "read", [oci("acme/signed", "1.*")]);
+    const named = parts.slice(1).map(([, version]) => oci("acme/signed", `=${version}`));
+    const referrersOnly = await credential("referrers", "read", named);
 
     const html = await page(`${OTHER}/1.0.0`, "reader");
     const section = html.slice(html.indexOf('id="referrers"'), html.indexOf('id="files"'));
@@ -504,10 +506,25 @@ describe("the panel pages of other artifacts", () => {
       expect(own).not.toContain("docker pull");
     }
 
-    // The referrers are read through the image, but have no page for this credential.
+    // The referrers are read through the image, as in the native protocol: whoever may read the
+    // image opens them, although no grant names them.
+    const native = (token: string, image: OciImage) =>
+      call("GET", `/v2/acme/signed/manifests/${image.root.digest}`, { token });
     const narrowed = await page(`${OTHER}/1.0.0`, "signed");
-    expect(narrowed).toContain(bundle.root.digest);
-    expect(narrowed).not.toContain(`${OTHER}/untagged-`);
+    for (const [image, version] of parts.slice(1)) {
+      const path = `${OTHER}/${version}`;
+      const file = `${path}/files/sha256-${image.root.hex}`;
+      expect((await native(signedOnly, image)).status, version).toBe(200);
+      expect(narrowed).toContain(`href="${path}"><code>${image.root.digest}</code>`);
+      expect(await page(path, "signed")).toContain(`href="${OTHER}/1.0.0"><code>`);
+      await page(file, "signed", 302);
+      // A grant that names only the referrer opens nothing.
+      expect((await native(referrersOnly, image)).status, version).toBe(404);
+      await page(path, "referrers", 404);
+      await page(file, "referrers", 404);
+      await page(path, "root");
+      await page(file, "root", 302);
+    }
 
     const list = await page(OTHER, "reader");
     expect(list).toContain("<summary>Signatures and other referrers (3)</summary>");

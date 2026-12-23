@@ -20,16 +20,10 @@ import { allDependencies, getPackage, type PackageView } from "./core/packages";
 import { withPublicGrants } from "./core/public";
 import { presignRead } from "./core/presign";
 import { ownsManifest } from "./core/identity";
-import { findReferrers } from "./core/repository/read";
+import { findReferrers, mayRead } from "./core/repository/read";
 import { entryOf } from "./core/repository/state";
 import { readManifest } from "./core/storage";
-import {
-  type LoadedVersion,
-  loadVersion,
-  loadVersions,
-  objectKeyOf,
-  tagReader,
-} from "./core/versions";
+import { type LoadedVersion, loadVersion, loadVersions, objectKeyOf } from "./core/versions";
 import type { Env } from "./env";
 import type { PackageDetails } from "./pages/package";
 import type { ImageData, VersionFile, VersionPageData } from "./pages/version";
@@ -145,23 +139,69 @@ function nativeUrl(
   }
 }
 
+/** A version that the reader may open, and which others of its repository it may. */
+interface OpenedVersion {
+  loaded: LoadedVersion;
+  opens(version: string): Promise<boolean>;
+}
+
+/**
+ * Loads a version if the reader, who has the public grants already, may read it. For a repository
+ * the rule is that of the native protocol: a referrer is read through the owners of its subject,
+ * whatever the grants say about its own name.
+ */
+async function openVersion(
+  env: Env,
+  reader: AccessIdentity,
+  adapter: Adapter,
+  stored: string,
+  version: string,
+): Promise<OpenedVersion | null> {
+  if (adapter.repository === undefined) {
+    if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
+    const loaded = await loadVersion(env, adapter, stored, version, () => false);
+    return loaded && { loaded, opens: () => Promise.resolve(false) };
+  }
+  const access = await accessFor(env, reader, adapter.eco, adapter);
+  // Asked first, so that nobody else learns in what condition the repository is.
+  if (!access.listable(stored)) return null;
+  const loaded = await loadVersion(env, adapter, stored, version, access.allows);
+  const view = loaded?.view;
+  if (loaded === null || view === undefined) return null;
+  const isAdmin = hasRole(reader, "admin");
+  const opens = async (other: string) => isAdmin || (await mayRead(view, other));
+  return (await opens(version)) ? { loaded, opens } : null;
+}
+
 /**
  * What the page of a repository's version shows about it: its referrers as the native protocol
- * lists them for the same reader, and links only to versions that `reads` lets it open.
+ * lists them for the same reader, and links only to versions that it may open.
  */
 async function imageData(
   { repository: support }: Adapter,
-  { manifest, oci, view }: LoadedVersion,
-  reads: (name: string, version: string) => boolean,
+  { loaded: { manifest, oci, view }, opens }: OpenedVersion,
 ): Promise<ImageData | undefined> {
   if (support === undefined || oci === undefined || view === undefined) return undefined;
-  const { name, version } = manifest;
+  const { version } = manifest;
   const { tags, versions } = view.state;
-  const isOpen = (other: string) => reads(name, other);
   const subject = entryOf(versions, version)?.subject;
-  const holder = Object.entries(versions).find(
-    ([other, live]) => live.digest === subject && isOpen(other),
-  )?.[0];
+  let holder: string | undefined;
+  for (const [other, live] of Object.entries(versions)) {
+    if (live.digest !== subject || !(await opens(other))) continue;
+    holder = other;
+    break;
+  }
+  const referrers: ImageData["referrers"] = [];
+  for (const { version: other, descriptor } of await findReferrers(view, oci.digest)) {
+    const { digest, size, artifactType } = descriptor;
+    referrers.push({
+      digest: String(digest),
+      size: Number(size),
+      ...(typeof artifactType === "string" ? { artifactType } : {}),
+      legacy: support.isReferrerName(other),
+      ...((await opens(other)) ? { version: other } : {}),
+    });
+  }
   return {
     ...oci,
     manualTags: oci.tags.filter((tag) => entryOf(tags, tag) !== undefined),
@@ -170,16 +210,7 @@ async function imageData(
     ...(subject === undefined
       ? {}
       : { subject: { digest: subject, ...(holder === undefined ? {} : { version: holder }) } }),
-    referrers: (await findReferrers(view, oci.digest)).map(({ version: other, descriptor }) => {
-      const { digest, size, artifactType } = descriptor;
-      return {
-        digest: String(digest),
-        size: Number(size),
-        ...(typeof artifactType === "string" ? { artifactType } : {}),
-        legacy: support.isReferrerName(other),
-        ...(isOpen(other) ? { version: other } : {}),
-      };
-    }),
+    referrers,
   };
 }
 
@@ -198,12 +229,10 @@ export async function visibleVersion(
   if (adapter === null || !hasRole(identity, "read", "admin") || version.includes("/")) return null;
   const stored = storedName(adapter, name);
   const reader = await withPublicGrants(env, identity);
-  if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
-  const reads = await tagReader(env, reader, adapter);
-  const loaded = await loadVersion(env, adapter, stored, version, reads);
-  if (loaded === null) return null;
-  const { manifest } = loaded;
-  const image = await imageData(adapter, loaded, reads);
+  const opened = await openVersion(env, reader, adapter, stored, version);
+  if (opened === null) return null;
+  const { manifest } = opened.loaded;
+  const image = await imageData(adapter, opened);
   const pin: VersionPin | undefined = image && {
     digest: image.digest,
     yanked: manifest.yanked,
@@ -254,10 +283,9 @@ export async function downloadUrl(
   if (adapter === null || !hasRole(identity, "read", "admin") || version.includes("/")) return null;
   const stored = storedName(adapter, name);
   const reader = await withPublicGrants(env, identity);
-  if (!(await allowsVersion(env, reader, adapter.eco, adapter, stored, version))) return null;
-  const loaded = await loadVersion(env, adapter, stored, version, () => false);
+  const loaded = (await openVersion(env, reader, adapter, stored, version))?.loaded;
   const entry = loaded?.manifest.files.find((f) => f.name === file);
-  if (loaded === null || entry === undefined) return null;
+  if (loaded === undefined || entry === undefined) return null;
   const signed = await presignRead({
     method,
     ...presignConfig(env),
