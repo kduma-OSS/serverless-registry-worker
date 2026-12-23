@@ -5,11 +5,14 @@ import {
   channelFromRef,
   compareDevBuilds,
   formatDevVersion,
+  headlineOf,
   isDevVersion,
   isValidChannel,
   isValidChannelPattern,
   matchesChannelPattern,
+  newestDevBuilds,
   parseDevVersion,
+  withoutDevBuilds,
   type DevVersion,
 } from "../../src/core/devbuild";
 import { compareVersions } from "../../src/core/semver";
@@ -127,5 +130,37 @@ describe("precedence in the ecosystems", () => {
       expect(compare(version, `${base}`)).toBeLessThan(0);
       expect(compare(version, `${base}-alpha.1`)).toBeLessThan(0);
     });
+  });
+});
+
+describe("dev builds among the versions of a package", () => {
+  const MAIN_OLD = "1.4.3-alpha.0.main.100.gaaaaaaa";
+  const MAIN_LONG = "1.4.3-alpha.0.main.1000.g0000000";
+  const MAIN_BASE = "1.10.0-alpha.0.main.5.gbbbbbbb";
+  const PR = "9.0.0-alpha.0.pr-7.150.gccccccc";
+  const versions = ["1.4.2", MAIN_OLD, PR, MAIN_BASE, "1.4.3-alpha.1", MAIN_LONG];
+
+  it("drops the dev builds and keeps the order", () => {
+    expect(withoutDevBuilds(versions)).toEqual(["1.4.2", "1.4.3-alpha.1"]);
+    expect(withoutDevBuilds([PR])).toEqual([]);
+  });
+
+  it("finds the newest build of every channel by base, then number", () => {
+    expect([...newestDevBuilds(versions)]).toEqual([
+      ["main", MAIN_BASE],
+      ["pr-7", PR],
+    ]);
+    expect([...newestDevBuilds([MAIN_LONG, MAIN_OLD])]).toEqual([["main", MAIN_LONG]]);
+    expect([...newestDevBuilds([MAIN_OLD, MAIN_LONG])]).toEqual([["main", MAIN_LONG]]);
+    expect(newestDevBuilds(["1.4.2", "1.4.3-alpha.1"]).size).toBe(0);
+  });
+
+  it("takes the first version that is not a dev build as the headline", () => {
+    const same = (v: string): string => v;
+    expect(headlineOf([PR, MAIN_BASE, "1.4.3-alpha.1", "1.4.2"], same)).toBe("1.4.3-alpha.1");
+    expect(headlineOf(["1.4.2", MAIN_OLD], same)).toBe("1.4.2");
+    expect(headlineOf([PR, MAIN_OLD], same)).toBe(PR);
+    expect(headlineOf([], same)).toBeUndefined();
+    expect(headlineOf([{ v: PR }, { v: "1.0.0" }], (item) => item.v)).toEqual({ v: "1.0.0" });
   });
 });

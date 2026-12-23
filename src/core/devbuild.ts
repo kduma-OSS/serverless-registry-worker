@@ -164,3 +164,39 @@ export function compareDevBuilds(a: DevVersion, b: DevVersion): number {
     compareText(a.sha, b.sha)
   );
 }
+
+/** The versions that are not dev builds, in the order given. */
+export function withoutDevBuilds(versions: readonly string[]): string[] {
+  return versions.filter((version) => !isDevVersion(version));
+}
+
+/**
+ * The newest dev build of every channel among the versions (by {@link compareDevBuilds}, never
+ * by an ecosystem's order, which compares builds of different channels by the channel name):
+ * channel → version. Versions that are not dev builds are skipped. The caller passes only the
+ * versions a channel may resolve to (visible, not yanked).
+ */
+export function newestDevBuilds(versions: Iterable<string>): Map<string, string> {
+  const newest = new Map<string, { version: string; parts: DevVersion }>();
+  for (const version of versions) {
+    const parts = parseDevVersion(version);
+    if (parts === null) continue;
+    const current = newest.get(parts.channel);
+    if (current === undefined || compareDevBuilds(parts, current.parts) > 0) {
+      newest.set(parts.channel, { version, parts });
+    }
+  }
+  return new Map([...newest].map(([channel, { version }]) => [channel, version]));
+}
+
+/**
+ * The item a "latest" or a headline names in a list sorted highest first: the first one that is
+ * not a dev build, and the first dev build only when the list has nothing else, so that a dev
+ * build is never shown as the latest version of a package that has any other.
+ */
+export function headlineOf<T>(
+  highestFirst: readonly T[],
+  versionOf: (item: T) => string,
+): T | undefined {
+  return highestFirst.find((item) => !isDevVersion(versionOf(item))) ?? highestFirst[0];
+}
