@@ -120,7 +120,8 @@ export interface Manifest {
   /**
    * Only on a dev build (`src/core/devbuild.ts`): where it was built. The kernel owns this
    * field: it sets it at `commit` from the `dev` field of `init` and, for a GitHub Actions OIDC
-   * credential, from the token's claims. Adapters must not write it and must not rely on it.
+   * credential, from the token's claims. Adapters must not write it and must not decide by it
+   * (the version text alone says what a dev build is); the generic feed copies it for display.
    */
   build?: ManifestBuild;
 }
@@ -198,6 +199,8 @@ export interface IndexSelector {
   includeYanked?: boolean;
   /** Also consider prerelease versions. */
   prerelease?: boolean;
+  /** Only the dev builds of this dev channel (generic `latest?channel=<dev channel>`). */
+  channel?: string;
   /** `[key, value]` pairs every returned file must carry. */
   labels?: [string, string][];
   /**

@@ -317,7 +317,9 @@ describe("generic feed", () => {
     expect((await json<VersionDoc>(`${PATH}/latest?channel=prerelease`, narrow)).version).toBe(
       "1.5.0",
     );
-    expect(await statusOf(`${PATH}/latest?channel=beta`)).toBe(400);
+    // A name that is no dev channel is refused; a dev channel without builds has no latest.
+    expect(await statusOf(`${PATH}/latest?channel=Beta`)).toBe(400);
+    expect(await statusOf(`${PATH}/latest?channel=beta`)).toBe(404);
   });
 
   it("serves one version", async () => {
