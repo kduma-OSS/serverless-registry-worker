@@ -2888,8 +2888,8 @@ interface GrantWarning {
   - `transitive`: the versions reached only through the closure of grants with
     `transitive: true` (5.3), not counted in `explicit`.
   - `via`: the explicitly granted packages whose transitively granted versions lead, through
-    their dependencies, to the versions counted in `transitive`; sorted, `[]` when
-    `transitive` is `0`.
+    their dependencies, to the versions counted in `transitive`; sorted. The package itself is
+    one of them when a dependency cycle leads back to it. `[]` when `transitive` is `0`.
   - `dependency`: only dependency grants (5.1) cover the package explicitly.
 - `warnings`: sorted by `code` in the order of the table below, then by `eco`, `package`,
   `constraint` and `grant`. `grant` is the index of the input grant a warning is about, present
