@@ -585,6 +585,10 @@ describe("clientConfig", () => {
       [".npmrc", "ini"],
       ["terminal", "shell"],
       ["terminal", "shell"],
+      [".npmrc", "ini"],
+      ["pnpm-workspace.yaml", "yaml"],
+      [".yarnrc.yml", "yaml"],
+      ["bunfig.toml", "toml"],
     ]);
     expect(snippets[3]?.body).toContain(
       "//packages.example.com/npm/:_authToken=${REGISTRY_TOKEN}\n",
@@ -627,6 +631,67 @@ describe("clientConfig", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  const cooldowns = (packages: string[], withToken: string | null = token) =>
+    adapter.clientConfig(BASE, withToken, packages).filter((s) => s.group === "Cooldown");
+
+  it("ends with a cooldown per client, exempting each exact package once, sorted", () => {
+    const packages = ["@zeta/a", "@acme/sdk", "@acme/http-client", "@acme/sdk"];
+    const snippets = cooldowns(packages);
+    expect(adapter.clientConfig(BASE, token, packages).slice(-4)).toEqual(snippets);
+    expect(snippets.map((s) => [s.variant, s.title, s.filename])).toEqual([
+      ["npm", "Cooldown (npm 11.17+)", ".npmrc"],
+      ["pnpm", "Cooldown (pnpm 10.16+)", "pnpm-workspace.yaml"],
+      ["Yarn", "Cooldown (Yarn 4.10+)", ".yarnrc.yml"],
+      ["Bun", "Cooldown (Bun 1.3+)", "bunfig.toml"],
+    ]);
+    expect(snippets.map((s) => s.body)).toEqual([
+      [
+        "min-release-age=7",
+        "min-release-age-exclude[]=@acme/http-client",
+        "min-release-age-exclude[]=@acme/sdk",
+        "min-release-age-exclude[]=@zeta/a",
+        "",
+      ].join("\n"),
+      [
+        "minimumReleaseAge: 10080",
+        "minimumReleaseAgeExclude:",
+        '  - "@acme/http-client"',
+        '  - "@acme/sdk"',
+        '  - "@zeta/a"',
+        "",
+      ].join("\n"),
+      [
+        "npmMinimalAgeGate: 10080",
+        "npmPreapprovedPackages:",
+        '  - "@acme/http-client"',
+        '  - "@acme/sdk"',
+        '  - "@zeta/a"',
+        "",
+      ].join("\n"),
+      [
+        "[install]",
+        "minimumReleaseAge = 604800",
+        'minimumReleaseAgeExcludes = ["@acme/http-client", "@acme/sdk", "@zeta/a"]',
+        "",
+      ].join("\n"),
+    ]);
+    const units = ["in days", "in minutes", "in minutes", "in seconds"];
+    for (const [i, s] of snippets.entries()) {
+      expect(s.description).toContain(units[i]);
+      expect(s.description).toContain("exempt by exact name");
+    }
+    for (const i of [1, 2]) expect(snippets[i]?.description).toContain("younger than one day");
+  });
+
+  it("adds the same cooldowns to the anonymous configuration, only with packages", () => {
+    expect(cooldowns(["@acme/sdk"], null)).toEqual(cooldowns(["@acme/sdk"]));
+    expect(adapter.clientConfig(BASE, null, ["@acme/sdk"]).slice(-4)).toEqual(
+      cooldowns(["@acme/sdk"]),
+    );
+    expect(cooldowns([])).toEqual([]);
+    expect(cooldowns([], null)).toEqual([]);
   });
 });
 
