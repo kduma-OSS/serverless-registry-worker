@@ -44,15 +44,14 @@ import { identityMayModify } from "./core/modify";
 import { publicUrl } from "./core/config";
 import { createLoginSession, opsAllow, pollLoginSession } from "./core/login";
 import { ValidationError } from "./core/errors";
-import type { MigrationIssue } from "./core/grantMigration";
 import { parseResolveMigrationIssues } from "./core/grantStorage";
-import type { Grant } from "./core/grants";
 import { lookupRepository } from "./core/github";
 import { errorResponse, jsonResponse } from "./core/http";
 import { getPackage, listPackages } from "./core/packages";
 import {
   createPublicRepository,
   parsePublicAccessBody,
+  patchPublicAccess,
   parseRepositoryBody,
   publicDependencies,
   publicGrantsAnywhere,
@@ -165,22 +164,18 @@ const p = (c: ApiContext, name: string): string => c.params[name] ?? "";
 async function publicAccessView(env: Env, access: PublicAccess): Promise<PublicAccessView> {
   const dependencies =
     (await bucketProblem(env)) === null ? await publicDependencies(env, access.grants) : [];
-  return { grants: access.grants, dependencies, migrationIssues: access.migrationIssues };
+  return { ...access, dependencies };
 }
 
 /**
- * The answer to a `PUT` that has already stored `grants` (docs/api.md 6.25): a failing read of
+ * The answer to a write that has already stored `access` (docs/api.md 6.25): a failing read of
  * the dependency graphs gives no dependencies rather than an error after a successful write.
  */
-async function writtenPublicAccessView(
-  env: Env,
-  grants: Grant[],
-  migrationIssues: MigrationIssue[],
-): Promise<PublicAccessView> {
+async function writtenPublicAccessView(env: Env, access: PublicAccess): Promise<PublicAccessView> {
   try {
-    return await publicAccessView(env, { grants, migrationIssues });
+    return await publicAccessView(env, access);
   } catch {
-    return { grants, dependencies: [], migrationIssues };
+    return { ...access, dependencies: [] };
   }
 }
 
@@ -303,13 +298,14 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
     {
       auth: ADMIN,
       handler: async (c) => {
-        const grants = parsePublicAccessBody(c.body);
-        const issues = await replacePublicGrants(
+        const { grants, group_display } = parsePublicAccessBody(c.body);
+        const access = await replacePublicGrants(
           c.env,
           grants,
           parseResolveMigrationIssues(c.body),
+          group_display,
         );
-        return ok(await writtenPublicAccessView(c.env, grants, issues));
+        return ok(await writtenPublicAccessView(c.env, access));
       },
     },
   ],
@@ -319,8 +315,8 @@ const MOVED: readonly (readonly [string, string, ApiRoute])[] = [
     {
       auth: ADMIN,
       handler: async (c) => {
-        const issues = await replacePublicGrants(c.env, [], []);
-        return ok({ grants: [], dependencies: [], migrationIssues: issues });
+        const access = await replacePublicGrants(c.env, [], []);
+        return ok({ ...access, dependencies: [] });
       },
     },
   ],
@@ -586,6 +582,13 @@ for (const [method, rest, route] of MOVED) {
   routes.add(method, `${API_PREFIX_V2}${rest}`, route);
   routes.add(method, `${API_PREFIX}${rest}`, { auth: route.auth, retired: true, handler: gone });
 }
+
+// New in `/api/v2`, so there is no retired `/api/v1` route to answer for it.
+routes.add("PATCH", `${API_PREFIX_V2}/public-access`, {
+  auth: ADMIN,
+  handler: async (c) =>
+    ok(await writtenPublicAccessView(c.env, await patchPublicAccess(c.env, c.body))),
+});
 
 /** Section 3: `400` for a malformed `X-Client-Version`, `426` below the minimum. */
 function checkClientVersion(request: Request): void {

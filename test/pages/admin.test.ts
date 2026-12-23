@@ -84,6 +84,7 @@ const shop: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
   migrationIssues: [],
 };
 
@@ -106,6 +107,7 @@ const root: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
   migrationIssues: [],
 };
 
@@ -309,6 +311,7 @@ const publisher: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
 };
 
 const dual: Credential = {
@@ -323,6 +326,7 @@ const dual: Credential = {
   yank_grants: [],
   delete_grants: [],
   include_public: false,
+  group_display: "full",
 };
 
 describe("credential list", () => {
@@ -412,6 +416,7 @@ describe("new credential form", () => {
         totp: true,
         description: "Ops <team>",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(admin).toContain('<div data-password="first_secret:login">');
@@ -439,6 +444,7 @@ describe("new credential form", () => {
         totp: false,
         description: "",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(again).toContain('<p class="error" role="alert">This credential already exists.</p>');
@@ -891,6 +897,7 @@ describe("credential with both roles", () => {
         totp: false,
         description: "",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(again).not.toContain("data-scope hidden");
@@ -1325,6 +1332,7 @@ describe("include public packages", () => {
         totp: false,
         description: "",
         includePublic: false,
+        groupDisplay: "full",
       },
     });
     expect(page).toContain(
