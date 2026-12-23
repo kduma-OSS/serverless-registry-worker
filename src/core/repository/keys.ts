@@ -22,6 +22,8 @@ import { decodePackageName, encodePackageName, indexKey, packagePrefix } from ".
 export const REPOSITORY_CURSOR_KEY = "_meta/repository-cursor.json";
 /** The same for retention. */
 export const RETENTION_CURSOR_KEY = "_meta/retention-cursor.json";
+/** The same for the recovery of stale uploads; it names an upload. */
+export const RECOVERY_CURSOR_KEY = "_meta/recovery-cursor.json";
 
 const JSON_SUFFIX = ".json";
 

@@ -16,6 +16,7 @@ import { configuredPublicUrl, enabledEcosystems, untaggedRetentionDays } from ".
 import { repositoryContext } from "./repository/context";
 import { type Budget, collect } from "./repository/gc";
 import {
+  RECOVERY_CURSOR_KEY,
   REPOSITORY_CURSOR_KEY,
   repositoryOfStateKey,
   RETENTION_CURSOR_KEY,
@@ -132,28 +133,87 @@ async function recover(
   }
 }
 
-async function cleanupStaging(
-  env: CronEnv,
+/**
+ * Removes the stale uploads; the state document of a repository learns first where the objects of
+ * an upload to it are. Such a recovery costs R2 operations, of which `limit` is the budget. One
+ * that fails is likely to fail for the other uploads to the repository as well, so these wait for
+ * the next run. When the budget is used up, the next run goes on after the last upload tried: a
+ * repository that fails every time does not keep the others waiting.
+ */
+export async function cleanupStaging(
+  env: Pick<CronEnv, "R2_BUCKET">,
   now: Date,
+  limit: number = RECOVERY_BUDGET,
 ): Promise<{ uploads: number; objects: number }> {
   const stale = await listStaleUploads(env, new Date(now.getTime() - STAGING_MAX_AGE_MS));
-  const { bucket, budget } = budgeted(env.R2_BUCKET, RECOVERY_BUDGET);
+  const { bucket, budget } = budgeted(env.R2_BUCKET, limit);
+  const toRepository: { uploadId: string; meta: StagingMeta; adapter: Adapter }[] = [];
   let uploads = 0;
   let objects = 0;
+  const remove = async (uploadId: string) => {
+    objects += await deleteStaging(env, uploadId);
+    uploads += 1;
+  };
   for (const { uploadId, meta } of stale) {
     const adapter = meta === null ? null : ADAPTERS[meta.eco];
     if (meta !== null && adapter?.repository !== undefined) {
-      // What is not recovered now keeps its record and is stale in the next run, too.
-      if (budget.exhausted()) continue;
-      if (!(await recover(bucket, adapter, uploadId, meta, now))) continue;
-    }
-    objects += await deleteStaging(env, uploadId);
-    uploads += 1;
+      toRepository.push({ uploadId, meta, adapter });
+    } else await remove(uploadId);
   }
+  if (toRepository.length === 0) return { uploads, objects };
+
+  const { start, store } = await openCursor(env.R2_BUCKET, RECOVERY_CURSOR_KEY);
+  const isNext = ({ uploadId }: { uploadId: string }) => start === undefined || uploadId > start;
+  const failed = new Set<string>();
+  let last: string | undefined;
+  for (const { uploadId, meta, adapter } of [
+    ...toRepository.filter(isNext),
+    ...toRepository.filter((upload) => !isNext(upload)),
+  ]) {
+    // What is not recovered now keeps its record and is stale in the next run, too.
+    const repository = `${meta.eco}/${meta.name}`;
+    if (failed.has(repository)) continue;
+    if (last !== undefined && budget.exhausted()) {
+      await store(last);
+      return { uploads, objects };
+    }
+    last = uploadId;
+    if (await recover(bucket, adapter, uploadId, meta, now)) await remove(uploadId);
+    else failed.add(repository);
+  }
+  await store(undefined);
   return { uploads, objects };
 }
 
-/** The state document the last run stopped at; `undefined` when it reached the end. */
+/** Where the last run stopped, and how this one stores where it did; see {@link openCursor}. */
+interface Cursor {
+  /** `undefined` when the last run reached the end. */
+  start: string | undefined;
+  store(after: string | undefined): Promise<void>;
+}
+
+async function openCursor(bucket: R2Bucket, cursorKey: string): Promise<Cursor> {
+  const start = await readCursor(bucket, cursorKey);
+  let stored = start;
+  const store = async (after: string | undefined) => {
+    if (after === stored) return;
+    // Best effort: without the cursor the next run only begins somewhere else.
+    try {
+      if (after === undefined) await bucket.delete(cursorKey);
+      else {
+        await bucket.put(cursorKey, JSON.stringify({ after }), {
+          httpMetadata: { contentType: "application/json" },
+        });
+      }
+      stored = after;
+    } catch {
+      // Ignored.
+    }
+  };
+  return { start, store };
+}
+
+/** The `after` of a stored cursor. */
 async function readCursor(bucket: R2Bucket, cursorKey: string): Promise<string | undefined> {
   const object = await bucket.get(cursorKey);
   if (object === null) return undefined;
@@ -191,23 +251,7 @@ async function visitRepositories(
   visit: (repository: Visit) => Promise<void>,
 ): Promise<void> {
   const adapters = Object.values(ADAPTERS).filter((a) => a.repository !== undefined);
-  const start = await readCursor(bucket, cursorKey);
-  let stored = start;
-  const store = async (after: string | undefined) => {
-    if (after === stored) return;
-    // Best effort: without the cursor the next run only begins somewhere else.
-    try {
-      if (after === undefined) await bucket.delete(cursorKey);
-      else {
-        await bucket.put(cursorKey, JSON.stringify({ after }), {
-          httpMetadata: { contentType: "application/json" },
-        });
-      }
-      stored = after;
-    } catch {
-      // Ignored.
-    }
-  };
+  const { start, store } = await openCursor(bucket, cursorKey);
 
   let last: string | undefined;
   for (const adapter of adapters.sort((a, b) => (a.eco < b.eco ? -1 : 1))) {

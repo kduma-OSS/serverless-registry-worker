@@ -4,12 +4,13 @@ import {
   cleanup,
   collectRepositories,
   RECOVERY_BUDGET,
+  cleanupStaging as recoverUploads,
   STAGING_MAX_AGE_MS,
 } from "../../../src/core/cron";
 import { rebuildPackagesMeta } from "../../../src/core/packagesMeta";
 import { COMMIT_WINDOW_MS } from "../../../src/core/repository/commit";
 import { GRACE_MS } from "../../../src/core/repository/gc";
-import { REPOSITORY_CURSOR_KEY } from "../../../src/core/repository/keys";
+import { RECOVERY_CURSOR_KEY, REPOSITORY_CURSOR_KEY } from "../../../src/core/repository/keys";
 import { deleteVersion } from "../../../src/core/repository/modify";
 import { beginPurge } from "../../../src/core/repository/purge";
 import { recoverUpload } from "../../../src/core/repository/recover";
@@ -172,6 +173,41 @@ describe("cleanup of stale uploads to a repository", () => {
     expect(await keysOf(env.R2_BUCKET, "_staging/")).toEqual([]);
     // Hundreds of R2 operations: a loaded machine needs more than the default of 5 seconds.
   }, 30_000);
+
+  /** A repository that is being deleted, whose uploads therefore cannot be recovered. */
+  async function stuck(): Promise<void> {
+    await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);
+    await patchState(env.R2_BUCKET, () => ({ purge: { id: "p" } }));
+  }
+
+  it("tries a repository whose recovery failed only once in a run", async () => {
+    await stuck();
+    // More than the budget allows, and all before the upload to the other repository.
+    for (let i = 0; i < 5; i++) await stage(uploadId(`S${i}`, 30), 30, ROOT);
+    await stage(STALE, 25, ROOT, "acme/other");
+    const { bucket, calls } = recording(env.R2_BUCKET);
+    expect((await cleanup({ ...env, R2_BUCKET: bucket }, NOW)).staleUploads).toBe(1);
+    expect(calls.filter((call) => call.startsWith("list oci/pkg/acme__api/1.1/"))).toHaveLength(1);
+    expect(errors).toHaveLength(1);
+    expect(await keysOf(env.R2_BUCKET, "_staging/")).toHaveLength(5);
+    expect(await env.R2_BUCKET.head(RECOVERY_CURSOR_KEY)).toBeNull();
+  });
+
+  it("goes on after the last upload when the budget was used up", async () => {
+    const names = ["a", "b", "c"];
+    for (const [i, name] of names.entries()) {
+      await stage(uploadId(name.toUpperCase(), 30 - i), 30 - i, ROOT, name);
+      // Manifests without a state document: the recovery fails every time.
+      const manifest = `oci/pkg/${name}/1.0/${uploadId("X", 48)}-P0000001.json`;
+      await env.R2_BUCKET.put(manifest, "{}");
+    }
+    const tried: string[] = [];
+    for (let run = 0; run < 4; run++) {
+      await recoverUploads(env, NOW, 1);
+      tried.push(...errors.splice(0).map((line) => line.replace(/.* to oci\/(.):.*/, "$1")));
+    }
+    expect(tried).toEqual(["a", "b", "c", "a"]);
+  });
 
   it("collects from what a crashed first publish left once the repository exists", async () => {
     await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);

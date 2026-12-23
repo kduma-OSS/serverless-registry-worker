@@ -33,6 +33,7 @@ describe("repository keys", () => {
     ["gc scratch", keys.gcScratchKey("oci", NAME), "oci/gc/acme__tools__api.json"],
     ["cron cursor", keys.REPOSITORY_CURSOR_KEY, "_meta/repository-cursor.json"],
     ["retention cursor", keys.RETENTION_CURSOR_KEY, "_meta/retention-cursor.json"],
+    ["recovery cursor", keys.RECOVERY_CURSOR_KEY, "_meta/recovery-cursor.json"],
   ])("builds the %s key", (_, key, expected) => {
     expect(key).toBe(expected);
   });
