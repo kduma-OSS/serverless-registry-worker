@@ -4,8 +4,8 @@ import { composerAdapter } from "../../src/adapters/composer/index";
 import { npmAdapter } from "../../src/adapters/npm/index";
 import { nugetAdapter } from "../../src/adapters/nuget/index";
 import type { Adapter, Eco } from "../../src/adapters/types";
-import type { GrantRole } from "../../src/core/auth";
-import { DependencyGraph } from "../../src/core/closure";
+import { emptyGrants, type GrantRole } from "../../src/core/auth";
+import { accessFor, DependencyGraph } from "../../src/core/closure";
 import {
   YANK_CHECK_BUDGET,
   checkGrants,
@@ -212,6 +212,79 @@ describe("checkGrants: effective read access", () => {
     const byName = Object.fromEntries(result.packages.map((p) => [p.name, p]));
     expect(byName["acme/lib"]).toMatchObject({ explicit: 1, transitive: 2, via: ["acme/app"] });
     expect(byName["acme/core"]).toMatchObject({ explicit: 0, transitive: 1, via: ["other/z"] });
+  });
+
+  it("names the package itself when a dependency cycle leads back to it", async () => {
+    const graphs = composer({
+      "a/app": { "1.0.0": {}, "2.0.0": { "a/lib": "^1.0" } },
+      "a/lib": { "1.0.0": { "a/app": "^1.0" } },
+    });
+    const result = await check([grant("a/app", "=2.0.0")], { graphs });
+    expect(result.packages.map((p) => [p.name, p.explicit, p.transitive, p.via])).toEqual([
+      ["a/app", 1, 1, ["a/app"]],
+      ["a/lib", 0, 1, ["a/app"]],
+    ]);
+  });
+
+  it("reaches exactly the versions that access is enforced for", async () => {
+    const lists: Grant[][] = [
+      [grant("acme/app")],
+      [grant("acme/app", "=2.0.0"), grant("acme/core", "*", { transitive: false })],
+      [grant("acme/app", "*", { transitive: false })],
+      [grant("other/*"), grant("ACME/Lib", ">=1.1.0")],
+      [grant("*")],
+    ];
+    const env = { R2_BUCKET: { get: async () => new Response(JSON.stringify(COMPOSER)) } };
+    const cache = { match: async () => undefined, put: async () => undefined };
+    for (const read of lists) {
+      const identity = {
+        project: "p",
+        roles: ["read" as const],
+        grants: { ...emptyGrants(), read },
+      };
+      const access = await accessFor(
+        env as unknown as Parameters<typeof accessFor>[0],
+        identity,
+        "composer",
+        composerAdapter,
+        { cache },
+      );
+      const enforced = Object.entries(COMPOSER).flatMap(([name, versions]) => {
+        const count = Object.keys(versions).filter((v) => access.allows(name, v)).length;
+        return count > 0 ? [`${name} ${count}`] : [];
+      });
+      const { packages } = await check(read);
+      expect(packages.map((p) => `${p.name} ${p.explicit + p.transitive}`)).toEqual(
+        enforced.sort(),
+      );
+    }
+  });
+
+  it("evaluates each constraint once per stored version, however many packages are granted", async () => {
+    // 60 packages of 10 versions; every version needs the next two packages and `other/base`.
+    const graph: DepsGraph = { "other/base": { "1.0.0": {}, "1.1.0": {} } };
+    const name = (i: number) => `acme/p${String(i).padStart(2, "0")}`;
+    for (let p = 0; p < 60; p++) {
+      const deps: Record<string, string> = { "other/base": "^1.0" };
+      for (const next of [p + 1, p + 2]) if (next < 60) deps[name(next)] = "^1.0";
+      graph[name(p)] = Object.fromEntries(
+        Array.from({ length: 10 }, (_, v) => [`1.${v}.0`, { ...deps }]),
+      );
+    }
+    let calls = 0;
+    const counting: Adapter = {
+      ...composerAdapter,
+      satisfies: (version, constraint) => {
+        calls += 1;
+        return composerAdapter.satisfies(version, constraint);
+      },
+    };
+    const result = await check([grant("acme/*")], {
+      graphs: new Map([graphOf(counting, graph)]),
+    });
+    expect(result.packages.find((p) => p.name === "other/base")?.via).toHaveLength(60);
+    // One constraint on each of the 59 depended-on packages (10 versions) and the base (2).
+    expect(calls).toBe(59 * 10 + 2);
   });
 
   it("marks the packages that only dependency grants cover", async () => {

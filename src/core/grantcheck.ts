@@ -69,8 +69,8 @@ export interface EffectivePackage {
   transitive: number;
   /**
    * The explicitly granted packages whose transitively granted versions lead, through their
-   * dependencies, to the versions counted in {@link transitive}; sorted. `[]` when
-   * {@link transitive} is `0`.
+   * dependencies, to the versions counted in {@link transitive}; sorted. The package itself is
+   * one of them when a dependency cycle leads back to it. `[]` when {@link transitive} is `0`.
    */
   via: string[];
   /** Only dependency grants cover the package explicitly (docs/api.md 5.1). */
@@ -128,11 +128,6 @@ function allVersions(constraint: string): boolean {
 /** Whether the adapter can evaluate a declared constraint; one it cannot opens nothing (5.3). */
 function evaluable(adapter: Adapter, constraint: string): boolean {
   return allVersions(constraint) || adapter.validateRange(constraint.trim());
-}
-
-/** The stored versions of a package that satisfy a declared constraint, as the closure reads it. */
-function admitted(graph: DependencyGraph, name: string, constraint: string): string[] {
-  return graph.versions(name).filter((v) => graph.adapter.satisfies(v, constraint));
 }
 
 /** A list of package names for a message. */
@@ -239,12 +234,13 @@ function effectivePackages(reach: Reach): EffectivePackage[] {
   }
   const via = new Map<string, Set<string>>();
   const compiled = compileTransitive(graph, reach.identity);
-  for (const source of all) {
+  // Without a version that only the closure reaches there is nothing to attribute.
+  for (const source of transitiveOnly.size > 0 ? all : []) {
     const sources = transitiveSources(graph, reach.identity, source, compiled);
     if (sources.length === 0) continue;
     for (const [name, entry] of walkDependencies(graph, sources)) {
       const only = transitiveOnly.get(name);
-      if (name === source || only === undefined) continue;
+      if (only === undefined) continue;
       if (![...entry.versions].some((v) => only.has(v))) continue;
       let by = via.get(name);
       if (by === undefined) via.set(name, (by = new Set()));
@@ -278,7 +274,7 @@ interface Edge {
   constraint: string;
   requiredBy: Set<string>;
   /** The stored versions of the dependency the constraint admits. */
-  satisfying: string[];
+  satisfying: readonly string[];
 }
 
 /**
@@ -301,7 +297,7 @@ function collectEdges(
       if (dropped.has(key)) continue;
       let edge = edges.get(key);
       if (edge === undefined) {
-        const satisfying = admitted(graph, target, dep.constraint);
+        const satisfying = graph.admitted(target, dep.constraint);
         if (!keep(target, dep.constraint, satisfying)) {
           dropped.add(key);
           continue;
