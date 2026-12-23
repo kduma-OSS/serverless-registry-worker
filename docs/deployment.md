@@ -758,17 +758,17 @@ repository that needs attention; the panel does not show them:
 **Measurements.** One repository on R2 with many small versions, published one after the other on a
 paid Workers plan; medians in milliseconds, as the client saw them:
 
-| Versions | `init`           | uploads          | `commit`         | `tags/list`      | by version       | by `latest`      | by digest        | blob `HEAD`      | `/api/v1/packages` | one package      | state document |
-| -------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- | ------------------ | ---------------- | -------------- |
-| 1        | 867              | 261              | 1691             | 76               | 184              | 192              | 177              | 117              | 136                | 69               | –              |
-| 100      | 347              | 217              | 1422             | 73               | 198              | 168              | 161              | 109              | 145                | 73               | 25.7 KB        |
-| 500      | 357              | 221              | 1439             | 103              | 197              | 179              | 176              | 113              | 174                | 77               | –              |
-| 1,000    | 356              | 222              | 1471             | 73               | 182              | 175              | 181              | 129              | 194                | 94               | 257 KB         |
-| 10,000   | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_ | _to be measured_   | _to be measured_ | 2.58 MB        |
+| Versions | `init` | uploads | `commit` | `tags/list` | by version | by `latest` | by digest | blob `HEAD` | `/api/v1/packages` | one package | state document |
+| -------- | ------ | ------- | -------- | ----------- | ---------- | ----------- | --------- | ----------- | ------------------ | ----------- | -------------- |
+| 1        | 867    | 261     | 1691     | 76          | 184        | 192         | 177       | 117         | 136                | 69          | –              |
+| 100      | 347    | 217     | 1422     | 73          | 198        | 168         | 161       | 109         | 145                | 73          | 25.7 KB        |
+| 500      | 357    | 221     | 1439     | 103         | 197        | 179         | 176       | 113         | 174                | 77          | –              |
+| 1,000    | 356    | 222     | 1471     | 73          | 182        | 175         | 181       | 129         | 194                | 94          | 257 KB         |
+| 5,000    | 335    | 233     | 1669     | 81          | 169        | 187         | 165       | 108         | 235                | 179         | 1.29 MB        |
+| 10,000   | 374    | 236     | 1749     | 296         | 220        | 223         | 380       | 293         | 619                | 518         | 2.58 MB        |
 
 The table was measured without a single `429`. The sizes of the state document, which every request
-to the repository reads, were measured on local storage and are the same on R2; with 5,000 versions
-it has 1.29 MB. The row for 10,000 versions is still being measured.
+to the repository reads, were measured on local storage and are the same on R2. The rows for 5,000 and 10,000 versions come from a second run. Reads of manifests and tags stay level up to 7,500 versions and were two to three times slower in the sample at 10,000; `/api/v1/packages` and the page of one package, which return every version, grow steadily.
 
 These clients passed the [end-to-end checks](../test/e2e/oci/README.md) on R2, from macOS: docker
 29.8 (containerd image store), skopeo, crane, oras, helm, cosign (legacy signatures, OCI 1.1 and
