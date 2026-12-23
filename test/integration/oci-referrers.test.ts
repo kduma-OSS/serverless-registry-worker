@@ -3,7 +3,7 @@
 import { createExecutionContext, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCredential } from "../../src/core/admin";
-import { issueLoginToken } from "../../src/core/auth";
+import { getCredential, issueLoginToken, putCredential } from "../../src/core/auth";
 import { cleanup } from "../../src/core/cron";
 import type { Grant } from "../../src/core/grants";
 import { readPackagesMeta } from "../../src/core/storage";
@@ -141,6 +141,39 @@ async function access(of: OciImage, token: string): Promise<string> {
   }
   return [...statuses].join();
 }
+
+describe("a publish of a referrer without a grant for the repository", () => {
+  it("is refused alike whatever is there, at init and at commit", async () => {
+    const other = await credential("other", "publish", [
+      { eco: "oci", package: "other/*", versions: "*" },
+    ]);
+    const message = `This credential may not publish a version that contains the subject ${V1.root.digest}.`;
+    const refused = { status: 403, body: { error: "forbidden", message } };
+    // Its grants were taken away after the upload had begun.
+    const mover = await credential("mover", "publish", grants());
+    const started = await init(mover, SIGNATURE, untaggedName(SIGNATURE));
+    await upload(started, SIGNATURE);
+    const stored = await getCredential(env, "mover");
+    if (stored === null) throw new Error("No credential.");
+    await putCredential(env, {
+      ...stored,
+      grants: { ...stored.grants, publish: [{ eco: "oci", package: "other/*", versions: "*" }] },
+    });
+    const states: [string, () => Promise<unknown>][] = [
+      ["there", () => Promise.resolve()],
+      ["being deleted", () => patchState(env.R2_BUCKET, () => ({ purge: { id: "p" } }))],
+      ["lost", () => env.R2_BUCKET.delete("oci/state/acme__api.json")],
+      ["missing", async () => env.R2_BUCKET.delete(await keysOf(env.R2_BUCKET, "oci/"))],
+    ];
+    for (const [what, arrange] of states) {
+      await arrange();
+      expect(await tryInit(SIGNATURE, other), what).toMatchObject(refused);
+      expect(await commit(mover, started.uploadId), what).toMatchObject(refused);
+    }
+    // Nothing was created on the way.
+    expect(await keysOf(env.R2_BUCKET, "oci/")).toEqual([]);
+  });
+});
 
 describe("the Referrers API", () => {
   it("describes the referrers of a root and of a platform manifest", async () => {

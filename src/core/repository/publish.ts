@@ -18,7 +18,7 @@ import { presignConfig } from "../config";
 import { ValidationError } from "../errors";
 import { deriveSigningKey, presignPut, sha256HexToBase64 } from "../presign";
 import type { CommitResponse, InitResponse, PublishEnv, UploadTarget } from "../publish";
-import { publishScope, requireGrant } from "../publishGrant";
+import { mayPublishTo, publishScope, requireGrant } from "../publishGrant";
 import { writeRepairMarker } from "../settle";
 import { type StagingMeta, writeStagingMeta, writeStagingResult } from "../storage";
 import { rfc3339 } from "../time";
@@ -35,7 +35,7 @@ import { repositoryContext } from "./context";
 import { type DigestHolder, findDigest, mapLimit } from "./entries";
 import { blobKey } from "./keys";
 import { settleRepositoryMeta } from "./meta";
-import { checkReferable } from "./referrers";
+import { checkReferable, refuseSubject } from "./referrers";
 import { checkNotPurging, entryOf, type RepoContext } from "./state";
 
 /** `StagingMeta.repository`: what `commit` needs besides the declaration. */
@@ -75,6 +75,21 @@ interface Choice {
   present: boolean;
 }
 
+/**
+ * What can be refused before the repository is looked at. A referrer is authorised by the owners
+ * of its subject, not by its own name; but they are versions of the same repository, so without a
+ * grant for any of them the answer is known already.
+ */
+function authorise(
+  identity: Identity,
+  adapter: Adapter,
+  version: Pick<Manifest, "eco" | "name" | "version">,
+  subject: string | undefined,
+): void {
+  if (subject === undefined) requireGrant(identity, adapter, version);
+  else if (!mayPublishTo(identity, adapter, version.name)) refuseSubject(subject);
+}
+
 /** `POST /api/v1/publish/init` for a repository. */
 export async function initRepository(
   env: PublishEnv,
@@ -87,8 +102,7 @@ export async function initRepository(
   const { manifest, ...prepared } = await support.prepare(input);
   const { name, version, files } = manifest;
   const { subject } = prepared;
-  // A referrer is authorised by the owners of its subject, not by its own name.
-  if (subject === undefined) requireGrant(identity, adapter, manifest);
+  authorise(identity, adapter, manifest, subject);
   const inScope = publishScope(identity, adapter, name);
 
   const c = repositoryContext(env.R2_BUCKET, adapter, name, now);
@@ -202,7 +216,7 @@ export async function commitRepository(
 ): Promise<CommitResponse> {
   const { name, version, files } = meta;
   const { epoch, kind, tags, subject, root, mediaTypes, present, existing } = stagedPublish(meta);
-  if (subject === undefined) requireGrant(identity, adapter, meta);
+  authorise(identity, adapter, meta, subject);
   const manifest: Manifest = {
     eco: adapter.eco,
     name,

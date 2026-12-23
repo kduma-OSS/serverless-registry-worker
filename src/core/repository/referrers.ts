@@ -114,6 +114,14 @@ export async function hasOwner(
   return false;
 }
 
+/** The one refusal for a subject without an owner that the caller may publish, whatever the reason. */
+export function refuseSubject(subject: string): never {
+  throw new ValidationError(
+    "forbidden",
+    `This credential may not publish a version that contains the subject ${subject}.`,
+  );
+}
+
 /**
  * The refusals for a new referrer of `subject`: `forbidden` when no owner is in the caller's
  * publish scope, which does not tell whether there is one, and `referrer_limit`. The state decides
@@ -126,10 +134,7 @@ export async function checkReferable(
   inScope: (version: string) => boolean,
 ): Promise<void> {
   if (state === null || !(await hasOwner(c, state, subject, { accepts: inScope }))) {
-    throw new ValidationError(
-      "forbidden",
-      `This credential may not publish a version that contains the subject ${subject}.`,
-    );
+    refuseSubject(subject);
   }
   const limit = c.adapter.repository?.limits.referrers ?? 0;
   if (referrersOf(state, subject).length >= limit) {

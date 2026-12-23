@@ -1570,7 +1570,8 @@ Rules per ecosystem:
   through the owners of its subject, the versions of the repository that contain the subject
   digest: at least one owner must be covered by the credential's `publish` grants and, for a
   login token, by its `scopes`; otherwise, and when the subject has no owner at all,
-  `403 forbidden`. The referrer's own version name needs no grant and no scope: the approval for
+  `403 forbidden`. A credential that may publish no version of the repository at all gets that
+  answer before the repository is looked at. The referrer's own version name needs no grant and no scope: the approval for
   an image covers its referrers. When an owner is a referrer itself, its own owners count. A
   subject with 16 referrers already (both kinds together) is `409 referrer_limit`. A referrer
   cannot have manual tags: `manifest.tags` that is not empty is `400 invalid_request`.
