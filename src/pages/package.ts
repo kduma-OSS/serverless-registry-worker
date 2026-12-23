@@ -8,7 +8,7 @@
  * the header and "Delete package" (typing its name) in the danger zone, all `fetch` calls to `/api/v1` made by `public/app.js`.
  */
 
-import type { Snippet } from "../adapters/types";
+import type { Snippet, VersionKind } from "../adapters/types";
 import { groupPath, isGroupHidden, type PackageGroups } from "../core/groups";
 import type { PackageDependency, PackageView } from "../core/packages";
 import {
@@ -16,6 +16,7 @@ import {
   breadcrumbs,
   day,
   ecoBadge,
+  NO_ANONYMOUS_PULL,
   packageHref,
   placeholderNote,
   plural,
@@ -40,6 +41,8 @@ export interface PackagePageData extends PackageDetails {
   view: PackageView;
   /** `adapter.clientConfig` for this package, with placeholders instead of the token. */
   snippets: Snippet[];
+  /** No client can pull anonymously from this host: say why there are no snippets. */
+  noAnonymousPull?: boolean;
   /** `adapter.confusionWarning` for this package, shown above the snippets. */
   warning?: string;
   /** The package is visible only through the dependencies of another package's grant. */
@@ -76,6 +79,11 @@ export interface GroupCrumb {
 
 type Version = PackageView["versions"][number];
 
+/** Whether a version has a name that clients know; every version outside `oci` packages does. */
+function isNamed({ oci }: Version): boolean {
+  return oci === undefined || oci.kind === "image";
+}
+
 /** What the viewer may yank, unyank and delete on a package page. */
 export interface PackageActions {
   /** The versions that may be yanked. */
@@ -94,6 +102,21 @@ export function allActions(view: PackageView): PackageActions {
   return { yank: versions, unyank: versions, delete: versions, deletePackage: true };
 }
 
+/** What yanking, unyanking and deleting a version does, for the confirmation dialogs. */
+const EFFECTS = {
+  index: {
+    yank: "It disappears from the indexes; lockfiles keep working.",
+    unyank: "It is offered for new installs again.",
+    delete: "Lockfiles that use it stop working.",
+  },
+  image: {
+    yank: "Its name and tags stop working; it can still be pulled by digest.",
+    unyank: "It can be pulled by its name and tags again.",
+    delete:
+      "Whatever pulls it stops working, and its signatures and other referrers go with it unless another version contains what they refer to.",
+  },
+};
+
 /**
  * The "Actions" cell of one version: "Yank" or "Unyank", and "Delete", right-aligned. A version
  * that is not yanked offers "Yank", a yanked one "Unyank", both in the same slot. Where the
@@ -109,6 +132,7 @@ function versionActions(
 ): SafeHtml {
   const url = apiPath("packages", view.eco, view.name, v.version);
   const label = `${view.name} ${v.version}`;
+  const effect = v.oci === undefined ? EFFECTS.index : EFFECTS.image;
   const placeholder = markup`<span class="button secondary small action-placeholder" aria-hidden="true">Yank</span>`;
   const yank = v.yanked
     ? actions.unyank.includes(v.version)
@@ -116,7 +140,7 @@ function versionActions(
           "Unyank",
           "POST",
           `${url}/unyank`,
-          { message: `Unyank ${label}? It is offered for new installs again.` },
+          { message: `Unyank ${label}? ${effect.unyank}` },
           { ariaLabel: `Unyank ${label}` },
         )
       : placeholder
@@ -125,7 +149,7 @@ function versionActions(
           "Yank",
           "POST",
           `${url}/yank`,
-          { message: `Yank ${label}? It disappears from the indexes; lockfiles keep working.` },
+          { message: `Yank ${label}? ${effect.yank}` },
           { ariaLabel: `Yank ${label}` },
         )
       : placeholder;
@@ -135,12 +159,26 @@ function versionActions(
         "Delete",
         "DELETE",
         url,
-        { message: `Delete ${label} and its files? Lockfiles that use it stop working.` },
+        { message: `Delete ${label} and its files? ${effect.delete}` },
         { style: "danger small", ariaLabel: `Delete ${label}`, ...last },
       )
     : markup`<span class="button danger small action-placeholder" aria-hidden="true">Delete</span>`;
   return markup`\n<span class="row-actions version-actions" role="group" aria-label="Actions">${yank}${remove}</span>`;
 }
+
+/** The versions apart from the others of an `oci` package: those without a name to pull by. */
+const APART: readonly (readonly [kind: VersionKind, title: string, hint: string])[] = [
+  [
+    "untagged",
+    "Untagged versions",
+    "Published without a version name; they can be pulled by digest only.",
+  ],
+  [
+    "referrer",
+    "Signatures and other referrers",
+    "Artifacts attached to an image, such as signatures and SBOMs. They are deleted with the last version that contains what they refer to.",
+  ],
+];
 
 function versionList(
   view: PackageView,
@@ -149,19 +187,31 @@ function versionList(
   home: string,
 ): SafeHtml {
   const manage = actions.yank.length > 0 || actions.unyank.length > 0 || actions.delete.length > 0;
-  const items = view.versions.map(
-    (v) => markup`<li class="version-row">
+  const row = (v: Version) => markup`<li class="version-row">
 ${canRead ? markup`<a class="version" href="${versionHref(view.eco, view.name, v.version)}">${v.version}</a>` : markup`<span class="version">${v.version}</span>`}
 ${v.yanked ? markup`<span class="badge warn">yanked</span>` : ""}${(v.oci?.tags ?? []).map((tag) => markup`<span class="badge">${tag}</span>`)}
 <span class="version-meta"><time datetime="${v.published}">${day(v.published)}</time>${v.oci === undefined ? markup` · ${plural(v.files.length, "file")}` : v.oci.kind === "image" ? "" : ` · ${v.oci.kind}`}</span>${manage ? versionActions(view, v, actions, home) : ""}
-</li>`,
-  );
+</li>`;
+  const list = (versions: readonly Version[]) => markup`<ul class="version-list">
+${versions.map(row)}
+</ul>`;
+  const named = view.versions.filter(isNamed);
+  const apart = APART.flatMap(([kind, title, hint]) => {
+    const versions = view.versions.filter((v) => v.oci?.kind === kind);
+    if (versions.length === 0) return [];
+    return [
+      markup`<details class="collapsible" data-kind="${kind}">
+<summary>${title} (${versions.length})</summary>
+<p class="hint">${hint}</p>
+${list(versions)}
+</details>`,
+    ];
+  });
   return markup`<section class="pkg-section" aria-labelledby="versions">
 <h2 id="versions">Versions</h2>
-<ul class="version-list">
-${items}
-</ul>
+${named.length > 0 || apart.length === 0 ? list(named) : markup`<p class="hint">No version has a name of its own.</p>`}
 ${view.versions.some((v) => (v.oci?.tags.length ?? 0) > 0) ? markup`<p class="hint">${TAGS_HINT}</p>` : ""}
+${apart}
 </section>`;
 }
 
@@ -223,7 +273,10 @@ ${snippetList(snippets, "config")}
 function deletePackage(view: PackageView, next: string): SafeHtml {
   return dangerZone({
     title: "Delete this package",
-    text: "Deletes every version with its files and the package's indexes. Lockfiles that use it stop working.",
+    text:
+      view.eco === "oci"
+        ? "Deletes every version with its files, tags and referrers. Whatever pulls from it stops working."
+        : "Deletes every version with its files and the package's indexes. Lockfiles that use it stop working.",
     method: "DELETE",
     url: apiPath("packages", view.eco, view.name),
     name: view.name,
@@ -268,7 +321,7 @@ export function packagePage(ctx: PageContext, data: PackagePageData): string {
         { message: `Rebuild the index of ${view.name} from its manifests?` },
       )}</div>`
     : "";
-  const top = view.versions[0];
+  const top = view.versions.find(isNamed);
   const latest =
     top === undefined
       ? ""
@@ -302,6 +355,7 @@ ${reindex}
 ${versionList(view, actions, canRead, home)}
 ${canRead ? dependencies(view) : ""}
 ${canRead ? configuration(data.snippets.length === 0 ? [] : [...data.snippets, ...exampleSnippet(data)], data.warning) : ""}
+${canRead && data.snippets.length === 0 && data.noAnonymousPull === true ? markup`<p class="hint">${NO_ANONYMOUS_PULL}</p>` : ""}
 ${actions.deletePackage ? deletePackage(view, admin ? "/admin/packages" : home) : ""}
 ${backLink(home, "All packages")}
 </div>`,

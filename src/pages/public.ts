@@ -505,7 +505,7 @@ export function publicRegistryPage(ctx: PageContext, data: RegistryPageData): st
   switch (tab) {
     case "grants":
       body = markup`${off ? markup`<p class="hint">Off until a grant is added.</p>` : ""}
-${grantSyntaxHelp()}
+${grantSyntaxHelp(data.ecosystems)}
 ${grantsForm(rows, target, stored)}
 ${inactiveGrants("read", stored, false)}
 ${grantTemplate(rowEcosystems(rows), false)}

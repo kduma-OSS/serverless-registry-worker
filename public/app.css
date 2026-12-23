@@ -1359,6 +1359,16 @@ th {
   word-break: break-all;
 }
 
+/* The manifests of a multi-platform image: a label and a digest per line. */
+.image-part + .image-part {
+  margin-top: var(--space-1);
+}
+
+.image-part code,
+.referrers code {
+  overflow-wrap: anywhere;
+}
+
 /* Generic metadata: one row per key, nested values as indented JSON. */
 .catalog table.meta-table {
   table-layout: fixed;

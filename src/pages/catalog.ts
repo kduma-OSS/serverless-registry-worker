@@ -24,6 +24,10 @@ export const ECO_NAMES: Readonly<Record<Eco, string>> = {
 export const TAGS_HINT =
   "Tags are shown as they resolve for you: the automatic ones (latest, 1, 1.4) name the highest version among those you may read, so they can differ for another credential.";
 
+/** On the anonymous pages of a host that serves the ecosystem to credentials only. */
+export const NO_ANONYMOUS_PULL =
+  "There are no commands for pulling anonymously from this host: Docker and the other OCI clients know only the host of a registry, not a path such as /public, and here they need a credential. Anonymous pulls work from a public repository on a host of its own.";
+
 /** `YYYY-MM-DD` of an RFC 3339 timestamp. */
 export function day(timestamp: string): string {
   return timestamp.slice(0, 10);
@@ -187,12 +191,18 @@ function metaValue(value: unknown): SafeHtml {
   return markup`<code class="meta-json">${JSON.stringify(value, null, 2) ?? String(value)}</code>`;
 }
 
-/** A "Metadata" section with the key/value pairs of a generic version's `meta`; nothing when there are none. */
-export function metadataSection(meta: Readonly<Record<string, unknown>> | undefined): SafeHtml {
+/**
+ * A section with key/value pairs, such as a generic version's `meta` or the annotations of an
+ * image; nothing when there are none.
+ */
+export function metadataSection(
+  meta: Readonly<Record<string, unknown>> | undefined,
+  title = "Metadata",
+): SafeHtml {
   const entries = Object.entries(meta ?? {});
   if (entries.length === 0) return markup``;
   return markup`<section class="pkg-section" aria-labelledby="metadata">
-<h2 id="metadata">Metadata</h2>
+<h2 id="metadata">${title}</h2>
 <div class="files-wrap"><table class="meta-table">
 <tbody>
 ${entries.map(([key, value]) => markup`<tr><th scope="row">${key}</th><td>${metaValue(value)}</td></tr>`)}

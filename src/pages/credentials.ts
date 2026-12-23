@@ -256,7 +256,7 @@ export function grantsFieldset(
     ),
   );
   return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}"${opens ? "" : markup` data-transitive-default="false"`} aria-labelledby="${headingId}"${attr("hidden", hidden)}>
-${grantsHint(opens)}
+${grantsHint(ecosystems, opens)}
 <div class="grants-tools"><button type="button" class="secondary small" data-grants-toggle hidden>Edit as text</button></div>
 <p class="error" role="alert" data-grants-text-error hidden></p>
 <div data-grants-rows-pane>
@@ -530,7 +530,7 @@ ${descriptionField(values.description)}
 ${scopeToggles("Roles of the first secret", values.scope, ALL_ROLES, "first-scope")}
 <p class="hint">Further secrets get their own scope.</p>
 </fieldset>
-${grantSyntaxHelp()}
+${grantSyntaxHelp(data.ecosystems)}
 ${sections}
 <button type="submit">Create credential</button>
 </form>
@@ -741,7 +741,7 @@ ${inactiveGrants(role, stored, true, `inactive-${role}-grants`)}`;
 <h2 id="grants">Grants</h2>
 ${notice}${errorMessage(feedback.error)}
 ${note}
-${isAdminOnly(credential) ? "" : grantSyntaxHelp()}
+${isAdminOnly(credential) ? "" : grantSyntaxHelp(ecosystems)}
 ${forms}
 <h3 id="roles">Roles</h3>
 <form class="box" data-api-form="roles" data-api-method="PATCH" data-api-url="${url}">

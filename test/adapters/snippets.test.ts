@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ADAPTERS } from "../../src/adapters/index";
-import type { Eco, Snippet } from "../../src/adapters/types";
+import type { Eco, Snippet, VersionPin } from "../../src/adapters/types";
 import { firstAlternatives } from "../../src/pages/handover";
 
 const BASE = "https://packages.example.com";
@@ -129,15 +129,38 @@ describe("version snippets", () => {
     });
   }
 
-  it("oci: pin the digest, alone once the version is yanked", () => {
+  it("oci: fit the snippets to what the version is and how it can be found", () => {
     const digest = `sha256:${"ab".repeat(32)}`;
-    const bodies = (yanked: boolean) =>
+    const repository = "packages.example.com/acme/api";
+    const bodies = (pin: Partial<VersionPin>, version = VERSION) =>
       ADAPTERS.oci
-        .versionSnippets?.(BASE, "acme/api", VERSION, false, undefined, { digest, yanked })
+        .versionSnippets?.(BASE, "acme/api", version, false, undefined, {
+          digest,
+          yanked: false,
+          kind: "image",
+          content: "image",
+          ...pin,
+        })
         .map((s) => s.body);
-    const byDigest = `docker pull packages.example.com/acme/api@${digest}\n`;
-    expect(bodies(false)).toEqual(["docker pull packages.example.com/acme/api:1.2.3\n", byDigest]);
-    expect(bodies(true)).toEqual([byDigest]);
+    const byName = `docker pull ${repository}:1.2.3\n`;
+    const byDigest = `docker pull ${repository}@${digest}\n`;
+    const verify = `cosign verify --key cosign.pub ${repository}@${digest}\n`;
+    expect(bodies({})).toEqual([byName, byDigest, verify]);
+    expect(bodies({ yanked: true })).toEqual([byDigest, verify]);
+    expect(bodies({ kind: "untagged" })).toEqual([byDigest, verify]);
+    expect(bodies({ content: "artifact" })).toEqual([
+      `oras pull ${repository}:1.2.3\n`,
+      `oras pull ${repository}@${digest}\n`,
+      verify,
+    ]);
+    // Helm writes the "+" of a chart version as "_" in a tag.
+    expect(bodies({ content: "chart" }, "0.1.0_build.5")).toEqual([
+      `helm pull oci://${repository} --version 0.1.0+build.5\n`,
+      `helm pull oci://${repository}@${digest}\n`,
+    ]);
+    expect(bodies({ kind: "referrer" })).toEqual([
+      `oras manifest fetch --pretty ${repository}@${digest}\n`,
+    ]);
   });
 
   it("oci: sign in with the parts of the token, never on the command line of docker", () => {

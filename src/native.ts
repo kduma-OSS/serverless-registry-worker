@@ -389,7 +389,8 @@ async function serveRepository(
   if (route.view === "referrers") {
     // The answer does not tell whether the subject exists or the caller may not read it.
     const found = view === null ? [] : await findReferrers(view, route.digest);
-    return documentResponse(request, support.renderReferrers(route, found));
+    const descriptors = found.map(({ descriptor }) => descriptor);
+    return documentResponse(request, support.renderReferrers(route, descriptors));
   }
   if (view === null) throw notFound();
   if (route.view === "tags") {

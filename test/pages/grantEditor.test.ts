@@ -120,6 +120,16 @@ describe("the cheat sheet", () => {
     }
   });
 
+  it("explains the repository patterns and version names of oci", () => {
+    const html = newCredentialPage(ctx, { ecosystems: ["oci"] });
+    expect(html).toContain("<code>acme/**</code> the repositories at any depth");
+    expect(html).toContain("only by <code>*</code> or by its exact name (<code>=main</code>)");
+    expect(html).toContain("<code>oci:acme/**:1.* || =main</code>");
+    expect(html).toContain("The same tag can therefore name different images");
+    // Nothing in the panel mentions images while the ecosystem is disabled.
+    expect(newCredentialPage(ctx, { ecosystems: ["npm"] })).not.toMatch(/OCI|\boci\b/);
+  });
+
   const pages: [string, string][] = [
     ["the new credential form", newCredentialPage(ctx, { ecosystems: ["composer", "npm"] })],
     ["the grants of a credential", grantsTab(shop)],

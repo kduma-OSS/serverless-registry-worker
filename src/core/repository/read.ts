@@ -183,6 +183,12 @@ export async function findManifest(
   return findInVersion(c, state, root.slice("sha256:".length), version);
 }
 
+/** A referrer with the version it is stored as. */
+export interface FoundReferrer {
+  readonly version: string;
+  readonly descriptor: ReferrerDescriptor;
+}
+
 /**
  * The referrers of a manifest, oldest first, as their index entries describe them. Empty for a
  * manifest that does not exist or that the caller does not get to see.
@@ -190,7 +196,7 @@ export async function findManifest(
 export async function findReferrers(
   view: RepositoryView,
   subject: string,
-): Promise<ReferrerDescriptor[]> {
+): Promise<FoundReferrer[]> {
   const { c, state } = view;
   const shown = referrersOf(state, subject)
     .flatMap((version) => {
@@ -204,8 +210,13 @@ export async function findReferrers(
   if (shown.length === 0 || !(await isShown(view, subject))) return [];
   // The same artifact can be there twice, as a referrer of its own and under a reserved name.
   const byDigest = new Map(shown.reverse().map((entry) => [entry.live.digest, entry]));
-  const found = await mapLimit(c.concurrency, [...byDigest.values()].reverse(), (entry) =>
-    readDescriptor(c, entry.version, entry.live),
+  const found = await mapLimit(
+    c.concurrency,
+    [...byDigest.values()].reverse(),
+    async ({ version, live }) => {
+      const descriptor = await readDescriptor(c, version, live);
+      return descriptor === null ? null : { version, descriptor };
+    },
   );
-  return found.filter((descriptor) => descriptor !== null);
+  return found.filter((referrer) => referrer !== null);
 }

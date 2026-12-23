@@ -3,7 +3,14 @@
  * version with its kind and manual tags. Pure.
  */
 
-import type { Manifest, PreparedPublish, PublishInit, VersionKind } from "../types";
+import type {
+  Manifest,
+  PreparedPublish,
+  PublishInit,
+  VersionDetails,
+  VersionKind,
+  VersionPart,
+} from "../types";
 import { type Graph, type GraphManifest, invalid, readGraph } from "./graph";
 import { isRepositoryName } from "./name";
 import { isReservedName, isSemverLike, isTagSyntax, isVersionName } from "./version";
@@ -108,20 +115,55 @@ function nativeOf({ root, children }: Graph): Record<string, unknown> {
   };
 }
 
+/** The config of a Helm chart; its media type is what tells a chart from an image. */
+const HELM_CONFIG = "application/vnd.cncf.helm.config.v1+json";
+/** The configs of images, which the metadata names where a manifest has no `artifactType`. */
+const IMAGE_CONFIGS: ReadonlySet<unknown> = new Set([
+  "application/vnd.oci.image.config.v1+json",
+  "application/vnd.docker.container.image.v1+json",
+]);
+
+function strings(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
+}
+
+/** `os/architecture[/variant]`; `null` for the `unknown/unknown` of what is no image. */
+function platformName(value: unknown): string | null {
+  const { os, architecture, variant } = strings(value);
+  if (os === undefined || os === "unknown") return null;
+  return [os, architecture, variant].filter((part) => part !== undefined && part !== "").join("/");
+}
+
+function partOf(child: Record<string, unknown>): VersionPart {
+  const digest = String(child.digest);
+  const annotations = strings(child.annotations);
+  if (annotations["vnd.docker.reference.type"] === "attestation-manifest") {
+    const of = annotations["vnd.docker.reference.digest"];
+    return { digest, attestation: of === undefined ? {} : { of } };
+  }
+  const platform = platformName(child.platform);
+  return { digest, ...(platform === null ? {} : { platform }) };
+}
+
 /**
- * The platforms named by the index of a stored version, e.g. `linux/arm64/v8`, in its order.
- * Entries of attestations (`unknown/unknown`) are left out; an image without an index does not
- * tell its platform.
+ * What a stored version consists of, from the metadata of {@link nativeOf}. An image without an
+ * index does not tell its platform, which is only in its config.
  */
-export function platforms(m: Manifest): string[] {
-  const children = Array.isArray(m.native.manifests) ? (m.native.manifests as unknown[]) : [];
-  const names = children.flatMap((child) => {
-    const { platform } = child as { platform?: Record<string, unknown> };
-    if (platform === undefined || platform.os === "unknown") return [];
-    const parts = [platform.os, platform.architecture, platform.variant];
-    return [parts.filter((part) => typeof part === "string" && part !== "").join("/")];
-  });
-  return [...new Set(names)];
+export function versionDetails({ native }: Manifest): VersionDetails {
+  const { artifactType, annotations, manifests } = native;
+  const type = typeof artifactType === "string" ? artifactType : undefined;
+  const isImage = type === undefined || IMAGE_CONFIGS.has(type);
+  return {
+    content: isImage ? "image" : type === HELM_CONFIG ? "chart" : "artifact",
+    ...(isImage ? {} : { artifactType: type }),
+    annotations: strings(annotations),
+    manifests: Array.isArray(manifests) ? (manifests as Record<string, unknown>[]).map(partOf) : [],
+  };
 }
 
 /** Validates the declaration of a publish; `400 invalid_request` for every violation. */

@@ -9,7 +9,7 @@
  */
 
 import { getAdapter } from "./adapters/index";
-import type { Adapter, Manifest } from "./adapters/types";
+import type { Adapter, Manifest, VersionPin } from "./adapters/types";
 import { toPackageVersion } from "./core/admin";
 import { hasRole } from "./core/auth";
 import { accessFor, allowsVersion, type AccessIdentity } from "./core/closure";
@@ -20,11 +20,19 @@ import { allDependencies, getPackage, type PackageView } from "./core/packages";
 import { withPublicGrants } from "./core/public";
 import { presignRead } from "./core/presign";
 import { ownsManifest } from "./core/identity";
+import { findReferrers } from "./core/repository/read";
+import { entryOf } from "./core/repository/state";
 import { readManifest } from "./core/storage";
-import { loadVersion, loadVersions, objectKeyOf, tagReader } from "./core/versions";
+import {
+  type LoadedVersion,
+  loadVersion,
+  loadVersions,
+  objectKeyOf,
+  tagReader,
+} from "./core/versions";
 import type { Env } from "./env";
 import type { PackageDetails } from "./pages/package";
-import type { VersionFile, VersionPageData } from "./pages/version";
+import type { ImageData, VersionFile, VersionPageData } from "./pages/version";
 
 /** A package the identity may see. */
 export interface VisiblePackage {
@@ -137,6 +145,44 @@ function nativeUrl(
   }
 }
 
+/**
+ * What the page of a repository's version shows about it: its referrers as the native protocol
+ * lists them for the same reader, and links only to versions that `reads` lets it open.
+ */
+async function imageData(
+  { repository: support }: Adapter,
+  { manifest, oci, view }: LoadedVersion,
+  reads: (name: string, version: string) => boolean,
+): Promise<ImageData | undefined> {
+  if (support === undefined || oci === undefined || view === undefined) return undefined;
+  const { name, version } = manifest;
+  const { tags, versions } = view.state;
+  const isOpen = (other: string) => reads(name, other);
+  const subject = entryOf(versions, version)?.subject;
+  const holder = Object.entries(versions).find(
+    ([other, live]) => live.digest === subject && isOpen(other),
+  )?.[0];
+  return {
+    ...oci,
+    manualTags: oci.tags.filter((tag) => entryOf(tags, tag) !== undefined),
+    details: support.details(manifest),
+    legacy: support.isReferrerName(version),
+    ...(subject === undefined
+      ? {}
+      : { subject: { digest: subject, ...(holder === undefined ? {} : { version: holder }) } }),
+    referrers: (await findReferrers(view, oci.digest)).map(({ version: other, descriptor }) => {
+      const { digest, size, artifactType } = descriptor;
+      return {
+        digest: String(digest),
+        size: Number(size),
+        ...(typeof artifactType === "string" ? { artifactType } : {}),
+        legacy: support.isReferrerName(other),
+        ...(isOpen(other) ? { version: other } : {}),
+      };
+    }),
+  };
+}
+
 /** One version the identity may see, with its files; `null` otherwise. */
 export async function visibleVersion(
   env: Env,
@@ -156,7 +202,14 @@ export async function visibleVersion(
   const reads = await tagReader(env, reader, adapter);
   const loaded = await loadVersion(env, adapter, stored, version, reads);
   if (loaded === null) return null;
-  const { manifest, oci } = loaded;
+  const { manifest } = loaded;
+  const image = await imageData(adapter, loaded, reads);
+  const pin: VersionPin | undefined = image && {
+    digest: image.digest,
+    yanked: manifest.yanked,
+    kind: image.kind,
+    content: image.details.content,
+  };
   const files: VersionFile[] = manifest.files.map((file) => {
     const url = nativeUrl(adapter, manifest, file, publicUrl);
     return url === undefined ? { ...file } : { ...file, nativeUrl: url };
@@ -170,18 +223,10 @@ export async function visibleVersion(
     yanked: manifest.yanked,
     files,
     ...(manifest.eco === "generic" ? { meta: manifest.native } : {}),
-    ...(oci === undefined
-      ? {}
-      : { oci: { ...oci, platforms: adapter.repository?.platforms(manifest) ?? [] } }),
+    ...(image === undefined ? {} : { oci: image }),
     snippets:
-      adapter.versionSnippets?.(
-        publicUrl,
-        shown,
-        manifest.version,
-        anonymous,
-        publicPrefix,
-        oci === undefined ? undefined : { digest: oci.digest, yanked: manifest.yanked },
-      ) ?? [],
+      adapter.versionSnippets?.(publicUrl, shown, manifest.version, anonymous, publicPrefix, pin) ??
+      [],
   };
 }
 

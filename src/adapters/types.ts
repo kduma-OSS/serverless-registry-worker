@@ -408,6 +408,32 @@ export interface PreparedPublish {
   mediaTypes: Record<string, string>;
 }
 
+/** What a version of a repository holds, by the type its publisher gave it. */
+export type VersionContent = "image" | "chart" | "artifact";
+
+/** What the stored metadata says about a version of a repository, for the panel. */
+export interface VersionDetails {
+  content: VersionContent;
+  /** The type of an artifact or chart; absent for an image. */
+  artifactType?: string;
+  /** Those of the root manifest, as the publisher wrote them: untrusted text. */
+  annotations: Record<string, string>;
+  /** The manifests an index names, in its order; `[]` for a version of one manifest. */
+  manifests: VersionPart[];
+}
+
+/** One manifest of an index. */
+export interface VersionPart {
+  digest: string;
+  /** The platform it is the image of, e.g. `linux/arm64/v8`. */
+  platform?: string;
+  /**
+   * It is no image but an attestation (provenance, SBOM); `of` is the digest of the manifest it is
+   * about, if it says so.
+   */
+  attestation?: { of?: string };
+}
+
 /**
  * What an ecosystem whose versions share objects provides (docs/spec.md, "OCI module"). Its
  * packages are repositories: the kernel stores them through `src/core/repository/`, and
@@ -433,8 +459,8 @@ export interface RepositorySupport {
   automaticTags(versions: readonly string[]): Record<string, string>;
   /** The file entry of a root manifest, as `prepare` names it. */
   rootFile(root: { readonly digest: string; readonly size: number }): ManifestFile;
-  /** The platforms a stored version has an image for, e.g. `linux/arm64/v8`; `[]` if unknown. */
-  platforms(m: Manifest): string[];
+  /** What a stored version consists of. */
+  details(m: Manifest): VersionDetails;
   /** Headers of a manifest or blob response that name its digest. */
   contentHeaders(digest: string): Record<string, string>;
   /**
@@ -453,10 +479,12 @@ export interface RepositorySupport {
   ): unknown;
 }
 
-/** The content a version of a repository stands for, and whether its name still finds it. */
+/** What a version of a repository stands for, and whether its name still finds it. */
 export interface VersionPin {
   digest: string;
   yanked: boolean;
+  kind: VersionKind;
+  content: VersionContent;
 }
 
 /** One ecosystem module (`src/adapters/<eco>/index.ts`). */

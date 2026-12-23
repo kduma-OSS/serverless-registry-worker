@@ -8,7 +8,17 @@ import { listPackageSummaries, type PackageView } from "../../src/core/packages"
 import { rebuildPackagesMeta } from "../../src/core/packagesMeta";
 import { setYanked } from "../../src/core/repository/modify";
 import { PACKAGES_META_KEY, readPackagesMeta } from "../../src/core/storage";
-import { artifact, buildx, type OciImage, singleArch } from "../fixtures/oci/images";
+import {
+  artifact,
+  buildx,
+  cosignBundle,
+  cosignLegacy,
+  helmChart,
+  type OciImage,
+  orasSbom,
+  singleArch,
+  untaggedName,
+} from "../fixtures/oci/images";
 import { context, NOW, patchState, STATE_KEY } from "../support/repository";
 import { call, credential, expectReadRedirect, ORIGIN, publishComposer } from "./helpers";
 import { keyOf, publishImage } from "./ociPublish";
@@ -344,6 +354,9 @@ describe("the panel", () => {
     expect(html).toContain('· highest <span class="version">1.4.2</span>');
     const all = await page(PAGE, "reader");
     expect(all).toContain("· untagged</span>");
+    const apart = all.indexOf("<summary>Untagged versions (1)</summary>");
+    expect(apart).toBeGreaterThan(all.indexOf(">main</a>"));
+    expect(all.indexOf(`>${UNTAGGED_NAME}</a>`)).toBeGreaterThan(apart);
     // Whoever only yanks sees the versions, but neither tags nor configuration.
     const yank = await page(PAGE, "yanker");
     expect(yank).toContain("1.4.2");
@@ -361,6 +374,9 @@ describe("the panel", () => {
     for (const tag of ["1", "1.4", "latest", "stable"]) {
       expect(html).toContain(`<span class="badge">${tag}</span>`);
     }
+    expect(html).toContain("Automatic tags</th>");
+    expect(html).toContain("Manual tags</th>");
+    expect(html).toContain("attestation of linux/arm64/v8</span>");
     for (const { hex } of V142.blobs) expect(html).toContain(`/files/sha256-${hex}"`);
     expect(html).toContain("docker pull registry.test/acme/api:1.4.2");
     expect(html).toContain(`docker pull registry.test/acme/api@${V142.root.digest}`);
@@ -370,7 +386,7 @@ describe("the panel", () => {
     const html = await page(`${PAGE}/1.4.1`, "reader");
     expect(html).toContain(V141.root.digest);
     expect(html).not.toContain("Platforms");
-    expect(html).not.toContain(">Tags<");
+    expect(html).not.toContain(" tags</th>");
     expect(await page(`${PAGE}/${UNTAGGED_NAME}`, "reader")).toContain("<td>untagged</td>");
   });
 
@@ -442,6 +458,71 @@ describe("the pages of a public repository", () => {
     const html = await response.text();
     expect(html).toContain("1.4.2");
     expect(html).not.toContain("docker pull");
+    const version = await (
+      await exports.default.fetch(new Request(`${ORIGIN}${PAGE}/1.4.2`))
+    ).text();
+    expect(version).not.toContain("docker pull");
+    for (const text of [html, version]) expect(text).toContain("public repository on a host of");
+    // Signed in, the same page has the commands instead.
+    expect(await page(PAGE, "reader")).not.toContain("public repository on a host of");
     await access([]);
+  });
+});
+
+describe("the panel pages of other artifacts", () => {
+  const OTHER = "/packages/oci/acme%2Fsigned";
+
+  it("show the referrers of a signed image, with links to what the viewer may open", async () => {
+    const signed = await singleArch([50]);
+    const bundle = await cosignBundle(signed.root);
+    const sbom = await orasSbom(signed.root);
+    const legacy = await cosignLegacy(signed.root);
+    const legacyName = `sha256-${signed.root.hex}.sig`;
+    const parts: [OciImage, string][] = [
+      [signed, "1.0.0"],
+      [bundle, untaggedName(bundle)],
+      [sbom, untaggedName(sbom)],
+      [legacy, legacyName],
+    ];
+    for (const [image, version] of parts) {
+      const { status } = await publishImage(publisher, image, version, undefined, "acme/signed");
+      expect(status, version).toBe(201);
+    }
+    await credential("signed", "read", [oci("acme/signed", "1.*")]);
+
+    const html = await page(`${OTHER}/1.0.0`, "reader");
+    const section = html.slice(html.indexOf('id="referrers"'), html.indexOf('id="files"'));
+    expect(section).toContain("application/vnd.dev.sigstore.bundle.v0.3+json");
+    expect(section).toContain("application/spdx+json");
+    expect(section.match(/legacy cosign/g)).toHaveLength(1);
+    for (const [image, version] of parts.slice(1)) {
+      expect(section).toContain(`href="${OTHER}/${version}"><code>${image.root.digest}</code>`);
+      const own = await page(`${OTHER}/${version}`, "reader");
+      expect(own).toContain('<h2 id="image">Referrer</h2>');
+      expect(own).toContain(`href="${OTHER}/1.0.0"><code>${signed.root.digest}</code>`);
+      expect(own).toContain(`oras manifest fetch --pretty registry.test/acme/signed@`);
+      expect(own).not.toContain("docker pull");
+    }
+
+    // The referrers are read through the image, but have no page for this credential.
+    const narrowed = await page(`${OTHER}/1.0.0`, "signed");
+    expect(narrowed).toContain(bundle.root.digest);
+    expect(narrowed).not.toContain(`${OTHER}/untagged-`);
+
+    const list = await page(OTHER, "reader");
+    expect(list).toContain("<summary>Signatures and other referrers (3)</summary>");
+    expect(list).toContain('· highest <span class="version">1.0.0</span>');
+  });
+
+  it("show a Helm chart as one", async () => {
+    const chart = await helmChart();
+    const { status } = await publishImage(publisher, chart, "0.1.0", undefined, "acme/chart");
+    expect(status).toBe(201);
+    const html = await page("/packages/oci/acme%2Fchart/0.1.0", "reader");
+    expect(html).toContain('<h2 id="image">Helm chart</h2>');
+    expect(html).toContain("application/vnd.cncf.helm.config.v1+json");
+    expect(html).toContain("helm pull oci://registry.test/acme/chart --version 0.1.0");
+    expect(html).toContain("org.opencontainers.image.title");
+    expect(html).not.toContain("docker pull");
   });
 });

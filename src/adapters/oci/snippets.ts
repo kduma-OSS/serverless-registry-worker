@@ -93,7 +93,10 @@ export function clientConfig(
   ];
 }
 
-/** A yanked version is no longer found by its name, only by its digest. */
+/**
+ * How to get one version, by what it is. A yanked version is no longer found by its name, only by
+ * its digest, and an untagged one or a referrer never had a name to pull by.
+ */
 export function versionSnippets(
   baseUrl: string,
   name: string,
@@ -104,19 +107,50 @@ export function versionSnippets(
 ): Snippet[] {
   const host = hostOf(baseUrl, anonymous, publicPrefix);
   if (host === null) return [];
-  const pull = (title: string, description: string, reference: string): Snippet => ({
+  const repository = `${host}/${name}`;
+  const command = (title: string, description: string, line: string): Snippet => ({
     title,
     description,
     filename: "terminal",
     language: "shell",
-    body: `docker pull ${host}/${name}${reference}\n`,
+    body: `${line}\n`,
   });
-  const byName = pull("Pull this version", "Pull the version by its name.", `:${version}`);
-  if (pin === undefined) return [byName];
-  const byDigest = pull(
-    "Pull by digest",
-    "Pull exactly this content, even after the version is yanked.",
-    `@${pin.digest}`,
-  );
-  return pin.yanked ? [byDigest] : [byName, byDigest];
+  const byName = "Pull this version";
+  const byNameText = "Pull the version by its name.";
+  if (pin === undefined) {
+    return [command(byName, byNameText, `docker pull ${repository}:${version}`)];
+  }
+  const exact = `${repository}@${pin.digest}`;
+  if (pin.kind === "referrer") {
+    return [
+      command(
+        "Show the manifest",
+        "Print the manifest of this artifact with ORAS; its files are listed above.",
+        `oras manifest fetch --pretty ${exact}`,
+      ),
+    ];
+  }
+  const byDigest = (line: string) =>
+    command(
+      "Pull by digest",
+      "Pull exactly this content, even after the version is yanked.",
+      `${line}${exact}`,
+    );
+  const named = pin.kind === "image" && !pin.yanked;
+  if (pin.content === "chart") {
+    // Helm writes the "+" of a chart version as "_" in a tag.
+    const chart = version.replaceAll("_", "+");
+    const pull = `helm pull oci://${repository} --version ${chart}`;
+    return [...(named ? [command(byName, byNameText, pull)] : []), byDigest("helm pull oci://")];
+  }
+  const pull = pin.content === "image" ? "docker pull " : "oras pull ";
+  return [
+    ...(named ? [command(byName, byNameText, `${pull}${repository}:${version}`)] : []),
+    byDigest(pull),
+    command(
+      "Verify the signature",
+      "Check a signature made with cosign and a key pair; cosign uses the sign-in of Docker.",
+      `cosign verify --key cosign.pub ${exact}`,
+    ),
+  ];
 }

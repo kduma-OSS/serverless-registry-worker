@@ -5,6 +5,7 @@
  * it, the Worker does when the grants are saved.
  */
 
+import type { Eco } from "../adapters/types";
 import { markup, type SafeHtml } from "./html";
 
 /** The placeholder of the versions field. */
@@ -59,13 +60,17 @@ export const SHORTHAND_EXAMPLES: readonly string[] = [
   "cargo:acme-core:1.*:false:dependency",
 ];
 
+/** What only `oci` grants have; shown while the ecosystem is enabled. */
+const OCI_PACKAGES = markup` For OCI, <code>acme/*</code> covers <code>acme/api</code> and <code>acme/**</code> the repositories at any depth below <code>acme/</code>.`;
+const OCI_VERSIONS = markup`<p>OCI images: ranges, lines and prerelease clauses apply to version names like <code>1.4.2</code>, <code>v1.4.2</code> or <code>1.4.2-alpine</code> (a prerelease of 1.4.2). Any other name, such as <code>main</code> or that of an untagged version, is covered only by <code>*</code> or by its exact name (<code>=main</code>), as in <code>oci:acme/**:1.* || =main</code>. A grant covers versions, not tags: a tag can be pulled when the version it names is covered, and the automatic tags (<code>latest</code>, <code>1</code>, <code>1.4</code>) name the highest version among those the credential may read. The same tag can therefore name different images for different credentials. Signatures and other referrers are read through the image they belong to.</p>`;
+
 /**
  * The hint under a grant list. The `transitive` and `dependency` sentences are marked
  * `data-transitive` so that the stylesheet hides them outside the read lists; `opens` is the
  * default of `transitive` of the list.
  */
-export function grantsHint(opens: boolean): SafeHtml {
-  return markup`<p class="hint">Package: an exact name or a pattern ending in <code>*</code>. For Maven, <code>com.acme:*</code> covers only that group and <code>com.acme.*:*</code> covers only its subgroups at any depth. Versions: <code>*</code> for every version, or clauses such as <code>1.*</code>, <code>1.2.* || 1.5.* @pre</code>, <code>&gt;=2.0.0-rc.2 &lt;3.0.0</code> or <code>=1.2.3</code> (see the cheat sheet).<span data-transitive> Transitive: also open the package's dependencies in this registry${opens ? "" : " (off by default)"}. Dependency: the package is granted for the packages that need it, so the lists leave it out and show it under their dependencies.</span></p>`;
+export function grantsHint(ecosystems: readonly Eco[], opens: boolean): SafeHtml {
+  return markup`<p class="hint">Package: an exact name or a pattern ending in <code>*</code>. For Maven, <code>com.acme:*</code> covers only that group and <code>com.acme.*:*</code> covers only its subgroups at any depth.${ecosystems.includes("oci") ? OCI_PACKAGES : ""} Versions: <code>*</code> for every version, or clauses such as <code>1.*</code>, <code>1.2.* || 1.5.* @pre</code>, <code>&gt;=2.0.0-rc.2 &lt;3.0.0</code> or <code>=1.2.3</code> (see the cheat sheet).<span data-transitive> Transitive: also open the package's dependencies in this registry${opens ? "" : " (off by default)"}. Dependency: the package is granted for the packages that need it, so the lists leave it out and show it under their dependencies.</span></p>`;
 }
 
 /**
@@ -85,7 +90,7 @@ export function textHint(opens: boolean): SafeHtml {
  * The collapsible cheat sheet: the syntax table, the examples of the text view and the caveat
  * about the default of `transitive`. Static markup, shared by every grant editor.
  */
-export function grantSyntaxHelp(): SafeHtml {
+export function grantSyntaxHelp(ecosystems: readonly Eco[]): SafeHtml {
   return markup`<details class="grant-help" data-grant-help>
 <summary>Version syntax cheat sheet</summary>
 <div class="grant-help-body">
@@ -99,6 +104,7 @@ ${SYNTAX.map(([name, example, covers]) => markup`<tr><th scope="row">${name}</th
 <p>Not supported: a bare version (<code>1.2</code>, <code>1.2.3</code>; write <code>=1.2.3</code>), <code>x</code> wildcards (<code>1.x</code>), caret and tilde ranges, commas between comparators, bracketed intervals, and <code>@pre</code> after an exact version, a prerelease pattern or a prerelease bound.</p>
 <p>In the text view a line is <code>eco:package:versions</code>, followed by <code>:true</code> or <code>:false</code> (transitive) and <code>:dependency</code> when needed:</p>
 <pre class="grant-examples"><code>${SHORTHAND_EXAMPLES.join("\n")}</code></pre>
+${ecosystems.includes("oci") ? OCI_VERSIONS : ""}
 <p class="hint">A grant without <code>:true</code> or <code>:false</code> is transitive in a credential and not transitive in the public lists, so a line copied from one to the other may change meaning: write the flag when it matters.</p>
 </div>
 </details>`;

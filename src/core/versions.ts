@@ -14,7 +14,7 @@ import { ownsManifest } from "./identity";
 import { repositoryContext } from "./repository/context";
 import { readGeneration } from "./repository/entries";
 import { isOwnKeyName, type ObjectRef, objectRefKey } from "./repository/keys";
-import { readServedState, resolvedTags, viewOf } from "./repository/read";
+import { readServedState, type RepositoryView, resolvedTags, viewOf } from "./repository/read";
 import { entryOf, type LiveVersion, MalformedStateError } from "./repository/state";
 import { fileKey, listManifests, readManifest } from "./storage";
 
@@ -30,6 +30,8 @@ export interface LoadedVersion {
   oci?: OciVersion;
   /** The object of each file by its name; only for one version of a repository. */
   objects?: Readonly<Record<string, ObjectRef>>;
+  /** The repository as `reads` sees it; only for one version of a repository. */
+  view?: RepositoryView;
 }
 
 /** Whether an error says that a repository's state document is lost or damaged. */
@@ -64,7 +66,8 @@ async function readRepository(env: VersionsEnv, adapter: Adapter, name: string, 
   const state = await readServedState(c);
   if (state === null) return null;
   const tags = new Map<string, string[]>();
-  for (const [tag, version] of resolvedTags(viewOf(c, support, state, (v) => reads(name, v)))) {
+  const view = viewOf(c, support, state, (v) => reads(name, v));
+  for (const [tag, version] of resolvedTags(view)) {
     tags.set(version, [...(tags.get(version) ?? []), tag]);
   }
   const describe = (version: string, live: LiveVersion): OciVersion => ({
@@ -73,7 +76,7 @@ async function readRepository(env: VersionsEnv, adapter: Adapter, name: string, 
     kind: live.kind,
     tags: (tags.get(version) ?? []).sort(),
   });
-  return { c, support, state, describe };
+  return { c, support, state, view, describe };
 }
 
 /**
@@ -138,6 +141,7 @@ export async function loadVersion(
     manifest: { eco, name, version, files, published, publishedBy, yanked, native },
     oci: repository.describe(version, live),
     objects,
+    view: repository.view,
   };
 }
 

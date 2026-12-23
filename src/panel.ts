@@ -12,7 +12,7 @@
  */
 
 import { getAdapter } from "./adapters/index";
-import { DEFAULT_ECOS, isReadMethod, type Eco } from "./adapters/types";
+import { type Adapter, DEFAULT_ECOS, type Eco, isReadMethod } from "./adapters/types";
 import {
   addSecret,
   updateSecret,
@@ -609,6 +609,14 @@ async function publicGroupTrail(
   );
 }
 
+/**
+ * Whether no client can pull anonymously from this host: a protocol with a fixed path is not
+ * served under `/public`, only on the hosts of public repositories.
+ */
+function noAnonymousPull(r: PanelRequest, adapter: Adapter | null): boolean {
+  return r.siteBase === undefined && adapter?.nativePrefix !== undefined;
+}
+
 /** A public package page for anyone, or `null` when it is not public. */
 async function publicPackageView(
   r: PanelRequest,
@@ -631,6 +639,7 @@ async function publicPackageView(
       warning: visible.adapter.confusionWarning?.([visible.view.name]),
       transitive: visible.transitive,
       anonymous: true,
+      noAnonymousPull: noAnonymousPull(r, visible.adapter),
       ...visible.details,
       admin: false,
       canRead: true,
@@ -720,7 +729,13 @@ async function publicVersionView(
   );
   if (data === null) return null;
   const trail = await publicGroupTrail(r, visitor, ctx, data);
-  return htmlResponse(versionPage(ctx, { ...data, trail }));
+  return htmlResponse(
+    versionPage(ctx, {
+      ...data,
+      trail,
+      noAnonymousPull: noAnonymousPull(r, getAdapter(r.env, data.eco)),
+    }),
+  );
 }
 
 /** The `302` to a presigned download, or `null` when the file is not visible. */

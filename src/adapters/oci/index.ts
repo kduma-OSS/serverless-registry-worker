@@ -13,9 +13,9 @@ import { compileSubtreePattern } from "./name";
 import {
   checkTagName,
   isReferrerName,
-  platforms,
   preparePublish,
   referrerDetails,
+  versionDetails,
 } from "./prepare";
 import { buildListing, NATIVE_PREFIX, renderReferrers, renderTags, route } from "./routes";
 import { clientConfig, versionSnippets } from "./snippets";
@@ -37,7 +37,7 @@ export const ociAdapter: Adapter = {
     resolveAutomatic,
     automaticTags,
     rootFile,
-    platforms,
+    details: versionDetails,
     contentHeaders: (digest) => ({ "docker-content-digest": digest }),
     renderTags,
     isReferrerName,
