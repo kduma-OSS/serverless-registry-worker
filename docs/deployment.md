@@ -432,18 +432,34 @@ For the consumer's own CI, add a `gh` secret for its repository and use
 ### Cooldowns
 
 Clients that hold back versions published less than some time ago (npm `min-release-age`,
-pnpm `minimumReleaseAge`, Composer `policy.cooldown`, Cargo `min-publish-age`, Renovate,
-Dependabot) read the publication time from the registry. The registry reports it in every
+pnpm and Bun `minimumReleaseAge`, Yarn `npmMinimalAgeGate`, Composer `policy.cooldown`, Cargo
+`min-publish-age`, NuGet `minPublishAgeHours`, Renovate, Dependabot) read the publication time from the registry. The registry reports it in every
 ecosystem's native field, as the time the version was committed here, which a publisher cannot
 choose (the table is under [Publishing](spec.md#publishing) in the specification). Maven has no
 such field.
 
+The package pages and the message for a new secret's owner have a ready "Cooldown" snippet for
+Composer, npm, cargo and NuGet: seven days for everything else, none for the packages of this
+registry. Swift, Maven and Gradle have no cooldown setting to configure.
+
 - **Composer 2.11**: the cooldown works with this registry. To let your own packages through,
-  list them under `ignore` in the cooldown configuration, e.g.
-  `"ignore": { "acme/*": "Our own packages" }`; `--no-cooldown` skips it for one run. See
+  list them by exact name under `ignore` in the cooldown configuration, e.g.
+  `"ignore": { "acme/sdk": "Our own package" }`. A wildcard such as `acme/*` would also exempt
+  that vendor's packages on Packagist. `--no-cooldown` skips the cooldown for one run. See
   [Composer's documentation](https://getcomposer.org/doc/06-config.md#cooldown).
-- **Cargo**: index lines carry `pubtime`, so `registries.<name>.min-publish-age` applies to
-  this registry where your Cargo version supports it.
+- **npm 11.17, pnpm 10.16, Yarn 4.10, Bun 1.3**: list your own packages by exact name in
+  `min-release-age-exclude[]`, `minimumReleaseAgeExclude`, `npmPreapprovedPackages` or
+  `minimumReleaseAgeExcludes`. The age is in days for npm, minutes for pnpm and Yarn, and seconds
+  for Bun. pnpm 11 and later and current Yarn 4 releases hold back versions younger than one day
+  by default, so a version you have just published here needs the exemption even if you never
+  configured a cooldown.
+- **Cargo 1.100**: index lines carry `pubtime`. `registry.global-min-publish-age` sets the
+  cooldown and `min-publish-age = "0"` under `[registries.<name>]` exempts this registry as a
+  whole; Cargo has no exemption for single crates.
+- **NuGet (.NET SDK 11)**: the age belongs to a package source, so set `minPublishAgeHours` on
+  nuget.org and leave it out for this registry. It applies when `dotnet package add` or `update`
+  chooses a version, not to an ordinary restore, and floating versions from nuget.org then fail
+  to restore with `NU1020`.
 
 An installation updated from an older release gets the fields through data migration 6: it
 queues every Composer and cargo package for the hourly repair, which rebuilds at most 50

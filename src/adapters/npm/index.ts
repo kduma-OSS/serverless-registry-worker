@@ -63,6 +63,11 @@ const REQUESTED_TAGS = "_requestedTags";
 
 const JSON_TYPE = "application/json";
 
+/** The cooldown of {@link cooldownSnippets}; each client takes it in its own unit. */
+const COOLDOWN_DAYS = 7;
+const COOLDOWN_MINUTES = COOLDOWN_DAYS * 24 * 60;
+const COOLDOWN_SECONDS = COOLDOWN_MINUTES * 60;
+
 function isRecord(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -414,6 +419,62 @@ function installSnippet(packages: string[]): Snippet[] {
 }
 
 /**
+ * The release-age cooldown of npm and its alternatives with the listed packages exempted: the
+ * registry reports each version's publication time. The exemptions are the exact package
+ * names, never `@scope/*`, which would also exempt packages this registry does not list.
+ */
+function cooldownSnippets(packages: string[]): Snippet[] {
+  if (packages.length === 0) return [];
+  const names = uniqueSorted(packages);
+  const yamlList = names.map((name) => `  - "${name}"\n`).join("");
+  const holds = `Holds back versions published in the last ${COOLDOWN_DAYS} days`;
+  const exempt = "The listed packages are exempt by exact name.";
+  const group = "Cooldown";
+  return [
+    {
+      title: "Cooldown (npm 11.17+)",
+      description: `${holds}; min-release-age is in days. ${exempt}`,
+      group,
+      variant: "npm",
+      filename: ".npmrc",
+      language: "ini",
+      body:
+        `min-release-age=${COOLDOWN_DAYS}\n` +
+        names.map((name) => `min-release-age-exclude[]=${name}\n`).join(""),
+    },
+    {
+      title: "Cooldown (pnpm 10.16+)",
+      description: `${holds}; minimumReleaseAge is in minutes. ${exempt} pnpm 11 and later hold back versions younger than one day even without this setting, so the exemption matters there.`,
+      group,
+      variant: "pnpm",
+      filename: "pnpm-workspace.yaml",
+      language: "yaml",
+      body: `minimumReleaseAge: ${COOLDOWN_MINUTES}\nminimumReleaseAgeExclude:\n${yamlList}`,
+    },
+    {
+      title: "Cooldown (Yarn 4.10+)",
+      description: `${holds}; npmMinimalAgeGate is in minutes. ${exempt} Current Yarn 4 releases hold back versions younger than one day even without this setting, so the exemption matters there.`,
+      group,
+      variant: "Yarn",
+      filename: ".yarnrc.yml",
+      language: "yaml",
+      body: `npmMinimalAgeGate: ${COOLDOWN_MINUTES}\nnpmPreapprovedPackages:\n${yamlList}`,
+    },
+    {
+      title: "Cooldown (Bun 1.3+)",
+      description: `${holds}; minimumReleaseAge is in seconds. ${exempt}`,
+      group,
+      variant: "Bun",
+      filename: "bunfig.toml",
+      language: "toml",
+      body:
+        `[install]\nminimumReleaseAge = ${COOLDOWN_SECONDS}\n` +
+        `minimumReleaseAgeExcludes = [${names.map((name) => `"${name}"`).join(", ")}]\n`,
+    },
+  ];
+}
+
+/**
  * The anonymous configuration (docs/api.md 13.2): the scope routed to `/public/npm/`, without
  * a token.
  */
@@ -443,6 +504,7 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
       body: scopes.map((scope) => `@${scope}:registry=${registry}\n`).join(""),
     },
     ...installSnippet(packages),
+    ...cooldownSnippets(packages),
   ];
 }
 
@@ -539,6 +601,7 @@ function clientConfig(
       body: `npm install ${[...packages].sort().join(" ")}\n`,
     });
   }
+  snippets.push(...cooldownSnippets(packages));
   return snippets;
 }
 

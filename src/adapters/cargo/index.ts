@@ -377,6 +377,25 @@ function dependencies(m: Manifest): Dependency[] {
   return out;
 }
 
+/** The cooldown of {@link cooldownSnippet}. */
+const COOLDOWN_DAYS = 7;
+
+/**
+ * The minimum publish age of Cargo 1.100+ with the registry `registry` exempted: Cargo has no
+ * exemption for single crates, only for a whole registry.
+ */
+function cooldownSnippet(registry: string): Snippet {
+  return {
+    title: "Cooldown (Cargo 1.100+)",
+    description: `Holds back crate versions published in the last ${COOLDOWN_DAYS} days; merge min-publish-age into the existing [registries.${registry}] table, because a second table of the same name is a TOML error. The exemption covers the whole registry, not single crates.`,
+    filename: "config.toml",
+    language: "toml",
+    body:
+      `[registry]\nglobal-min-publish-age = "${COOLDOWN_DAYS} days"\n\n` +
+      `[registries.${registry}]\nmin-publish-age = "0"\n`,
+  };
+}
+
 /** `Cargo.toml` and `cargo add` for the crates, from the registry `registry`. */
 function dependencySnippets(crates: string[], registry: string): Snippet[] {
   const dependencyLines = (crates.length > 0 ? crates : ["my-crate"])
@@ -431,6 +450,7 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
       body: `export CARGO_REGISTRIES_${PUBLIC_ENV_NAME}_INDEX=${index}\n`,
     },
     ...dependencySnippets([...packages].sort(), PUBLIC_REGISTRY_NAME),
+    ...(packages.length > 0 ? [cooldownSnippet(PUBLIC_REGISTRY_NAME)] : []),
   ];
 }
 
@@ -509,6 +529,7 @@ function clientConfig(
       language: "shell",
       body: `cargo add --registry ${REGISTRY_NAME} ${crates.join(" ")}\n`,
     });
+    snippets.push(cooldownSnippet(REGISTRY_NAME));
   }
   return snippets;
 }

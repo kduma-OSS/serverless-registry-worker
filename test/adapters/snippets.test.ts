@@ -38,6 +38,7 @@ const GROUPS: Readonly<Record<Eco, Record<string, string[]>>> = {
       "Environment variables",
       "Environment variables",
     ],
+    Cooldown: ["npm", "pnpm", "Yarn", "Bun"],
   },
   cargo: { "Set up the registry": ["Files", "Files", "Environment variables"] },
   generic: { Download: ["curl", "sreg", "Environment variables"] },
@@ -88,6 +89,15 @@ describe("client configuration snippets", () => {
         );
     });
   }
+});
+
+describe("cooldown snippets", () => {
+  it.each(["swift", "maven", "generic"] as const)("%s has none", (eco) => {
+    for (const token of ["shop:secret", null]) {
+      const titles = ADAPTERS[eco].clientConfig(BASE, token, [NAMES[eco]]).map((s) => s.title);
+      expect(titles.filter((t) => t.startsWith("Cooldown"))).toEqual([]);
+    }
+  });
 });
 
 describe("version snippets", () => {
@@ -211,7 +221,11 @@ describe("dependency confusion pinning", () => {
 
   it("composer: every repository is canonical", () => {
     for (const [view, snippets] of views("composer")) {
-      const files = bodies(snippets, "composer.json");
+      // The cooldown snippet is a composer.json fragment without repositories.
+      const files = bodies(
+        snippets.filter((s) => !s.title.startsWith("Cooldown")),
+        "composer.json",
+      );
       if (!view.endsWith("alternatives")) expect(files.length, view).toBeGreaterThan(0);
       for (const body of files) {
         const repositories = (JSON.parse(body) as { repositories: { canonical?: boolean }[] })

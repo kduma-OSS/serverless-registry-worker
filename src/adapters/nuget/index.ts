@@ -688,6 +688,24 @@ function nugetConfig(source: string, login: string, password: string, packages: 
   );
 }
 
+/** The cooldown of {@link cooldownSnippet}. */
+const COOLDOWN_DAYS = 7;
+
+/**
+ * The minimum publish age of the .NET SDK 11+, set on nuget.org only: a source without it,
+ * such as this registry's, has no minimum age, so no exemption is needed.
+ */
+function cooldownSnippet(): Snippet {
+  const hours = COOLDOWN_DAYS * 24;
+  return {
+    title: "Cooldown (.NET SDK 11+)",
+    description: `Delays only nuget.org, by ${COOLDOWN_DAYS} days (${hours} hours); this registry's source has no minimum age. Run it next to the nuget.config that declares nuget.org. It applies when dotnet package add or dotnet package update chooses a version, not to an ordinary restore. Floating versions from nuget.org then fail to restore (NU1020).`,
+    filename: "terminal",
+    language: "shell",
+    body: `dotnet nuget update source nuget.org --min-publish-age-hours ${hours} --configfile nuget.config\n`,
+  };
+}
+
 /**
  * The anonymous configuration (docs/api.md 13.2): the `/public/nuget/index.json` source
  * without credentials.
@@ -735,6 +753,7 @@ function publicConfig(baseUrl: string, packages: string[], prefix: string): Snip
         .map((id) => `dotnet add package ${id}\n`)
         .join(""),
     });
+    snippets.push(cooldownSnippet());
   }
   return snippets;
 }
@@ -826,6 +845,7 @@ function clientConfig(
         .map((id) => `dotnet add package ${id}\n`)
         .join(""),
     });
+    snippets.push(cooldownSnippet());
   }
   return snippets;
 }
