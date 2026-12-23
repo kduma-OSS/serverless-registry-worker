@@ -119,6 +119,18 @@
     {
       "channel": "dev",
       "valid": false
+    },
+    {
+      "channel": "true",
+      "valid": false
+    },
+    {
+      "channel": "false",
+      "valid": false
+    },
+    {
+      "channel": "dependency",
+      "valid": false
     }
   ],
   "versions": [
@@ -326,6 +338,14 @@
     },
     {
       "version": "1.0.0-alpha.0.main.1.g1234567\n",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.true.1.g1234567",
+      "parsed": null
+    },
+    {
+      "version": "1.0.0-alpha.0.dependency.1.g1234567",
       "parsed": null
     }
   ],
@@ -541,6 +561,18 @@
     {
       "ref": "refs/heads/ÉCOLE",
       "channel": "b-cole-4d0b61c0"
+    },
+    {
+      "ref": "refs/heads/true",
+      "channel": "b-true-16148218"
+    },
+    {
+      "ref": "refs/heads/false",
+      "channel": "b-false-0f0f258f"
+    },
+    {
+      "ref": "refs/heads/dependency",
+      "channel": "b-dependency-0346badf"
     }
   ],
   "patterns": [
@@ -727,6 +759,11 @@
     {
       "pattern": "*",
       "channel": "",
+      "matches": false
+    },
+    {
+      "pattern": "true",
+      "channel": "true",
       "matches": false
     }
   ]

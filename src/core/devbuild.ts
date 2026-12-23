@@ -9,13 +9,20 @@
  * The string alone decides whether a version is a dev build.
  */
 
-/** Names a channel cannot take. */
+/**
+ * Names a channel cannot take. `true`, `false` and `dependency` are the flags of the grant
+ * shorthand (`eco:package:versions[:true|:false][:dependency]`), which a `dev:<channel>` clause
+ * at the end of the versions must not read as.
+ */
 export const RESERVED_CHANNELS: readonly string[] = [
   "latest",
   "next",
   "stable",
   "prerelease",
   "dev",
+  "true",
+  "false",
+  "dependency",
 ];
 
 export interface DevVersion {
