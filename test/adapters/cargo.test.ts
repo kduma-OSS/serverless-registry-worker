@@ -567,6 +567,7 @@ describe("clientConfig", () => {
       ["terminal", "shell"],
       ["Cargo.toml", "toml"],
       ["terminal", "shell"],
+      ["config.toml", "toml"],
     ]);
     expect(snippets[0]?.body).toBe(`[registries.sreg]\nindex = "sparse+${BASE}/cargo/index/"\n`);
     expect(snippets[1]?.body).toBe(`[registries.sreg]\ntoken = "${token}"\n`);
@@ -593,5 +594,38 @@ describe("clientConfig", () => {
     expect(snippets).toHaveLength(4);
     expect(snippets[0]?.body).toContain('index = "sparse+http://localhost:8787/cargo/index/"');
     expect(snippets[3]?.body).toContain('my-crate = { version = "*", registry = "sreg" }');
+  });
+
+  it.each([
+    ["sreg", token],
+    ["sreg-public", null],
+  ])("ends with a cooldown that exempts the registry %s", (registry, withToken) => {
+    const last = adapter.clientConfig(BASE, withToken, ["acme-core"]).at(-1);
+    expect(last).toMatchObject({
+      title: "Cooldown (Cargo 1.100+)",
+      filename: "config.toml",
+      language: "toml",
+    });
+    expect(last?.group).toBeUndefined();
+    expect(last?.body).toBe(
+      [
+        "[registry]",
+        'global-min-publish-age = "7 days"',
+        "",
+        `[registries.${registry}]`,
+        'min-publish-age = "0"',
+        "",
+      ].join("\n"),
+    );
+    expect(last?.description).toContain(`existing [registries.${registry}] table`);
+    expect(last?.description).toContain("TOML error");
+    expect(last?.description).toContain("whole registry, not single crates");
+  });
+
+  it("has no cooldown without packages", () => {
+    for (const withToken of [token, null]) {
+      const titles = adapter.clientConfig(BASE, withToken, []).map((s) => s.title);
+      expect(titles).not.toContain("Cooldown (Cargo 1.100+)");
+    }
   });
 });
