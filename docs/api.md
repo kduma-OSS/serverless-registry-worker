@@ -3130,8 +3130,10 @@ only when the stored root digest equals the local one.
   `.sig`, `.att`, `.sbom`) are `400 invalid_request`. A name that is a version of the
   repository is `409 tag_conflict`. A referrer cannot be the target (`400 invalid_request`).
 - **Authorisation.** The credential's `publish` grants must cover the new target (checked before
-  anything else, so `403` does not tell whether the version exists) and, when the tag exists, the version it points at now; a publish login token (2.6) must have both in its
-  `scopes` (`sreg --login` asks the approval for both). Otherwise `403 forbidden`.
+  the repository is looked at, so `403` does not tell whether it or the version exists) and, when
+  the tag exists, the version it points at now; a publish login token (2.6) must have both in its
+  `scopes` (`sreg --login` asks the approval for both). Otherwise `403 forbidden`; the message does
+  not name the version the tag points at.
 - The assignment is stored in the state document of the repository with a conditional write,
   so concurrent changes of one tag give one result.
 
@@ -3161,14 +3163,19 @@ repeat), `503 repository_unavailable`. A yanked version can be the target; the t
 tag points at. No body. Removes the assignment for good: the tag does not fall back to a
 version it pointed at earlier.
 
+A credential whose `publish` grants (or a login token whose `scopes`) cover no version of the
+repository at all gets `403 forbidden` whatever the state of the repository is. For any other one,
+a tag that points at a version it may not publish is answered exactly like a tag that does not
+exist, with `404 not_found`.
+
 Response `200`:
 
 ```json
 { "eco": "oci", "name": "acme/api", "tag": "stable", "deleted": true }
 ```
 
-Errors: `403 forbidden`, `404 not_found` (the repository or the tag does not exist; an
-automatic tag cannot be removed and is `404` here), `426 client_too_old`, `429 rate_limited`,
+Errors: `403 forbidden` (above), `404 not_found` (the repository does not exist, or it has no
+such tag that the credential may remove; an automatic tag cannot be removed and is `404` here), `426 client_too_old`, `429 rate_limited`,
 `503 repository_unavailable`.
 
 ### 6.33 `POST /api/v1/packages/oci/<name>/gc`

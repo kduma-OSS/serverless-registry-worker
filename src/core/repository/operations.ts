@@ -11,7 +11,7 @@ import type { Identity } from "../auth";
 import type { AccessIdentity } from "../closure";
 import { untaggedRetentionDays } from "../config";
 import { ValidationError } from "../errors";
-import { publishScope } from "../publishGrant";
+import { mayPublishTo, publishScope } from "../publishGrant";
 import { withPublicGrants } from "../public";
 import { countingBucket } from "../settle";
 import { readPackagesMeta } from "../storage";
@@ -467,7 +467,10 @@ export async function putTag(
   return { eco: adapter.eco, name, tag, version, digest };
 }
 
-/** `DELETE /api/v1/packages/oci/<name>/tags/<tag>`. */
+/**
+ * `DELETE /api/v1/packages/oci/<name>/tags/<tag>`. A tag of a version that the caller may not
+ * publish is answered like a missing one.
+ */
 export async function deleteTag(
   env: RepositoryEnv,
   target: RepositoryTarget,
@@ -476,6 +479,10 @@ export async function deleteTag(
 ): Promise<{ eco: Eco; name: string; tag: string; deleted: true }> {
   const { adapter, name } = target;
   supportOf(adapter);
+  // Before the state is read, as in putTag.
+  if (!mayPublishTo(identity, adapter, name)) {
+    throw new ValidationError("forbidden", `This credential may not publish to ${name}.`);
+  }
   const { c } = await open(env, target);
   await removeTag(c, { tag, allows: publishScope(identity, adapter, name) });
   return { eco: adapter.eco, name, tag, deleted: true };

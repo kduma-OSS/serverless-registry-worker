@@ -86,7 +86,8 @@ describe.each(operations)("%s", (_, operation) => {
     });
     const before = (await stateOf(store)).versions;
     await expect(operation(context(bucket), () => permitted)).rejects.toMatchObject({
-      code: "forbidden",
+      // For an untag a tag that is not the caller's is as good as missing.
+      code: operation === untag ? "not_found" : "forbidden",
     });
     expect((await stateOf(store)).versions).toEqual(before);
   });
@@ -182,11 +183,17 @@ describe("removeTag", () => {
     await expect(untag(context(bucket), allows)).rejects.toMatchObject({ code: "not_found" });
   });
 
-  it("needs the holder in scope", async () => {
+  it("answers for a holder out of scope as for a missing tag", async () => {
     const bucket = await repository();
-    await expect(untag(context(bucket), refuse("1.0"))).rejects.toMatchObject({
-      code: "forbidden",
-    });
+    const answer = (tag: string, a: VersionPredicate) =>
+      removeTag(context(bucket), { tag, allows: a }).then(
+        () => "removed",
+        (e: Error & { code: string }) => `${e.code} ${e.message.replace(tag, "<tag>")}`,
+      );
+    const foreign = await answer("stable", refuse("1.0"));
+    expect(foreign).toBe(await answer("none", allows));
+    expect(foreign).toMatch(/^not_found /);
+    expect(foreign).not.toContain("1.0");
   });
 });
 

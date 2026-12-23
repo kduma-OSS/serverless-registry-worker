@@ -113,7 +113,11 @@ function interrupted(at: string, meanwhile: () => Promise<unknown>): R2Bucket {
 let logins = 0;
 
 /** Tokens of a browser login, approved for the given versions. */
-async function loginTokens(): Promise<(...versions: string[]) => Promise<string>> {
+async function loginTokens(): Promise<
+  ((...versions: string[]) => Promise<string>) & {
+    for: (name: string, ...versions: string[]) => Promise<string>;
+  }
+> {
   const project = `browser-${++logins}`;
   const secret = { type: "login", password: "correct-horse-battery" };
   const { credential: created } = await createCredential(
@@ -122,14 +126,15 @@ async function loginTokens(): Promise<(...versions: string[]) => Promise<string>
     NOW,
   );
   const id = created.auth[0]?.id ?? "";
-  return (...versions) =>
+  const approve = (name: string, ...versions: string[]) =>
     issueLoginToken(
       env,
       project,
       id,
       NOW.getTime() + HOUR,
-      versions.map((version) => ({ eco: "oci" as const, package: NAME, version })),
+      versions.map((version) => ({ eco: "oci" as const, package: name, version })),
     );
+  return Object.assign((...versions: string[]) => approve(NAME, ...versions), { for: approve });
 }
 
 describe("PUT tags/<tag>", () => {
@@ -233,6 +238,19 @@ describe("PUT tags/<tag>", () => {
     expect(await stateOf(env.R2_BUCKET)).toEqual(before);
   });
 
+  it("does not name the version that a tag points at to who may not publish it", async () => {
+    const narrow = await credential("narrow", "publish", grants("1.1.*"));
+    const { status, body } = await put("stable", "1.1.0", V2, narrow);
+    expect({ status, body }).toEqual({
+      status: 403,
+      body: { error: "forbidden", message: "This credential may not move the tag stable." },
+    });
+    const refused = await put("prod", "1.0.0", V1, narrow);
+    const unknown = await put("prod", "9.0.0", V1, narrow);
+    expect(refused.body.message).toBe("This credential may not change 1.0.0.");
+    expect(unknown.body.message).toBe("This credential may not change 9.0.0.");
+  });
+
   it("exists for repositories alone, under their own names", async () => {
     const wide = await credential("wide", "publish", [
       ...grants("*", "acme__*"),
@@ -257,7 +275,7 @@ describe("PUT tags/<tag>", () => {
     const one = await login("1.1.0");
     expect(outcome(await put("stable", "1.1.0", V2, one))).toBe("403 forbidden");
     expect(outcome(await put("stable", "1.1.0", V2, await login("1.0.0")))).toBe("403 forbidden");
-    expect(outcome(await untag("stable", one))).toBe("403 forbidden");
+    expect(outcome(await untag("stable", one))).toBe("404 not_found");
     // A tag that points nowhere yet needs the new target alone.
     expect((await put("prod", "1.1.0", V2, one)).status).toBe(200);
     expect((await untag("prod", one)).status).toBe(200);
@@ -325,9 +343,50 @@ describe("DELETE tags/<tag>", () => {
     expect(outcome(await untag("stable"))).toBe("404 not_found");
   });
 
-  it("refuses with the documented errors", async () => {
+  it("tells a credential without a grant for the repository nothing about it", async () => {
+    const other = await credential("other", "publish", grants("*", "other/*"));
+    const browser = await loginTokens();
+    // Approved for a version of another repository, by a credential that covers this one.
+    const elsewhere = await browser.for("acme/tools", "1.0.0");
+    const states: [string, () => Promise<unknown>][] = [
+      ["there", () => Promise.resolve()],
+      ["being deleted", () => patchState(env.R2_BUCKET, () => ({ purge: { id: "p" } }))],
+      ["lost", () => env.R2_BUCKET.delete(STATE_KEY)],
+      ["missing", async () => env.R2_BUCKET.delete(await keysOf(env.R2_BUCKET, "oci/"))],
+    ];
+    for (const [what, arrange] of states) {
+      await arrange();
+      for (const token of [other, elsewhere]) {
+        for (const tag of ["stable", "none"]) {
+          const { status, body } = await untag(tag, token);
+          expect({ status, body }, what).toEqual({
+            status: 403,
+            body: { error: "forbidden", message: "This credential may not publish to acme/api." },
+          });
+        }
+      }
+    }
+  });
+
+  it("answers the same for a tag that is missing and one of a version out of scope", async () => {
     const narrow = await credential("narrow", "publish", grants("1.1.*"));
-    expect(outcome(await untag("stable", narrow))).toBe("403 forbidden");
+    const login = await loginTokens();
+    for (const token of [narrow, await login("1.1.0")]) {
+      for (const tag of ["stable", "none"]) {
+        const { status, body } = await untag(tag, token);
+        expect({ status, body }).toEqual({
+          status: 404,
+          body: {
+            error: "not_found",
+            message: `The repository has no manual tag ${tag} that this credential may remove.`,
+          },
+        });
+      }
+    }
+    expect(await manualTags()).toEqual({ stable: "1.0.0" });
+  });
+
+  it("refuses with the documented errors", async () => {
     expect(outcome(await untag("stable", reader))).toBe("403 forbidden");
     for (const tag of ["latest", "1.0", "1.0.0", "prod", "a%20b", "constructor"]) {
       expect(outcome(await untag(tag)), tag).toBe("404 not_found");

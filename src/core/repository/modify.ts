@@ -43,6 +43,16 @@ function requireVersion(
   return { state, live };
 }
 
+/** Whether the caller may change the version a tag points at. */
+function mayChange(
+  state: RepositoryState,
+  { version }: ManualTag,
+  allows: VersionPredicate,
+): boolean {
+  const live = entryOf(state.versions, version);
+  return live !== undefined && allows(version, live);
+}
+
 /**
  * {@link mutateState} for a change that can be recognised in the document. When the outcome of
  * the write is unknown, `applied` looks at the state once more; what it returns, unless `null`,
@@ -111,7 +121,10 @@ export function setTag(
     async (current) => {
       const { state, live } = requireVersion(current, version, allows);
       const holder = entryOf(state.tags, tag);
-      if (holder !== undefined) requireVersion(state, holder.version, allows);
+      if (holder !== undefined && !mayChange(state, holder, allows)) {
+        // Not which version that is: the caller may not know of it.
+        throw new ValidationError("forbidden", `This credential may not move the tag ${tag}.`);
+      }
       if (entryOf(state.versions, tag) !== undefined) {
         throw new ValidationError("tag_conflict", `${tag} is a version of this repository.`);
       }
@@ -128,7 +141,10 @@ export function setTag(
   );
 }
 
-/** Removes a manual tag; `allows` must hold for the version it points at. */
+/**
+ * Removes a manual tag; `allows` must hold for the version it points at. One for which it does not
+ * is refused like one that does not exist, so that nothing is told about either.
+ */
 export async function removeTag(
   c: RepoContext,
   input: { tag: string; allows: VersionPredicate },
@@ -139,8 +155,12 @@ export async function removeTag(
     async (state) => {
       checkNotPurging(state);
       const holder = state === null ? undefined : entryOf(state.tags, tag);
-      if (state === null || holder === undefined) throw new ValidationError("not_found");
-      requireVersion(state, holder.version, allows);
+      if (state === null || holder === undefined || !mayChange(state, holder, allows)) {
+        throw new ValidationError(
+          "not_found",
+          `The repository has no manual tag ${tag} that this credential may remove.`,
+        );
+      }
       return { write: { ...state, tags: withoutEntry(state.tags, tag) }, result: true };
     },
     (state) => (state === null || entryOf(state.tags, tag) === undefined ? true : null),

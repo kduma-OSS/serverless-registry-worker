@@ -1,9 +1,9 @@
-/** Whether a credential may publish a version: its `publish` grants and a login token's scopes. */
+/** What a credential may publish: its `publish` grants and a login token's scopes. */
 
 import type { Adapter, Manifest } from "../adapters/types";
 import type { Identity } from "./auth";
 import { ValidationError } from "./errors";
-import { foldCase, isAllowed } from "./grants";
+import { compileGrants, foldCase, isAllowed } from "./grants";
 
 type Version = Pick<Manifest, "eco" | "name" | "version">;
 
@@ -28,6 +28,23 @@ function refusal(identity: Identity, adapter: Adapter, m: Version): string | nul
 export function requireGrant(identity: Identity, adapter: Adapter, m: Version): void {
   const message = refusal(identity, adapter, m);
   if (message !== null) throw new ValidationError("forbidden", message);
+}
+
+/**
+ * Whether the credential may publish any version of the package at all. Who may not is refused
+ * before the package is looked at, so that the answer tells nothing about it.
+ */
+export function mayPublishTo(identity: Identity, adapter: Adapter, name: string): boolean {
+  const { eco } = adapter;
+  if (identity.scopes === undefined) {
+    return compileGrants(identity.grants.publish, adapter).packageGranted(name);
+  }
+  return identity.scopes.some(
+    (s) =>
+      s.eco === eco &&
+      foldCase(eco, s.package) === foldCase(eco, name) &&
+      refusal(identity, adapter, { eco, name, version: s.version }) === null,
+  );
 }
 
 /**
