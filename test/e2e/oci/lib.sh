@@ -9,7 +9,7 @@
 
 KEYS="E2E_URL E2E_ADMIN_PROJECT E2E_ADMIN_PASSWORD E2E_ADMIN_TOKEN E2E_SREG_SRC E2E_SREG_VERSION
 E2E_FIRST_RUN E2E_ONLY E2E_SKIP E2E_KEEP E2E_KIND E2E_SCALE E2E_BIG_MB E2E_PARALLEL E2E_TIMEOUT
-E2E_REGISTRY_PORT E2E_BASE_IMAGE E2E_TAIL_WORKER"
+E2E_REGISTRY_PORT E2E_BASE_IMAGE E2E_TAIL_WORKER E2E_LAB_PORT"
 
 harness_error() { printf 'harness error: %s\n' "$*" >&2; exit 2; }
 
@@ -37,7 +37,7 @@ set_defaults() {
   : "${E2E_SREG_SRC:=}" "${E2E_SREG_VERSION:=0.7.0}" "${E2E_ONLY:=}" "${E2E_SKIP:=}"
   : "${E2E_FIRST_RUN:=0}" "${E2E_KEEP:=0}" "${E2E_KIND:=0}" "${E2E_SCALE:=0}" "${E2E_BIG_MB:=64}"
   : "${E2E_PARALLEL:=8}" "${E2E_TIMEOUT:=300}" "${E2E_REGISTRY_PORT:=5055}"
-  : "${E2E_BASE_IMAGE:=busybox:stable}" "${E2E_TAIL_WORKER:=}"
+  : "${E2E_BASE_IMAGE:=busybox:stable}" "${E2E_TAIL_WORKER:=}" "${E2E_LAB_PORT:=8790}"
   # Tools started from here have no business with these.
   export -n E2E_ADMIN_PASSWORD E2E_ADMIN_TOKEN
 }
@@ -131,6 +131,7 @@ on_exit() {
   fi
   [ -z "$CHECK_PID" ] || kill -TERM -- "-$CHECK_PID" 2>/dev/null
   section 9 teardown "Teardown" section_teardown
+  lab_stop
   write_report
   if [ -n "$CLEANUP" ]; then
     if grep -q "$(printf '\tFAIL\t')" "$RECORDS"; then rc=2; fi

@@ -5,6 +5,7 @@
 #   run.sh --plan              print the sections and checks; contacts nothing
 #   run.sh --only 2,pull       only these sections (setup and teardown always run)
 #   run.sh --skip concurrency  everything but these
+#   run.sh --lab               against a throw-away registry on this machine (wrangler dev)
 #   run.sh --cleanup PREFIX    remove what an earlier run (e2e-<timestamp>) left behind
 #
 # Configuration comes from the environment or from .env next to this file. The exit code is 0
@@ -19,14 +20,16 @@ exec < /dev/null
 HERE="$(cd "$(dirname "$0")" && pwd)"
 HELPER="$HERE/helper.mjs"
 PLAN=0
+LAB=0
 CLEANUP=""
 OPT_ONLY=""
 OPT_SKIP=""
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --plan) PLAN=1; shift ;;
+    --lab) LAB=1; shift ;;
     --only|--skip|--cleanup)
       if [ -z "${2:-}" ]; then echo "harness error: $1 needs a value" >&2; exit 2; fi
       case "$1" in
@@ -42,6 +45,8 @@ done
 
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
+# shellcheck source=lab/lab.sh
+. "$HERE/lab/lab.sh"
 # shellcheck source=sections/1-setup.sh
 . "$HERE/sections/1-setup.sh"
 # shellcheck source=sections/2-publish.sh
@@ -76,8 +81,13 @@ if [ "$PLAN" = 1 ]; then
   exit 0
 fi
 
+if [ "$LAB" = 1 ]; then
+  [ -z "$CLEANUP" ] || harness_error "--lab leaves nothing to clean up"
+  lab_config
+fi
 check_config
 start_run
+if [ "$LAB" = 1 ]; then lab_start; fi
 if [ -n "$CLEANUP" ]; then
   case "$CLEANUP" in
     e2e-[0-9]*) ;;

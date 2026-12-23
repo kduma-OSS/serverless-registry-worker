@@ -7,7 +7,8 @@ clients and checks the protocol, grants, tags, deletes and concurrency. It is no
 Everything it creates in the registry is named `e2e-<timestamp>/…` (repositories) or
 `e2e-<timestamp>-…` (credentials) and is removed at the end, also after Ctrl-C, so the deployment
 may hold other data. Objects of deleted repositories that a request could not remove go with the
-hourly cron.
+hourly cron. On this machine the images it pulled as tools stay (`registry:2`, BuildKit, the base
+image, the kind node).
 
 ## Before you start
 
@@ -51,6 +52,7 @@ cp .env.example .env    # then fill it in; it is gitignored
 | `E2E_REGISTRY_PORT`                       | `5055`           | port of the temporary local registry                                     |
 | `E2E_BASE_IMAGE`                          | `busybox:stable` | base of the built images                                                 |
 | `E2E_SREG_VERSION`                        | `0.7.0`          | version the test build of `sreg` reports                                 |
+| `E2E_LAB_PORT`                            | `8790`           | port of the registry of `--lab`                                          |
 | `E2E_TAIL_WORKER`                         |                  | name of the Worker: follow `wrangler tail` during the concurrency checks |
 
 Sections: `1 setup`, `2 publish`, `3 pull`, `4 protocol`, `5 grants`, `6 lifecycle`,
@@ -65,6 +67,20 @@ E2E_SCALE=1000 ./run.sh --only scale     # commits take at least a second each
 
 The docker checks use the image store that is active (the output names it). Switch between the
 containerd and the classic store in the settings of Docker and run `--only pull` once for each.
+
+## Without a deployment
+
+```sh
+E2E_SREG_SRC=/path/to/serverless-registry-cli ./run.sh --lab
+```
+
+`--lab` starts the Worker of this checkout with `wrangler dev` on `http://localhost:8790`
+(`E2E_LAB_PORT`), with empty storage in a temporary directory, runs the same checks against it and
+stops it. It needs `npm install` in the repository and ignores the deployment and admin in `.env`.
+It is good for trying a change or the harness itself, but **not a substitute for a real
+deployment**: `lab/worker.ts` answers presigned URLs from the local bucket and does not verify
+their signatures, nothing limits writes (so no `429` and no R2 error 10058), KV is consistent at
+once, there is no TLS, storage shares the host of the registry, and kind cannot reach it.
 
 ## Results
 
