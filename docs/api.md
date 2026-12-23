@@ -1445,7 +1445,7 @@ Request:
 | `version`  | string   | yes      | version, see 5.2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `files`    | object[] | yes      | the files of this upload, see below; 1 to 64 entries, names unique                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `manifest` | object   | yes      | ecosystem-native metadata, or the free-form `meta` for generic; see below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `tag`      | string   | no       | npm only: dist-tag to point at this version. Default `latest`; for a prerelease version without `tag` the default is `next`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tag`      | string   | no       | npm only: dist-tag to point at this version. Default `latest`; for a prerelease version without `tag` the default is `next`. A dev build (6.4.2) takes no `tag`: it is tagged `dev-<channel>` (12.1) and a `tag` sent with `dev` is `400 invalid_request`. A `tag` of the form `dev-<channel>` (`dev-` followed by a valid dev channel name) on any other version is `400 invalid_request` too.                                                                                                                                                                                                                      |
 | `append`   | boolean  | no       | default `false`; `true` adds files to an existing version, generic only (6.4.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `dev`      | object   | no       | publishes a dev build: its dev channel, commit and where it was built (6.4.2); required for a dev build version, refused for any other                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -1806,6 +1806,15 @@ is resolved at `init`, when the files are declared, and written as resolved then
 that calls `commit` is held to rule 5 again, but changes nothing in `build`. Yank, unyank,
 reindex and `backfill-digests` keep it.
 
+A dev build is never what a client gets without asking for one: it stays installable by its
+exact version and listed wherever every visible version is listed, but no "latest" of a read
+protocol names it while the credential sees any other version. The sections of the protocols say
+how: the generic `latest` and `channel` (8.1, 8.4), the NuGet search (9.7), the Swift `Link`
+headers (10.3), the Maven `<latest>` and `<release>` (11.2), the npm dist-tags (12.1) and the
+cargo `max_version` (12.2). Within one dev channel, the newest build is the one with the highest
+`base` (major, minor, patch as numbers), then the highest build number, then the highest `sha`
+text; builds of different channels are never compared.
+
 ### 6.5 `POST /api/v1/publish/commit`
 
 Role `publish`, and the credential must be the one that called `init`.
@@ -2025,7 +2034,9 @@ first. The example above is an `admin` response; a `read` entry looks like this:
 ```
 
 For nuget and swift, `name` is the name with the casing of the manifest of the highest version
-the caller may see (the order of the list follows the lower-case name). `dependencies[].name`
+the caller may see that is not a dev build (6.4.2), or of the highest dev build when the caller
+sees nothing else (the order of the list follows the lower-case name). `versions` lists the dev
+builds in their place in the ecosystem's order, so its first entry may be a dev build. `dependencies[].name`
 is the stored (lower-case) name.
 
 ### 6.7 `GET /api/v1/packages/<eco>/<name>`
@@ -3096,7 +3107,14 @@ do not apply. It exists only while `generic` is enabled in `ECOSYSTEMS`; otherwi
     without a matching file is still listed, with an empty `files` array.
   - `include=yanked`: also return yanked versions (8.3, 8.5, and 8.7 with an explicit
     version).
-  - `channel=prerelease` (8.4 and `latest` in 8.7 only): also consider prerelease versions.
+  - `channel=prerelease` (8.4 and `latest` in 8.7 only): also consider prerelease versions
+    (never dev builds).
+  - `channel=<dev channel>` (8.4 and `latest` in 8.7 only), e.g. `channel=main` or
+    `channel=pr-7`: select the newest non-yanked dev build (6.4.2) of that dev channel covered
+    by the grants, instead of the latest release. Any valid dev channel name is accepted
+    (`prerelease` is a reserved name, so the two never clash); a channel without a visible build
+    is `404 not_found`. It cannot be combined with `channel=prerelease`, with another dev channel
+    or with `version=` (`400 invalid_request`); the same value given twice is accepted.
   - `version=<range>` (8.3, 8.4 and `latest` in 8.7): a version constraint in npm
     (node-semver) syntax, e.g. `^1.2`, `~1.4.0`, `>=1.2 <2`, `1.x || >=3`, sent
     percent-encoded. This is the generic feed's own selector: it is not the grant syntax
@@ -3106,12 +3124,20 @@ do not apply. It exists only while `generic` is enabled in `ECOSYSTEMS`; otherwi
     (`>=2.0.0-beta.0` admits `2.0.0-beta.1`, `^2` does not), the node-semver rule. With `channel=prerelease`, a prerelease also qualifies when its release version satisfies the range (`^2` admits
     `2.0.0-beta.1` because `2.0.0` satisfies it, `^1` does not). A range that does not parse,
     an empty value or the parameter given twice is `400 invalid_request`. Elsewhere it is
-    validated the same way but has no effect.
-  - Any other value of `include` or `channel` is `400 invalid_request`; unknown parameters
-    are ignored.
+    validated the same way but has no effect. A range never matches a dev build, not even one
+    that pins its prerelease (`>=1.4.3-alpha.0`) or names it exactly: a dev build is selected
+    by its dev channel or by its exact version in the path (8.5 to 8.7).
+  - Any other value of `include`, and a `channel` that is neither `prerelease` nor a valid dev
+    channel name, is `400 invalid_request`; unknown parameters are ignored. `channel` is
+    validated on every route but has an effect only where stated.
 - **Versions** are compared by semver precedence. `latest` is the highest non-yanked stable
   version covered by the credential's grants, computed on the fly from the manifests, or
-  `null` when there is none.
+  `null` when there is none. A dev build is never `latest`, also when the credential sees
+  nothing but dev builds (`latest` is then `null`, and 8.4 answers `404` without a dev
+  `channel`).
+- A version entry of a dev build also has `build`, where it was built:
+  `{ channel, sha, number, ref?, repository?, runId?, verified }` (the `Build` of section 5
+  without `runAttempt` and `event`); other versions have no `build` key.
 - A file entry is `{ name, size, sha256, digests?, labels, url }`; `digests` only when the
   version has them (6.5); `labels` is always present (`{}` when
   the file has none).
@@ -3137,7 +3163,7 @@ order of object keys); yanked versions only with `?include=yanked`. `?label=` fi
 of every version. `latest` is not affected by `?label=` or `?include=`.
 
 With `?version=<range>`, `versions` holds only the versions satisfying the range (a
-prerelease only when the range pins it; `channel` has no effect here), and `latest` is the
+prerelease only when the range pins it, a dev build never; `channel` has no effect here), and `latest` is the
 highest non-yanked one of them, which is what 8.4 answers for the same range without
 `channel`, or `null` when there is none. A range that matches nothing answers `200` with an
 empty `versions` object.
@@ -3175,7 +3201,9 @@ prerelease versions are considered too. With `?version=<range>`, the highest non
 version covered by the grants that satisfies the range, prereleases as described in 8.1
 (`latest?version=%5E1` is the newest `1.x`). `?label=` filters its files as above but does not
 take part in choosing the version: a version without a matching file is answered with an
-empty `files` array. Response `200` in the single-version shape:
+empty `files` array. With `?channel=<dev channel>` (8.1) it is instead the newest non-yanked
+dev build of that channel covered by the grants, with its `build`; when the newest one is
+yanked, the one before it. Response `200` in the single-version shape:
 
 ```json
 {
@@ -3196,8 +3224,8 @@ empty `files` array. Response `200` in the single-version shape:
 }
 ```
 
-Errors: `400 invalid_request` for an invalid `version` range; `404 not_found` when no version
-qualifies.
+Errors: `400 invalid_request` for an invalid `version` range or `channel`; `404 not_found` when
+no version qualifies.
 
 ### 8.5 `GET /generic/<name>/<version>`
 
@@ -3222,7 +3250,8 @@ GET /generic/acme%2Fplugin-foo/latest/-/download?version=%5E1&label=platform:x86
 ```
 
 1. The version: the exact `<version>` (yanked only with `?include=yanked`, like 8.5), or for
-   `latest` the version 8.4 answers for the same `?version=` and `?channel=` (never a yanked
+   `latest` the version 8.4 answers for the same `?version=` and `?channel=`, a dev channel
+   included (`latest/-/download?channel=main` is the newest build of `main`; never a yanked
    one). The grants are checked for the resolved version as for any download.
 2. The files of that version that carry every `?label=` (`label` is repeatable; without it,
    every file of the version is a candidate).
@@ -3231,7 +3260,7 @@ GET /generic/acme%2Fplugin-foo/latest/-/download?version=%5E1&label=platform:x86
    `X-Resolved-File: <file name>`, so that the client learns what it got (e.g. to verify it
    against the feed or to name the downloaded file).
 
-Errors: `400 invalid_request` for an invalid `label` or `version`; `404 not_found` when the
+Errors: `400 invalid_request` for an invalid `label`, `version` or `channel`; `404 not_found` when the
 version does not exist, is not covered by the grants, is yanked (without `?include=yanked`
 for an explicit version), no version qualifies for `latest`, or no file carries the labels;
 `409 ambiguous` when more than one file does, with the resolved version and the names of the
@@ -3434,7 +3463,11 @@ sorted by id; `totalHits` counts all matches before `skip` and `take`.
 ```
 
 `version` is the highest considered version; `versions` lists every considered version.
-Download counts are not tracked and are always `0`.
+Download counts are not tracked and are always `0`. Dev builds (6.4.2) are never considered,
+with `prerelease=true` either: they are neither a result's `version` nor in its `versions`, and
+a package of which the credential sees only dev builds is left out. The flat container (9.3)
+and the registration (9.6) list them like any other version, so a restore of an exact dev
+build version works. There is no autocomplete resource.
 
 ## 10. Swift registry (`/swift/…`)
 
@@ -3508,9 +3541,12 @@ Release metadata:
 `checksum` is the hex SHA-256 of the archive. `publishedAt` is the version's publication time
 (`published`, RFC 3339 in UTC, `Z`). `metadata.repositoryURLs` and
 `metadata.readmeURL` are present only when the manifest had `repositoryURL` / `readmeURL`.
-`Link` headers point at neighbouring releases among the visible, non-yanked ones:
-`rel="latest-version"` (the highest), `rel="successor-version"` (the next higher) and
-`rel="predecessor-version"` (the next lower), each omitted when there is none. A yanked release
+`Link` headers point at neighbouring releases among the visible, non-yanked ones that are not
+dev builds (6.4.2): `rel="latest-version"` (the highest), `rel="successor-version"` (the next
+higher) and `rel="predecessor-version"` (the next lower), each omitted when there is none. No
+link leads to a dev build. The metadata of a dev build itself links to the releases around it
+in the same way; when the credential sees only dev builds, there is no `Link` header. The
+release list (10.2) lists dev builds like any other version. A yanked release
 answers `410` with a problem body. Errors: `404`.
 
 ### 10.4 `GET /swift/<scope>/<name>/<version>/Package.swift[?swift-version=X]`
@@ -3599,8 +3635,11 @@ Generated from the manifests of the visible, non-yanked versions, as
 ```
 
 `<versions>` is in ascending `ComparableVersion` order; `<latest>` is the highest version,
-`<release>` the highest non-prerelease version (5.2), omitted when there is none;
-`<lastUpdated>` is the newest `published` of the listed versions as `yyyyMMddHHmmss` in UTC;
+`<release>` the highest non-prerelease version (5.2), omitted when there is none. Dev builds
+(6.4.2) are listed in `<versions>` but are neither `<latest>` nor `<release>`; only when every
+listed version is a dev build is `<latest>` the highest of them (the element is always
+present), and there is no `<release>`.
+`<lastUpdated>` is the newest `published` of the listed versions (dev builds included) as `yyyyMMddHHmmss` in UTC;
 the Maven layout has no per-version publication time.
 `maven-metadata.xml.sha1`, `.md5`, `.sha256` and `.sha512` are computed from the generated XML
 (which depends on the credential) and returned as lower-case hex in `text/plain`. Errors:
@@ -3657,7 +3696,16 @@ timestamp, which never happens for data written by the Worker.
   - when no visible version asked for `latest`, `latest` falls back to the highest stable
     version, and `next` likewise to the highest prerelease;
   - other tags disappear when all their versions are hidden (yanked, deleted or not granted);
-  - an explicit `latest` on a lower or prerelease version is kept.
+  - an explicit `latest` on a lower or prerelease version is kept;
+  - a dev build (6.4.2) takes part in no tag but `dev-<channel>` (`dev-main`, `dev-pr-7`),
+    which points at the newest visible build of that dev channel (in the order of the builds,
+    6.4.2; when the newest is yanked, at the one before it). `latest`, `next` and their
+    fallbacks are computed without the dev builds, so a credential that sees only dev builds
+    gets a packument with the `dev-<channel>` tags alone, without `latest`, exactly as a
+    packument with only prereleases has no `latest`. `versions` and `time` list the visible dev
+    builds like any other version. The tags `dev-<channel>` belong to dev builds: `init`
+    refuses them for other versions (6.4). An ordinary version that recorded such a tag before
+    this rule keeps it until a build of that dev channel is visible.
 - **Single version** (`GET /npm/<name>/<version-or-dist-tag>`): the version entry as in the
   packument; `404` when the version (or the version the tag points at) is not visible.
 - **`GET /npm/-/ping`** answers `{}` and **`GET /npm/-/whoami`** answers
@@ -3676,7 +3724,10 @@ timestamp, which never happens for data written by the Worker.
   lines; it is omitted only when the stored `published` is not a valid timestamp.
 - **`GET /cargo/api/v1/crates/<name>`**:
   `{ "crate": { "name", "max_version", "versions": [ { "num", "yanked" } ] } }`, versions
-  highest first.
+  highest first. `max_version` is the highest non-yanked version (prereleases included; the
+  highest version when all are yanked) among the visible versions that are not dev builds
+  (6.4.2); dev builds count only when nothing else is visible. `versions` and the index files
+  list the dev builds like any other version.
 
 ## 13. Public access (`/public/…`)
 
