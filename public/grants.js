@@ -415,9 +415,12 @@ if (typeof document !== "undefined") {
       toggle.textContent = mode === "text" ? "Edit as rows" : "Edit as text";
       // The preview follows the rows. They were rebuilt without hints, so it is asked again
       // even when the grants are the ones last checked.
+      // In the text view nothing is previewed: an answer still on its way has no rows to go to.
       if (mode !== "text") {
         previewState(fieldset).last = "";
         schedule(fieldset);
+      } else {
+        cancelPreview(fieldset);
       }
     }
 
@@ -499,13 +502,13 @@ if (typeof document !== "undefined") {
 
     // --- Live preview: POST /api/v1/grants/check as the rows change. ------------------------
     const DEBOUNCE = 400;
-    // Per fieldset: the timer, the request in flight, the body last checked.
+    // Per fieldset: the timer, the request in flight, the body last checked and its answer.
     const previews = new WeakMap();
 
     function previewState(fieldset) {
       let state = previews.get(fieldset);
       if (!state) {
-        state = { timer: 0, controller: null, last: "" };
+        state = { timer: 0, controller: null, last: "", check: null };
         previews.set(fieldset, state);
       }
       return state;
@@ -515,11 +518,20 @@ if (typeof document !== "undefined") {
       return fieldset.hasAttribute("data-grants-check");
     }
 
-    function schedule(fieldset) {
-      if (!checks(fieldset)) return;
+    // Drops the preview that is waiting and the request in flight: its answer is ignored.
+    function cancelPreview(fieldset) {
       const state = previewState(fieldset);
       clearTimeout(state.timer);
-      state.timer = setTimeout(function () {
+      if (state.controller) state.controller.abort();
+      state.controller = null;
+    }
+
+    // Cancels at once, not when the timer fires: the request in flight is about grants that
+    // have changed since, and the next preview may need no request of its own.
+    function schedule(fieldset) {
+      if (!checks(fieldset)) return;
+      cancelPreview(fieldset);
+      previewState(fieldset).timer = setTimeout(function () {
         preview(fieldset);
       }, DEBOUNCE);
     }
@@ -624,8 +636,6 @@ if (typeof document !== "undefined") {
       const state = previewState(fieldset);
       const entries = filledRows(fieldset);
       if (entries.length === 0) {
-        if (state.controller) state.controller.abort();
-        state.controller = null;
         state.last = "";
         showCheck(fieldset, [], { grants: [], warnings: [], yankCheckIncomplete: false });
         return;
@@ -640,9 +650,13 @@ if (typeof document !== "undefined") {
         }),
         include_public: role === "read" && include !== null && include.checked,
       });
-      if (body === state.last) return;
-      // Only the latest request counts: an older one is cancelled, and its answer ignored.
-      if (state.controller) state.controller.abort();
+      // Back at the grants last checked: show that answer again, since a row may be a new one
+      // without a hint (removed and picked again).
+      if (body === state.last) {
+        showCheck(fieldset, entries, state.check);
+        return;
+      }
+      // Only the latest request counts: `schedule` has cancelled an older one.
       const controller = new AbortController();
       state.controller = controller;
       fetch(fieldset.getAttribute("data-grants-check"), {
@@ -672,6 +686,7 @@ if (typeof document !== "undefined") {
         .then(function (check) {
           if (state.controller !== controller) return;
           state.last = body;
+          state.check = check;
           showCheck(fieldset, entries, check);
         })
         .catch(function (err) {
