@@ -13,6 +13,7 @@ import {
   type NativeRoute,
   type PublishInit,
 } from "../../src/adapters/types";
+import { isDevVersion, parseDevVersion } from "../../src/core/devbuild";
 import { ValidationError } from "../../src/core/errors";
 import { SDK_DEPENDENCIES, SDK_POM, pomFor } from "../fixtures/maven/pom";
 
@@ -623,5 +624,45 @@ describe("Gradle snippets", () => {
       expect(pom?.description).toContain("exact versions (no ranges)");
       expect(pom?.description).toContain("verified");
     }
+  });
+});
+
+// One package with releases, an ordinary prerelease and dev builds of two channels. The newest
+// build of `main` has the highest base, so it is also the highest version of the package.
+const DEV_MAIN_OLD = "1.4.3-alpha.0.main.100.gaaaaaaa";
+const DEV_MAIN_MID = "1.4.3-alpha.0.main.200.gbbbbbbb";
+const DEV_MAIN_NEW = "2.0.0-alpha.0.main.50.gddddddd";
+const DEV_PR = "1.4.3-alpha.0.pr-7.150.gccccccc";
+const ORDINARY_VERSIONS = ["1.4.1", "1.4.2", "1.4.3-alpha.1"];
+const DEV_VERSIONS = [DEV_MAIN_OLD, DEV_MAIN_MID, DEV_MAIN_NEW, DEV_PR];
+const noDevBuilds = (_name: string, version: string): boolean => !isDevVersion(version);
+const onlyDevMain = (_name: string, version: string): boolean =>
+  parseDevVersion(version)?.channel === "main";
+
+describe("dev builds", () => {
+  const METADATA = "/maven/com/acme/sdk/maven-metadata.xml";
+  const ordinary = (): Manifest[] => ORDINARY_VERSIONS.map((v) => stored(v));
+  const dev = (): Manifest[] => DEV_VERSIONS.map((v) => stored(v));
+  const xml = async (manifests: Manifest[], allowed: Allowed = all): Promise<string> =>
+    (await serve(index(manifests), METADATA, allowed)).body;
+
+  it("keeps dev builds out of latest and release and lists them", async () => {
+    const body = await xml([...ordinary(), ...dev()]);
+    expect(body).toContain("<latest>1.4.3-alpha.1</latest>");
+    expect(body).toContain("<release>1.4.2</release>");
+    for (const version of DEV_VERSIONS) expect(body).toContain(`<version>${version}</version>`);
+  });
+
+  it("serves a reader without dev grants what the metadata is without dev builds", async () => {
+    expect(await xml([...ordinary(), ...dev()], noDevBuilds)).toBe(await xml(ordinary()));
+  });
+
+  it("names the highest dev build as latest only when nothing else is visible", async () => {
+    const body = await xml([...ordinary(), ...dev()], onlyDevMain);
+    expect(body).toContain(`<latest>${DEV_MAIN_NEW}</latest>`);
+    expect(body).not.toContain("<release>");
+    expect(body).not.toContain(DEV_PR);
+    const yanked = await xml([stored(DEV_MAIN_MID), stored(DEV_MAIN_NEW, { yanked: true })]);
+    expect(yanked).toContain(`<latest>${DEV_MAIN_MID}</latest>`);
   });
 });

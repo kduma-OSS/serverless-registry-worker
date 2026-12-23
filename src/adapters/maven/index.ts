@@ -19,6 +19,7 @@
  */
 
 import { translateMavenLegacy } from "./legacy";
+import { headlineOf, isDevVersion } from "../../core/devbuild";
 import { ValidationError } from "../../core/errors";
 import { fileKey, indexKey } from "../../core/storage";
 import { listOf, uniqueSorted } from "../warning";
@@ -428,14 +429,20 @@ function lastUpdated(published: readonly string[]): string {
   );
 }
 
-/** `maven-metadata.xml` of the listed versions (non-empty, ascending; docs/api.md 11.2). */
+/**
+ * `maven-metadata.xml` of the listed versions (non-empty, ascending; docs/api.md 11.2).
+ * `<versions>` lists them all; `<latest>` and `<release>` pass over dev builds, and `<latest>`
+ * names the highest dev build only when nothing else is listed, since the element is required.
+ */
 export function metadataXml(
   groupId: string,
   artifactId: string,
   versions: readonly StoredVersion[],
 ): string {
-  const latest = versions[versions.length - 1]?.version ?? "";
-  const release = versions.filter((v) => !isMavenPrerelease(v.version)).pop()?.version;
+  const latest = headlineOf(versions.toReversed(), (v) => v.version)?.version ?? "";
+  const release = versions
+    .filter((v) => !isDevVersion(v.version) && !isMavenPrerelease(v.version))
+    .pop()?.version;
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<metadata>\n` +
