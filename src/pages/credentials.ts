@@ -20,6 +20,7 @@ import {
   type GrantRole,
   type Kind,
 } from "../core/auth";
+import type { GrantCheck, GrantMatch, GrantWarning } from "../core/grantcheck";
 import type { GroupDisplay } from "../core/groups";
 import type { Grant } from "../core/grants";
 import { grantShorthand, grantSummary, narrowedIssuesOf } from "../core/grantIssues";
@@ -33,7 +34,7 @@ import {
   isActiveAt,
   secretSummary,
 } from "./admin";
-import { breadcrumbs, day, ECO_NAMES, plural } from "./catalog";
+import { breadcrumbs, day, ECO_NAMES, ecoBadge, packageHref, plural } from "./catalog";
 import {
   attr,
   descriptionField,
@@ -148,7 +149,9 @@ const FORM_ERROR = markup`<p class="error" role="alert" data-form-error hidden><
  * with its row. `data-field` names the same fields for the JSON that `app.js` builds when the
  * grants of a credential are saved. The template row has an empty key; `app.js` gives every
  * added row a fresh one. A stored grant has a `note` under its fields (what its versions mean,
- * what the migration did to it); rows added in the browser have none until they are saved.
+ * what the migration did to it); rows added in the browser have none until they are saved. A
+ * `hint` adds the slot between the two that says what the grant matches (`null`: an empty slot,
+ * which the script fills); without one the row has no slot.
  */
 export function grantRow(
   ecosystems: readonly Eco[],
@@ -157,6 +160,7 @@ export function grantRow(
   prefix = "",
   opens = true,
   note?: SafeHtml,
+  hint?: RowHint | null,
 ): SafeHtml {
   const options = ecosystems.map(
     (eco) =>
@@ -172,7 +176,7 @@ export function grantRow(
 <label class="inline" data-transitive><input type="checkbox" name="${prefix}grant_transitive" value="${key}" data-field="transitive"${attr("checked", transitive)}> transitive</label>
 <label class="inline" data-dependency><input type="checkbox" name="${prefix}grant_dependency" value="${key}" data-field="dependency"${attr("checked", grant?.dependency === true)}> dependency</label>
 <button type="button" class="danger small" data-remove-grant>Remove</button>
-${note ?? ""}</div>`;
+${hint === undefined ? "" : grantHint(hint)}${note ?? ""}</div>`;
 }
 
 /** What the grants of a container know about their migration, for the rows of its editor. */
@@ -218,13 +222,113 @@ ${narrowed.map(
 </div>`;
 }
 
+/** What the analysis found about one saved grant row. */
+export interface RowHint {
+  match: GrantMatch;
+  /** The grant names an ecosystem that is not enabled. */
+  disabled: boolean;
+}
+
+/** The hint of the grant at `index`: `undefined` without an analysis, `null` for an empty slot. */
+function rowHint(check: GrantCheck | null | undefined, index: number): RowHint | null | undefined {
+  if (check === undefined) return undefined;
+  const match = check?.grants[index];
+  if (check === null || match === undefined) return null;
+  return {
+    match,
+    disabled: check.warnings.some((w) => w.grant === index && w.code === "ecosystem_disabled"),
+  };
+}
+
+/**
+ * The slot under a grant row's fields (`data-grant-hint`, a polite live region the script
+ * updates): what the grant matches, in the warning style when it matches nothing.
+ */
+function grantHint(hint: RowHint | null): SafeHtml {
+  let text = "";
+  let warn = false;
+  if (hint !== null) {
+    const { packages, versions } = hint.match;
+    warn = hint.disabled || versions === 0;
+    text = hint.disabled
+      ? "This ecosystem is not enabled."
+      : packages === 0
+        ? "Matches no package."
+        : versions === 0
+          ? "Matches no version of this package."
+          : `Matches ${plural(packages, "package")}, ${plural(versions, "version")}.`;
+  }
+  return markup`<p class="hint grant-hint${warn ? " warn" : ""}" data-grant-hint aria-live="polite">${text}</p>`;
+}
+
+/** The warnings that are not about one row's match; the row-level ones show on their row. */
+const LIST_WARNINGS: ReadonlySet<GrantWarning["code"]> = new Set([
+  "not_transitive",
+  "unsatisfiable",
+  "all_yanked",
+]);
+
+/** A grant as the text format writes it, for naming it in a warning. */
+function grantLabel(grant: Grant): string {
+  return `${grant.eco}:${grant.package}:${grant.versions}`;
+}
+
+/**
+ * The warnings above a role's rows (`data-grant-warnings`, a status region the script updates),
+ * empty and hidden when there is nothing to say, and the note on a yank budget that ran out.
+ */
+function grantWarnings(grants: readonly Grant[], check: GrantCheck): SafeHtml {
+  const items = check.warnings
+    .filter((w) => LIST_WARNINGS.has(w.code))
+    .map((w) => {
+      const grant = w.grant === undefined ? undefined : grants[w.grant];
+      const about =
+        w.grant === undefined || grant === undefined
+          ? ""
+          : markup`<strong>Grant ${w.grant + 1}</strong> (<code>${grantLabel(grant)}</code>): `;
+      return markup`<li data-warning="${w.code}">${about}${w.message}</li>`;
+    });
+  return markup`<ul class="grant-warnings" data-grant-warnings role="status"${attr("hidden", items.length === 0)}>${items}</ul>
+<p class="hint" data-grant-yank-incomplete${attr("hidden", !check.yankCheckIncomplete)}>Not every dependency was checked for yanked versions.</p>`;
+}
+
+/**
+ * The collapsed "Effective access" under the read grants: every package the grants reach, with
+ * how many of its versions are covered explicitly and through dependencies.
+ */
+function effectiveAccess(check: GrantCheck): SafeHtml {
+  const rows = check.packages.map((pkg) => {
+    const through = pkg.via.map(
+      (name, i) =>
+        markup`${i === 0 ? "" : ", "}<a href="${packageHref(pkg.eco, name)}">${name}</a>`,
+    );
+    return markup`<tr>
+<td>${ecoBadge(pkg.eco)} <a href="${packageHref(pkg.eco, pkg.name)}">${pkg.name}</a>${pkg.dependency ? markup` <span class="badge">dependency</span>` : ""}${pkg.explicit === 0 ? markup` <span class="badge">through dependencies</span>` : ""}</td>
+<td>${pkg.explicit} of ${pkg.versions}${pkg.transitive > 0 ? ` + ${pkg.transitive} through dependencies` : ""}</td>
+<td>${pkg.via.length === 0 ? "—" : through}</td>
+</tr>`;
+  });
+  const body =
+    rows.length === 0
+      ? markup`<p class="hint">These grants reach no package of this registry yet.</p>`
+      : markup`<table>
+<thead><tr><th scope="col">Package</th><th scope="col">Versions</th><th scope="col">Reached through</th></tr></thead>
+<tbody>${rows}</tbody>
+</table>`;
+  return markup`<details class="effective-access" data-effective-access>
+<summary>Effective access (${plural(check.packages.length, "package")})</summary>
+${body}
+</details>`;
+}
+
 /**
  * The grant rows of a form for the grants of one `role`. `transitive` only means something for
  * `read`, so the stylesheet hides it (`[data-transitive]`) inside a `publish` fieldset. In a
  * form that holds both lists the field names carry the role as a prefix (`read_grant_eco`),
  * which `app.js` and `grants.js` also give to the rows they add. The fieldset is named by the
  * heading `headingId` of the page or of the form. `stored` marks the grants as saved ones:
- * their rows get the summary of their versions and the migration notes.
+ * their rows get the summary of their versions and the migration notes. `check` is the analysis
+ * of the grants: `undefined` shows none, `null` leaves its slots empty (the analysis failed).
  */
 export function grantsFieldset(
   ecosystems: readonly Eco[],
@@ -232,12 +336,17 @@ export function grantsFieldset(
   role: GrantRole,
   headingId: string,
   hidden = false,
-  options: { transitiveDefault?: boolean; prefix?: string; stored?: StoredGrants } = {},
+  options: {
+    transitiveDefault?: boolean;
+    prefix?: string;
+    stored?: StoredGrants;
+    check?: GrantCheck | null;
+  } = {},
 ): SafeHtml {
   // The public grants open no dependencies unless told to (docs/api.md 6.25).
   const opens = options.transitiveDefault ?? true;
   const prefix = options.prefix ?? `${role}_`;
-  const { stored } = options;
+  const { stored, check } = options;
   const hasNotes =
     stored !== undefined &&
     grants.some(
@@ -253,13 +362,16 @@ export function grantsFieldset(
       prefix,
       opens,
       stored === undefined ? undefined : grantNote(g, role, stored, opens),
+      rowHint(check, i),
     ),
   );
+  const warnings = check === undefined || check === null ? "" : grantWarnings(grants, check);
   return markup`<fieldset class="plain" data-grants data-grant-kind="${role}" data-grant-role="${role}"${opens ? "" : markup` data-transitive-default="false"`} aria-labelledby="${headingId}"${attr("hidden", hidden)}>
 ${grantsHint(opens)}
 <div class="grants-tools"><button type="button" class="secondary small" data-grants-toggle hidden>Edit as text</button></div>
 <p class="error" role="alert" data-grants-text-error hidden></p>
 <div data-grants-rows-pane>
+${warnings}
 <div data-grant-rows>${rows}</div>
 <button type="button" class="secondary small" data-add-grant>Add grant</button>
 </div>
@@ -357,8 +469,12 @@ function roleToggles(label: string, selected: readonly Kind[], idPrefix: string)
   return toggles("roles", label, ROLE_TOGGLES, selected, { idPrefix });
 }
 
-export function grantTemplate(ecosystems: readonly Eco[], opens = true): SafeHtml {
-  return markup`<template id="grant-row">${grantRow(ecosystems, undefined, "", "", opens)}</template>`;
+export function grantTemplate(
+  ecosystems: readonly Eco[],
+  opens = true,
+  withHint = false,
+): SafeHtml {
+  return markup`<template id="grant-row">${grantRow(ecosystems, undefined, "", "", opens, undefined, withHint ? null : undefined)}</template>`;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -708,6 +824,8 @@ function grantsSection(
   credential: Credential,
   ecosystems: readonly Eco[],
   feedback: GrantsFeedback,
+  checks: CredentialPageData["checks"],
+  failed: boolean,
 ): SafeHtml {
   const { project } = credential;
   const url = apiPathV2("credentials", project);
@@ -719,11 +837,11 @@ function grantsSection(
   const shown = GRANT_ROLES.filter((role) => credential.roles.includes(role));
   const forms = shown.map((role) => {
     const form = markup`<form class="box" data-api-form="grants" data-api-method="PATCH" data-api-url="${url}" data-grants-field="${role}_grants">
-${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`, false, { stored })}${role === "read" ? readSettings(credential.include_public, credential.group_display) : ""}
+${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`, false, { stored, check: failed ? null : checks?.[role] })}${role === "read" ? readSettings(credential.include_public, credential.group_display) : ""}
 ${FORM_ERROR}
 <div class="form-actions"><button type="submit">Save ${role} grants</button></div>
 </form>
-${issueForms(role, stored)}`;
+${issueForms(role, stored)}${role === "read" && checks?.read !== undefined ? effectiveAccess(checks.read) : ""}`;
     return markup`<h3 id="${role}-grants">${grantsHeading(role)}</h3>
 ${form}
 ${inactiveGrants(role, stored, true, `inactive-${role}-grants`)}`;
@@ -737,10 +855,15 @@ ${inactiveGrants(role, stored, true, `inactive-${role}-grants`)}`;
     feedback.notice === undefined
       ? ""
       : markup`<p class="notice" role="status">${feedback.notice}</p>`;
+  const analysisNote = failed
+    ? markup`<p class="hint" data-grants-analysis-failed>What these grants match and reach could not be computed right now.</p>`
+    : checks === undefined && shown.length > 0
+      ? markup`<p class="hint"><a href="${credentialHref(project)}?tab=grants&amp;check=1" data-grants-analyse>Check what the saved grants match and reach</a></p>`
+      : "";
   return markup`<section class="section" aria-labelledby="grants">
 <h2 id="grants">Grants</h2>
 ${notice}${errorMessage(feedback.error)}
-${note}
+${note}${analysisNote}
 ${isAdminOnly(credential) ? "" : grantSyntaxHelp()}
 ${forms}
 <h3 id="roles">Roles</h3>
@@ -933,6 +1056,13 @@ export interface CredentialPageData {
   editScope?: ScopeEdit;
   /** The notice or error of an action on a migration issue (the grants tab). */
   grants?: GrantsFeedback;
+  /**
+   * The analysis of the saved grants of each role the credential holds (`grants` tab only);
+   * without it, and without {@link checksFailed}, the tab links to itself with `check=1`.
+   */
+  checks?: Partial<Record<GrantRole, GrantCheck>>;
+  /** The analysis was skipped or failed: the grants show without it, with a note. */
+  checksFailed?: boolean;
 }
 
 /** The tab bar under the heading: plain links, the current one marked. */
@@ -968,8 +1098,8 @@ export function credentialPage(ctx: PageContext, data: CredentialPageData): stri
       body = overview(credential, data.login, now);
       break;
     case "grants":
-      body = markup`${grantsSection(credential, ecosystems, data.grants ?? {})}
-${isAdminOnly(credential) ? "" : grantTemplate(ecosystems)}`;
+      body = markup`${grantsSection(credential, ecosystems, data.grants ?? {}, data.checks, data.checksFailed === true)}
+${isAdminOnly(credential) ? "" : grantTemplate(ecosystems, true, true)}`;
       break;
     case "secrets": {
       const values = data.secretValues ?? NO_SECRET_VALUES;
