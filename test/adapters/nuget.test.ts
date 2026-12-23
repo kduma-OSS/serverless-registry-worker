@@ -614,6 +614,7 @@ describe("clientConfig", () => {
       "nuget.config",
       "terminal",
       "terminal",
+      "terminal",
     ]);
     expect(snippets[2]?.body).toContain('<add key="ClearTextPassword" value="%REGISTRY_TOKEN%" />');
     expect(snippets[3]?.body).toContain('-u shop-app -p "$REGISTRY_TOKEN"');
@@ -627,6 +628,30 @@ describe("clientConfig", () => {
     for (const i of [1, 3]) expect(snippets[i]?.description).toContain("no package source mapping");
     expect(snippets[4]?.body).toBe("dotnet add package acme.sdk\n");
     expect(adapter.clientConfig(BASE, "p:x", [])).toHaveLength(4);
+  });
+
+  it("ends with a cooldown for nuget.org only, also anonymously", () => {
+    for (const withToken of ["p:x", null]) {
+      const last = adapter.clientConfig(BASE, withToken, ["Acme.Sdk"]).at(-1);
+      expect(last).toMatchObject({
+        title: "Cooldown (.NET SDK 11+)",
+        filename: "terminal",
+        language: "shell",
+        body: "dotnet nuget update source nuget.org --min-publish-age-hours 168 --configfile nuget.config\n",
+      });
+      expect(last?.group).toBeUndefined();
+      expect(last?.description).toContain("only nuget.org");
+      expect(last?.description).toContain("no minimum age");
+      expect(last?.description).toContain("not to an ordinary restore");
+      expect(last?.description).toContain("NU1020");
+    }
+  });
+
+  it("has no cooldown without packages", () => {
+    for (const withToken of ["p:x", null]) {
+      const titles = adapter.clientConfig(BASE, withToken, []).map((s) => s.title);
+      expect(titles).not.toContain("Cooldown (.NET SDK 11+)");
+    }
   });
 });
 
