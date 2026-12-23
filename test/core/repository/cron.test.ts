@@ -154,7 +154,8 @@ describe("cleanup of stale uploads to a repository", () => {
     expect(first.staleUploads).toBe(uploads - 2 + 1);
     expect((await cleanup(env, NOW)).staleUploads).toBe(2);
     expect(await keysOf(env.R2_BUCKET, "_staging/")).toEqual([]);
-  });
+    // Hundreds of R2 operations: a loaded machine needs more than the default of 5 seconds.
+  }, 30_000);
 
   it("collects from what a crashed first publish left once the repository exists", async () => {
     await publish(env.R2_BUCKET, "1.0", uploadId("A", 48), [ROOT_0]);
