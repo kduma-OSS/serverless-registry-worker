@@ -15,6 +15,7 @@ import type {
   NativeRoute,
   PublishInit,
 } from "../../src/adapters/types";
+import { isDevVersion, parseDevVersion } from "../../src/core/devbuild";
 import { ValidationError } from "../../src/core/errors";
 import fixture from "../fixtures/generic/meta.json";
 
@@ -589,7 +590,8 @@ describe("route", () => {
 
   it("rejects invalid query parameters", () => {
     rejects(() => get("/generic/acme-tool?include=all"));
-    rejects(() => get("/generic/acme-tool/latest?channel=beta"));
+    rejects(() => get("/generic/acme-tool/latest?channel=Beta"));
+    rejects(() => get("/generic/acme-tool/latest?channel=stable"));
     rejects(() => get("/generic/acme-tool?label=nocolon"));
     rejects(() => get("/generic/acme-tool/1.0.0?label=Bad:x"));
     rejects(() => get("/generic/acme-tool/latest?version=not-a-range"));
@@ -740,6 +742,180 @@ describe("public access", () => {
     expect(adapter.rebaseIndex?.([], PUBLIC, "k")).toEqual([]);
     expect(adapter.rebaseIndex?.({ versions: { "1.0.0": {} } }, PUBLIC, "k")).toEqual({
       versions: { "1.0.0": {} },
+    });
+  });
+});
+
+// One package with releases, an ordinary prerelease and dev builds of two channels. The newest
+// build of `main` has the highest base, so it is also the highest version of the package.
+const DEV_MAIN_OLD = "1.4.3-alpha.0.main.100.gaaaaaaa";
+const DEV_MAIN_MID = "1.4.3-alpha.0.main.200.gbbbbbbb";
+const DEV_MAIN_NEW = "2.0.0-alpha.0.main.50.gddddddd";
+const DEV_PR = "1.4.3-alpha.0.pr-7.150.gccccccc";
+const ORDINARY_VERSIONS = ["1.4.1", "1.4.2", "1.4.3-alpha.1"];
+const DEV_VERSIONS = [DEV_MAIN_OLD, DEV_MAIN_MID, DEV_MAIN_NEW, DEV_PR];
+const noDevBuilds = (_name: string, version: string): boolean => !isDevVersion(version);
+const onlyDevMain = (_name: string, version: string): boolean =>
+  parseDevVersion(version)?.channel === "main";
+
+describe("dev builds", () => {
+  const lib = (): ManifestFile[] => [file("a-linux.so", linux)];
+  const ordinary = (): Manifest[] => ORDINARY_VERSIONS.map((v) => manifest(v, lib()));
+  const devBuild = (version: string, yanked = false): Manifest => {
+    const parts = parseDevVersion(version);
+    return {
+      ...manifest(version, lib(), yanked),
+      build: {
+        channel: parts?.channel ?? "",
+        sha: (parts?.sha ?? "").padEnd(40, "0"),
+        number: parts?.number ?? "",
+        ref: "refs/heads/main",
+        repository: "acme/plugin-foo",
+        runId: "42",
+        runAttempt: "2",
+        event: "push",
+        verified: true,
+      },
+    };
+  };
+  const dev = (): Manifest[] => DEV_VERSIONS.map((v) => devBuild(v));
+  const feedOf = (manifests: Manifest[]): StoredFeed =>
+    JSON.parse(
+      adapter.buildIndex(NAME, manifests, { publicUrl: BASE })[0]?.body ?? "",
+    ) as StoredFeed;
+  const read = (
+    feed: StoredFeed,
+    selector: IndexSelector = {},
+    allowed: (name: string, version: string) => boolean = everything,
+  ) =>
+    adapter.filterIndex(feed, allowed, {
+      kind: "index",
+      key: genericIndexKey(NAME),
+      name: NAME,
+      selector,
+    }) as { latest?: string | null; version?: string; versions?: Record<string, unknown> };
+  const mixed = (): StoredFeed => feedOf([...ordinary(), ...dev()]);
+
+  it("keeps dev builds out of latest and lists them with their build", () => {
+    const doc = read(mixed());
+    expect(doc.latest).toBe("1.4.2");
+    expect(Object.keys(doc.versions ?? {}).sort()).toEqual(
+      [...ORDINARY_VERSIONS, ...DEV_VERSIONS].sort(),
+    );
+    expect(doc.versions?.[DEV_PR]).toMatchObject({
+      build: {
+        channel: "pr-7",
+        sha: "ccccccc".padEnd(40, "0"),
+        number: "150",
+        ref: "refs/heads/main",
+        repository: "acme/plugin-foo",
+        runId: "42",
+        verified: true,
+      },
+    });
+    expect(doc.versions?.["1.4.2"]).not.toHaveProperty("build");
+    expect(read(mixed(), { latest: true }).version).toBe("1.4.2");
+    expect(read(mixed(), { latest: true, prerelease: true }).version).toBe("1.4.3-alpha.1");
+    expect(read(mixed(), { version: DEV_PR })).toMatchObject({
+      version: DEV_PR,
+      build: { channel: "pr-7" },
+    });
+  });
+
+  it("selects the newest build of a dev channel", () => {
+    expect(read(mixed(), { latest: true, channel: "main" })).toMatchObject({
+      version: DEV_MAIN_NEW,
+      build: { channel: "main", number: "50" },
+    });
+    expect(read(mixed(), { latest: true, channel: "pr-7" }).version).toBe(DEV_PR);
+    rejects(() => read(mixed(), { latest: true, channel: "nightly" }), "not_found");
+    rejects(() => read(mixed(), { latest: true, channel: "main" }, noDevBuilds), "not_found");
+    rejects(() => read(mixed(), { latest: true, channel: "pr-7" }, onlyDevMain), "not_found");
+  });
+
+  it("falls back to the previous build when the newest is yanked", () => {
+    const feed = feedOf([
+      ...ordinary(),
+      devBuild(DEV_MAIN_OLD),
+      devBuild(DEV_MAIN_MID),
+      devBuild(DEV_MAIN_NEW, true),
+    ]);
+    expect(read(feed, { latest: true, channel: "main" }).version).toBe(DEV_MAIN_MID);
+    expect(read(feed).latest).toBe("1.4.2");
+  });
+
+  it("serves a reader without dev grants what the feed is without dev builds", () => {
+    const selectors: IndexSelector[] = [
+      {},
+      { includeYanked: true },
+      { latest: true },
+      { latest: true, prerelease: true },
+      { range: ">=1.4.0-0" },
+      { latest: true, range: "^1.4", prerelease: true },
+    ];
+    for (const selector of selectors) {
+      expect(JSON.stringify(read(mixed(), selector, noDevBuilds))).toBe(
+        JSON.stringify(read(feedOf(ordinary()), selector)),
+      );
+    }
+  });
+
+  it("has no latest for a reader of one dev channel", () => {
+    const doc = read(mixed(), {}, onlyDevMain);
+    expect(doc.latest).toBeNull();
+    expect(Object.keys(doc.versions ?? {})).toEqual([DEV_MAIN_NEW, DEV_MAIN_MID, DEV_MAIN_OLD]);
+    rejects(() => read(mixed(), { latest: true }, onlyDevMain), "not_found");
+    rejects(() => read(mixed(), { latest: true, prerelease: true }, onlyDevMain), "not_found");
+    expect(read(mixed(), { latest: true, channel: "main" }, onlyDevMain).version).toBe(
+      DEV_MAIN_NEW,
+    );
+  });
+
+  it("never matches a dev build with a version range", () => {
+    const range = ">=1.4.3-alpha.0";
+    expect(Object.keys(read(mixed(), { range }).versions ?? {})).toEqual(["1.4.3-alpha.1"]);
+    expect(read(mixed(), { range }).latest).toBe("1.4.3-alpha.1");
+    expect(read(mixed(), { latest: true, range: ">=1.4.2", prerelease: true }).version).toBe(
+      "1.4.3-alpha.1",
+    );
+    rejects(() => read(mixed(), { latest: true, range: ">=2.0.0-alpha.0" }), "not_found");
+  });
+
+  it("routes a dev channel for latest and its download", () => {
+    expect(get("/generic/acme-tool/latest?channel=main")).toMatchObject({
+      kind: "index",
+      selector: { latest: true, channel: "main" },
+    });
+    expect(
+      get("/generic/acme-tool/latest/-/download?channel=pr-7&label=kind:library"),
+    ).toMatchObject({
+      kind: "archive",
+      version: "latest",
+      selector: { latest: true, channel: "pr-7", labels: [["kind", "library"]] },
+      resolve: { kind: "index", selector: { latest: true, channel: "pr-7" } },
+    });
+    expect(get("/generic/acme-tool/latest?channel=main&channel=main")).toMatchObject({
+      selector: { channel: "main" },
+    });
+    rejects(() => get("/generic/acme-tool/latest?channel=main&channel=pr-7"));
+    rejects(() => get("/generic/acme-tool/latest?channel=main&channel=prerelease"));
+    rejects(() => get("/generic/acme-tool/latest?channel=main&version=%5E1"));
+    rejects(() => get("/generic/acme-tool/latest?channel=dev"));
+    rejects(() => get("/generic/acme-tool/latest?channel=Main"));
+  });
+
+  it("lists a package with only dev builds without a latest", async () => {
+    const ctx = (allowed: ListingContext["allowed"]): ListingContext => ({
+      publicUrl: BASE,
+      route: { kind: "listing" },
+      allowed,
+      readIndex: () => Promise.resolve(mixed()),
+    });
+    expect(await adapter.buildListing?.([NAME], ctx(everything))).toEqual({
+      packages: [{ name: NAME, latest: "1.4.2" }],
+    });
+    expect(await adapter.buildListing?.([NAME], ctx(onlyDevMain))).toEqual({
+      packages: [{ name: NAME, latest: null }],
     });
   });
 });

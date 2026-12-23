@@ -5,6 +5,7 @@
  * (yanked included); grants, labels, `latest` and yanked versions are applied when serving.
  */
 
+import { isDevVersion, isValidChannel, newestDevBuilds } from "../../core/devbuild";
 import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
 import {
@@ -169,6 +170,34 @@ export interface FeedVersion {
   yanked: boolean;
   meta: Json;
   files: FeedFile[];
+  /** Only on a dev build: where it was built (docs/api.md 8.2). */
+  build?: FeedBuild;
+}
+
+/** The provenance of a dev build as the feed shows it. */
+export interface FeedBuild {
+  channel: string;
+  sha: string;
+  number: string;
+  ref?: string;
+  repository?: string;
+  runId?: string;
+  verified: boolean;
+}
+
+/** The feed's copy of `manifest.build`, which the kernel writes; `undefined` without one. */
+function feedBuild(m: Manifest): FeedBuild | undefined {
+  const { build } = m;
+  if (build === undefined) return undefined;
+  return {
+    channel: build.channel,
+    sha: build.sha,
+    number: build.number,
+    ...(build.ref === undefined ? {} : { ref: build.ref }),
+    ...(build.repository === undefined ? {} : { repository: build.repository }),
+    ...(build.runId === undefined ? {} : { runId: build.runId }),
+    verified: build.verified,
+  };
 }
 
 /** The stored index: `{ name, versions }`, highest version first. */
@@ -178,6 +207,7 @@ export interface StoredFeed {
 }
 
 function feedVersion(m: Manifest, publicUrl: string): FeedVersion {
+  const build = feedBuild(m);
   return {
     published: m.published,
     yanked: m.yanked,
@@ -189,6 +219,7 @@ function feedVersion(m: Manifest, publicUrl: string): FeedVersion {
       labels: { ...(f.labels ?? {}) },
       url: fileUrl(publicUrl, m.name, m.version, f.name),
     })),
+    ...(build === undefined ? {} : { build }),
   };
 }
 
@@ -270,12 +301,14 @@ function releaseOf(version: string): string {
  * Whether a version qualifies for `latest`. Without a range: stable versions, prereleases too
  * with `prerelease`. With a range: the versions satisfying it, a prerelease only when the range
  * pins one of the same `major.minor.patch` (the npm rule of `satisfies`); with `prerelease`,
- * also every prerelease whose release version satisfies it (`2.0.0-beta.1` for `^2`).
+ * also every prerelease whose release version satisfies it (`2.0.0-beta.1` for `^2`). A dev
+ * build never qualifies: only its own channel ({@link latestOf}) or its exact version selects it.
  */
 function qualifies(
   version: string,
   selector: Pick<IndexSelector, "prerelease" | "range">,
 ): boolean {
+  if (isDevVersion(version)) return false;
   const { prerelease = false, range } = selector;
   if (range === undefined) return prerelease || !isPrerelease(version);
   if (satisfies(version, range, "npm")) return true;
@@ -284,12 +317,17 @@ function qualifies(
 
 /**
  * The highest non-yanked version that {@link qualifies}: stable only unless `prerelease`,
- * within `range` when given; `null` when none.
+ * within `range` when given; `null` when none. With a dev `channel`: the newest non-yanked dev
+ * build of that channel, in the order of the builds.
  */
 function latestOf(
   versions: readonly [string, FeedVersion][],
-  selector: Pick<IndexSelector, "prerelease" | "range"> = {},
+  selector: Pick<IndexSelector, "prerelease" | "range" | "channel"> = {},
 ): string | null {
+  if (selector.channel !== undefined) {
+    const live = versions.filter(([, entry]) => !entry.yanked).map(([v]) => v);
+    return newestDevBuilds(live).get(selector.channel) ?? null;
+  }
   const found = versions.find(([v, entry]) => !entry.yanked && qualifies(v, selector));
   return found?.[0] ?? null;
 }
@@ -299,7 +337,8 @@ function withLabels(entry: FeedVersion, labels: readonly [string, string][]): Fe
   const files = entry.files
     .map((f) => ({ ...f, labels: isRecord(f.labels) ? f.labels : {} }))
     .filter((f) => labels.every(([key, value]) => f.labels[key] === value));
-  return { published: entry.published, yanked: entry.yanked, meta, files };
+  const build = isRecord(entry.build) ? { build: entry.build } : {};
+  return { published: entry.published, yanked: entry.yanked, meta, files, ...build };
 }
 
 function filterIndex(
@@ -338,7 +377,7 @@ function filterIndex(
     versions: Object.fromEntries(
       versions
         .filter(([, entry]) => selector.includeYanked || !entry.yanked)
-        .filter(([v]) => range === undefined || satisfies(v, range, "npm"))
+        .filter(([v]) => range === undefined || (!isDevVersion(v) && satisfies(v, range, "npm")))
         .map(([v, entry]) => [v, withLabels(entry, labels)]),
     ),
   };
@@ -357,8 +396,18 @@ function parseQuery(url: URL): IndexSelector {
     selector.includeYanked = true;
   }
   for (const channel of params.getAll("channel")) {
-    if (channel !== "prerelease") invalid("`channel` must be `prerelease`.");
-    selector.prerelease = true;
+    if (channel === "prerelease") {
+      selector.prerelease = true;
+    } else if (!isValidChannel(channel)) {
+      invalid("`channel` must be `prerelease` or the name of a dev channel.");
+    } else if (selector.channel !== undefined && selector.channel !== channel) {
+      invalid("`channel` names one dev channel.");
+    } else {
+      selector.channel = channel;
+    }
+  }
+  if (selector.channel !== undefined && selector.prerelease) {
+    invalid("`channel` is either `prerelease` or one dev channel.");
   }
   const labels: [string, string][] = [];
   for (const label of params.getAll("label")) {
@@ -372,6 +421,9 @@ function parseQuery(url: URL): IndexSelector {
   if (labels.length > 0) selector.labels = labels;
   const ranges = params.getAll("version");
   if (ranges.length > 0) {
+    if (selector.channel !== undefined) {
+      invalid("`version` cannot be combined with a dev channel.");
+    }
     const range = ranges[0] ?? "";
     if (ranges.length > 1 || range.trim() === "" || !isValidRange(range, "npm")) {
       invalid("`version` must be a single npm version range (e.g. `^1.2`).");
@@ -398,18 +450,18 @@ const PREFIX = "/generic/";
  */
 function downloadRoute(url: URL, name: string, version: string): ArchiveRoute | null {
   if (version === "latest") {
-    const { prerelease, labels, range } = parseQuery(url);
+    const { prerelease, labels, range, channel } = parseQuery(url);
     return {
       kind: "archive",
       name,
       version,
       file: null,
-      selector: { latest: true, prerelease, labels, range },
+      selector: { latest: true, prerelease, labels, range, channel },
       resolve: {
         kind: "index",
         key: genericIndexKey(name),
         name,
-        selector: { latest: true, prerelease, range },
+        selector: { latest: true, prerelease, range, channel },
       },
     };
   }
@@ -447,8 +499,13 @@ function route(req: Request, url: URL): NativeRoute | null {
     return { kind: "index", key, name, selector: { includeYanked, labels, range } };
   }
   if (version === "latest") {
-    const { prerelease, labels, range } = parseQuery(url);
-    return { kind: "index", key, name, selector: { latest: true, prerelease, labels, range } };
+    const { prerelease, labels, range, channel } = parseQuery(url);
+    return {
+      kind: "index",
+      key,
+      name,
+      selector: { latest: true, prerelease, labels, range, channel },
+    };
   }
   if (!validateGenericVersion(version)) return null;
   const { includeYanked, labels } = parseQuery(url);

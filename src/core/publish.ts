@@ -8,17 +8,28 @@
 import { getAdapter } from "../adapters/index";
 import type {
   Adapter,
+  DevPublish,
   DigestAlgorithm,
   Eco,
   Manifest,
+  ManifestBuild,
   ManifestFile,
   PublishInit,
 } from "../adapters/types";
 import { isEco } from "../adapters/types";
 import type { Env } from "../env";
+import { removeVersions } from "./admin";
 import { requireRole, type Identity } from "./auth";
-import { appendWindowHours, maxUploadBytes, presignConfig } from "./config";
+import { appendWindowHours, devRetentionDays, maxUploadBytes, presignConfig } from "./config";
+import {
+  channelFromRef,
+  expiredDevBuilds,
+  isValidChannel,
+  parseDevVersion,
+  type DevVersion,
+} from "./devbuild";
 import { ValidationError } from "./errors";
+import { devBuildOf } from "./grantVersions";
 import { foldCase, isAllowed } from "./grants";
 import { ownsManifest } from "./identity";
 import { presignPut, sha256HexToBase64 } from "./presign";
@@ -28,6 +39,7 @@ import {
   encodePackageName,
   headStaged,
   isManifest,
+  listVersionNames,
   mayShareKeys,
   manifestExists,
   manifestKey,
@@ -45,7 +57,7 @@ import {
   type StagingMeta,
   type StagingResult,
 } from "./storage";
-import { settlePackage, writeRepairMarker } from "./settle";
+import { deleteRepairMarker, settlePackage, writeRepairMarker } from "./settle";
 import { rfc3339 } from "./time";
 
 export type PublishEnv = Pick<
@@ -55,6 +67,7 @@ export type PublishEnv = Pick<
   | "ECOSYSTEMS"
   | "MAX_UPLOAD_BYTES"
   | "APPEND_WINDOW_HOURS"
+  | "DEV_RETENTION_DAYS"
   | "S3_ENDPOINT"
   | "S3_ACCESS_KEY_ID"
   | "S3_SECRET_ACCESS_KEY"
@@ -169,9 +182,152 @@ export function validateFiles(value: unknown, maxBytes: number, eco?: Eco): Mani
   });
 }
 
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+const REPOSITORY_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const RUN_NUMBER_RE = /^\d{1,20}$/;
+const MAX_REF_LENGTH = 255;
+const MAX_REPOSITORY_LENGTH = 140;
+
+/**
+ * Validates the `dev` field of an `init` body (docs/api.md 6.4.2) on its own: the shapes and
+ * lengths of its fields. Whether it fits the version is {@link checkDevBuild}'s business.
+ */
+export function parseDevField(value: unknown): DevPublish {
+  if (!isRecord(value)) invalid("`dev` must be an object.");
+  const { channel, sha, ref, repository, runId, runAttempt } = value;
+  if (typeof channel !== "string" || !isValidChannel(channel)) {
+    invalid("`dev.channel` must be a dev channel name.");
+  }
+  if (typeof sha !== "string" || !COMMIT_SHA_RE.test(sha)) {
+    invalid("`dev.sha` must be 40 lower-case hexadecimal characters.");
+  }
+  const ok = (v: unknown, test: (text: string) => boolean): v is string | undefined =>
+    v === undefined || (typeof v === "string" && test(v));
+  // No control characters or blanks: a ref is shown in the panel and in logs of clients.
+  if (!ok(ref, (t) => t.length <= MAX_REF_LENGTH && /^refs\/[\x21-\x7e]+$/.test(t))) {
+    invalid(`\`dev.ref\` must start with \`refs/\` and be at most ${MAX_REF_LENGTH} characters.`);
+  }
+  if (!ok(repository, (t) => t.length <= MAX_REPOSITORY_LENGTH && REPOSITORY_RE.test(t))) {
+    invalid(
+      `\`dev.repository\` must be \`owner/repo\` of at most ${MAX_REPOSITORY_LENGTH} characters.`,
+    );
+  }
+  if (!ok(runId, (t) => RUN_NUMBER_RE.test(t))) {
+    invalid("`dev.runId` must be a decimal number of at most 20 digits.");
+  }
+  if (!ok(runAttempt, (t) => RUN_NUMBER_RE.test(t))) {
+    invalid("`dev.runAttempt` must be a decimal number of at most 20 digits.");
+  }
+  return {
+    channel,
+    sha,
+    ...(ref === undefined ? {} : { ref }),
+    ...(repository === undefined ? {} : { repository }),
+    ...(runId === undefined ? {} : { runId }),
+    ...(runAttempt === undefined ? {} : { runAttempt }),
+  };
+}
+
+/**
+ * The rules tying a declaration to dev builds (docs/api.md 6.4.2); returns the parts of the dev
+ * build version, or `null` for any other version. With `dev` the version must be a dev build of
+ * that channel and commit and nothing is appended; without it the version must not be a dev
+ * build (as sent or in its stored form), so a dev build is never published, or appended to, as an
+ * ordinary version.
+ */
+export function checkDevBuild(
+  adapter: Pick<Adapter, "eco" | "validateVersion" | "storedVersion">,
+  input: Pick<PublishInit, "version" | "dev" | "append">,
+): DevVersion | null {
+  const { dev } = input;
+  if (dev === undefined) {
+    if (devBuildOf(input.version, adapter) !== null) {
+      invalid(
+        "This version format (`<base>-alpha.0.<channel>.<number>.g<sha>`) is reserved for dev " +
+          `builds; publish one with \`sreg ${adapter.eco} publish --dev\`.`,
+      );
+    }
+    return null;
+  }
+  if (input.append) invalid("Files cannot be appended to a dev build.");
+  const version = parseDevVersion(input.version);
+  if (version === null) {
+    invalid(
+      "`dev` needs a dev build version: `<base>-alpha.0.<channel>.<number>.g<sha>`, lower case.",
+    );
+  }
+  if (version.channel !== dev.channel) {
+    invalid(`\`dev.channel\` is not the channel of the version (\`${version.channel}\`).`);
+  }
+  if (!dev.sha.startsWith(version.sha)) {
+    invalid(`\`dev.sha\` does not start with the commit of the version (\`${version.sha}\`).`);
+  }
+  return version;
+}
+
+function forbiddenDev(message: string): never {
+  throw new ValidationError("forbidden", message);
+}
+
+/**
+ * Checks a dev build against the caller and returns its provenance. For a GitHub Actions OIDC
+ * credential the channel must be the one of the token's `ref` and the commit the token's `sha`
+ * (`403 forbidden` otherwise, also when a claim is missing): a pull request's workflow cannot
+ * publish into the channel of a branch. Its provenance is the claims, `verified`, and what the
+ * client sent besides the channel and the commit is ignored. For any other credential the
+ * provenance is what the client sent, not `verified`.
+ */
+export async function resolveBuild(
+  identity: Pick<Identity, "github">,
+  dev: DevPublish,
+  version: DevVersion,
+): Promise<ManifestBuild> {
+  const run = identity.github;
+  if (run === undefined) {
+    return {
+      channel: dev.channel,
+      sha: dev.sha,
+      number: version.number,
+      ...(dev.ref === undefined ? {} : { ref: dev.ref }),
+      ...(dev.repository === undefined ? {} : { repository: dev.repository }),
+      ...(dev.runId === undefined ? {} : { runId: dev.runId }),
+      ...(dev.runAttempt === undefined ? {} : { runAttempt: dev.runAttempt }),
+      verified: false,
+    };
+  }
+  if (run.ref === undefined || run.sha === undefined) {
+    forbiddenDev("This GitHub token has no `ref` or `sha` claim, so it cannot publish dev builds.");
+  }
+  const channel = await channelFromRef(run.ref);
+  if (channel === null) {
+    forbiddenDev(
+      "The `ref` of this GitHub token is neither a branch nor a pull request; no dev channel belongs to it.",
+    );
+  }
+  if (channel !== dev.channel) {
+    forbiddenDev(
+      `The \`ref\` of this GitHub token publishes dev builds of channel \`${channel}\`, not \`${dev.channel}\`.`,
+    );
+  }
+  if (run.sha !== dev.sha) {
+    forbiddenDev("`dev.sha` is not the commit (`sha`) of this GitHub token.");
+  }
+  return {
+    channel,
+    sha: run.sha,
+    number: version.number,
+    ref: run.ref,
+    repository: run.repository,
+    ...(run.runId === undefined ? {} : { runId: run.runId }),
+    ...(run.runAttempt === undefined ? {} : { runAttempt: run.runAttempt }),
+    ...(run.event === undefined ? {} : { event: run.event }),
+    verified: true,
+  };
+}
+
 /** Validates the kernel-level fields of an `init` body (docs/api.md 6.4). */
 export function parseInitBody(body: Record<string, unknown>, maxBytes: number): PublishInit {
-  const { eco, name, version, files, manifest, tag, append } = body;
+  const { eco, name, version, files, manifest, tag, append, dev } = body;
   if (!isEco(eco)) invalid("`eco` must name a supported ecosystem.");
   if (typeof name !== "string" || name === "") invalid("`name` must be a non-empty string.");
   if (typeof version !== "string" || version === "") {
@@ -182,6 +338,7 @@ export function parseInitBody(body: Record<string, unknown>, maxBytes: number): 
   if (!isRecord(manifest)) invalid("`manifest` must be an object.");
   if (tag !== undefined && typeof tag !== "string") invalid("`tag` must be a string.");
   if (append !== undefined && typeof append !== "boolean") invalid("`append` must be a boolean.");
+  const checkedDev = dev === undefined ? undefined : parseDevField(dev);
   return {
     eco,
     name,
@@ -190,6 +347,7 @@ export function parseInitBody(body: Record<string, unknown>, maxBytes: number): 
     manifest,
     ...(tag === undefined ? {} : { tag }),
     ...(append === true ? { append: true } : {}),
+    ...(checkedDev === undefined ? {} : { dev: checkedDev }),
   };
 }
 
@@ -199,13 +357,27 @@ function adapterFor(env: Pick<Env, "ECOSYSTEMS">, eco: Eco): Adapter {
   return adapter;
 }
 
-/** The adapter's validation of the declaration, plus the version rules of the kernel. */
-function parseWithAdapter(adapter: Adapter, input: PublishInit): Manifest {
+/**
+ * The adapter's validation of the declaration, plus the version rules of the kernel. The
+ * ecosystem's validator comes before the dev build rules, so a dev build of an ecosystem that
+ * cannot have one is an invalid version like any other. Also returns the parts of the version
+ * when the declaration is a dev build.
+ */
+function parseWithAdapter(
+  adapter: Adapter,
+  input: PublishInit,
+): { parsed: Manifest; devVersion: DevVersion | null } {
   if (input.append && !adapter.supportsAppend) {
     invalid(`Files cannot be appended to ${adapter.eco} versions.`);
   }
   if (!adapter.validateVersion(input.version)) invalid(`Invalid ${adapter.eco} version.`);
-  return adapter.parseManifest(input);
+  const devVersion = checkDevBuild(adapter, input);
+  const parsed = adapter.parseManifest(input);
+  // The stored form (NuGet normalises) must name the same build the `dev` field was checked for.
+  if (devVersion !== null && parsed.version !== input.version) {
+    invalid("A dev build version must be sent in its stored form.");
+  }
+  return { parsed, devVersion };
 }
 
 function requireGrant(
@@ -318,8 +490,12 @@ export async function init(
   requireRole(identity, "publish");
   const input = parseInitBody(body, maxUploadBytes(env));
   const adapter = adapterFor(env, input.eco);
-  const parsed = parseWithAdapter(adapter, input);
+  const { parsed, devVersion } = parseWithAdapter(adapter, input);
   requireGrant(identity, adapter, parsed);
+  const build =
+    input.dev === undefined || devVersion === null
+      ? undefined
+      : await resolveBuild(identity, input.dev, devVersion);
   await checkKeysUnshared(env, parsed);
   if (input.append) await checkAppend(env, parsed, now);
   else if (await manifestExists(env, parsed.eco, parsed.name, parsed.version)) {
@@ -355,6 +531,7 @@ export async function init(
     ...(adapter.digests !== undefined && adapter.digests.length > 0
       ? { digests: [...adapter.digests] }
       : {}),
+    ...(input.dev === undefined || build === undefined ? {} : { dev: input.dev, build }),
     publishedBy: identity.project,
     createdAt: rfc3339(now),
     expires: rfc3339(expires),
@@ -484,22 +661,99 @@ async function revertAppend(env: PublishEnv, m: Manifest, files: readonly Manife
   );
 }
 
+/** What the retention of dev builds did before the rebuild of a commit. */
+interface Expired {
+  /** Whether versions were deleted, or may have been (a failure, an earlier attempt). */
+  removed: boolean;
+  /** The index file keys of the deleted versions. */
+  indexKeys: string[];
+  /** The repair marker that precedes the deletes, to drop once the rebuild succeeded. */
+  markerKey?: string | undefined;
+}
+
+const NOTHING_EXPIRED: Expired = { removed: false, indexKeys: [] };
+
+/**
+ * The retention of dev builds (see "Dev builds" in docs/spec.md), run by the commit of a dev
+ * build before its rebuild: deletes the dev builds of the package, of every dev channel, that
+ * {@link expiredDevBuilds} names at `now`, never the version committed. Only the manifests of
+ * the dev builds are read. It is a system action: no `delete` grant is consulted.
+ *
+ * Never throws, since the version is stored and its publication must not depend on old builds:
+ * - a failure to list or read the builds deletes nothing and is dropped; the next commit of a
+ *   dev build of the package selects again;
+ * - a failure while deleting may have removed some builds. `removeVersions` wrote a repair
+ *   marker before the first delete (and tries to leave a fresh one), and `removed` makes the
+ *   rebuild of this commit cover whatever is gone. What is left expires at a later commit.
+ * Nothing is logged: the builds are found again, and the marker records the package.
+ *
+ * `resumed` is a commit finished by a retry: the attempt before it may have deleted builds and
+ * failed in its rebuild, so the result says `removed` even when nothing is left to delete, and
+ * the retry clears their entries of the dependency graph without waiting for the repair.
+ */
+async function expireDevBuilds(
+  env: PublishEnv,
+  adapter: Adapter,
+  manifest: Manifest,
+  publicUrl: string,
+  now: Date,
+  resumed: boolean,
+): Promise<Expired> {
+  const days = devRetentionDays(env);
+  if (days === 0 || parseDevVersion(manifest.version) === null) return NOTHING_EXPIRED;
+  const nothing: Expired = resumed ? { removed: true, indexKeys: [] } : NOTHING_EXPIRED;
+  const { eco, name } = manifest;
+  let victims: Manifest[];
+  try {
+    const others = (await listVersionNames(env, eco, name)).filter(
+      (version) => version !== manifest.version && parseDevVersion(version) !== null,
+    );
+    if (others.length === 0) return nothing;
+    const read = await Promise.all(others.map((version) => readManifest(env, eco, name, version)));
+    // The prefix may hold another package's versions (`@a/b__c`, `@a__b/c`): those are not ours.
+    const builds = read.filter((m): m is Manifest => m !== null && ownsManifest(adapter, name, m));
+    // The committed build takes part, so that an older build of its channel is not the newest.
+    const expired = new Set(expiredDevBuilds([manifest, ...builds], now, days));
+    victims = builds.filter((m) => expired.has(m.version));
+  } catch {
+    return nothing;
+  }
+  if (victims.length === 0) return nothing;
+  try {
+    const removed = await removeVersions(env, adapter, name, victims, publicUrl, now);
+    return { removed: true, indexKeys: removed.indexKeys, markerKey: removed.markerKey };
+  } catch {
+    return {
+      removed: true,
+      indexKeys: victims.flatMap((m) => indexKeysOf(adapter, m, publicUrl)),
+    };
+  }
+}
+
+/**
+ * The rebuild of a commit. With `expired.removed` it also covers the dev builds the retention
+ * deleted: the whole package's entries of the dependency graph are replaced instead of the
+ * committed version's alone, and the marker that preceded the deletes is dropped afterwards.
+ */
 async function settleCommitted(
   env: PublishEnv,
   adapter: Adapter,
   manifest: Manifest,
   publicUrl: string,
   now: Date,
+  expired: Expired = NOTHING_EXPIRED,
 ): Promise<void> {
   await settlePackage(env, adapter, manifest.name, { publicUrl }, now, {
     target: { version: manifest.version },
-    deps: "target",
+    deps: expired.removed ? "all" : "target",
     touch: true,
-    indexKeys: indexKeysOf(adapter, manifest, publicUrl),
+    indexKeys: [...indexKeysOf(adapter, manifest, publicUrl), ...expired.indexKeys],
     // The manifest is written: a failed rebuild must always leave a marker, because a refused
     // retry (4xx) is not repeated by the CLI and the repair is then the only recovery.
     marker: "always",
   });
+  const { markerKey } = expired;
+  if (markerKey !== undefined) await tryWrite(() => deleteRepairMarker(env, markerKey));
 }
 
 function indexKeysOf(adapter: Adapter, manifest: Manifest, publicUrl: string): string[] {
@@ -598,7 +852,10 @@ async function finishCommit(
     }
   }
   if (manifest !== null) {
-    await settleCommitted(env, adapter, manifest, publicUrl, now);
+    // Before the rebuild, so that one rebuild covers the new version and the expired builds;
+    // here rather than in `commit`, so that a resumed commit finishes an interrupted retention.
+    const expired = await expireDevBuilds(env, adapter, manifest, publicUrl, now, mode.fillOnly);
+    await settleCommitted(env, adapter, manifest, publicUrl, now, expired);
   } else {
     await settlePackage(env, adapter, where.name, { publicUrl }, now, {
       target: { version: where.version },
@@ -675,7 +932,7 @@ export async function commit(
   const adapter = getAdapter(env, meta.eco);
   if (adapter === null) throw unknown();
 
-  const parsed = parseWithAdapter(adapter, {
+  const { parsed, devVersion } = parseWithAdapter(adapter, {
     eco: meta.eco,
     name: meta.name,
     version: meta.version,
@@ -683,8 +940,29 @@ export async function commit(
     manifest: meta.manifest,
     ...(meta.tag === undefined ? {} : { tag: meta.tag }),
     ...(meta.append ? { append: true } : {}),
+    // Checked again as a body would be: the stored declaration is not trusted more than one.
+    ...(meta.dev === undefined ? {} : { dev: parseDevField(meta.dev) }),
   });
   requireGrant(identity, adapter, parsed);
+  // The caller of `commit` is held to the same channel rule as the caller of `init`. What goes
+  // into the manifest is the provenance resolved at `init`, when the files were declared: a
+  // `commit` by another secret of the credential neither gains nor loses `verified`.
+  let build: ManifestBuild | undefined;
+  if (meta.dev !== undefined && devVersion !== null) {
+    await resolveBuild(identity, meta.dev, devVersion);
+    build = meta.build;
+    if (
+      build === undefined ||
+      build.channel !== meta.dev.channel ||
+      build.sha !== meta.dev.sha ||
+      build.number !== devVersion.number
+    ) {
+      throw new ValidationError(
+        "internal_error",
+        "The stored declaration of this upload is damaged.",
+      );
+    }
+  }
   const existing = meta.append ? await checkAppend(env, parsed, now) : null;
   if (!meta.append && (await manifestExists(env, parsed.eco, parsed.name, parsed.version))) {
     throw new ValidationError("version_exists");
@@ -695,12 +973,15 @@ export async function commit(
   let manifest: Manifest | null = null;
   let computed = new Map<string, StagedDigests>();
   if (existing === null) {
-    const fresh = {
+    const fresh: Manifest = {
       ...parsed,
       published: rfc3339(now),
       publishedBy: identity.project,
       yanked: false,
     };
+    // The kernel owns `build`: whatever an adapter may have left there does not survive.
+    delete fresh.build;
+    if (build !== undefined) fresh.build = build;
     // `init` checked this too, but another package may have taken the shared keys since (or
     // the upload outlived the check). Like the check at `init`, it refuses the name as soon as
     // any manifest under the prefix belongs to another package.

@@ -117,6 +117,46 @@ export interface Manifest {
    * most ecosystems.
    */
   meta?: Record<string, unknown>;
+  /**
+   * Only on a dev build (`src/core/devbuild.ts`): where it was built. The kernel owns this
+   * field: it sets it at `commit` from the `dev` field of `init` and, for a GitHub Actions OIDC
+   * credential, from the token's claims. Adapters must not write it and must not decide by it
+   * (the version text alone says what a dev build is); the generic feed copies it for display.
+   */
+  build?: ManifestBuild;
+}
+
+/** The provenance of a dev build (docs/api.md 6.4.2). */
+export interface ManifestBuild {
+  /** The dev channel of the version. */
+  channel: string;
+  /** The full commit: 40 lower-case hex characters. */
+  sha: string;
+  /** The build number of the version. */
+  number: string;
+  ref?: string;
+  /** `owner/repo`. */
+  repository?: string;
+  runId?: string;
+  runAttempt?: string;
+  /** The event that started the workflow run; only from verified claims. */
+  event?: string;
+  /**
+   * `true` when the fields come from the claims of the GitHub Actions OIDC token that published
+   * the build; `false` when they are what the client sent.
+   */
+  verified: boolean;
+}
+
+/** The `dev` field of `POST /api/v1/publish/init`: the declaration of a dev build. */
+export interface DevPublish {
+  channel: string;
+  /** 40 lower-case hex characters. */
+  sha: string;
+  ref?: string;
+  repository?: string;
+  runId?: string;
+  runAttempt?: string;
 }
 
 /** One generated index file written to R2. */
@@ -141,6 +181,8 @@ export interface PublishInit {
   /** Add files to an existing version instead of publishing a new one (adapters with
    * `supportsAppend` only). */
   append?: boolean;
+  /** Publish a dev build: the version must be one of this channel and commit. */
+  dev?: DevPublish;
 }
 
 /**
@@ -157,6 +199,8 @@ export interface IndexSelector {
   includeYanked?: boolean;
   /** Also consider prerelease versions. */
   prerelease?: boolean;
+  /** Only the dev builds of this dev channel (generic `latest?channel=<dev channel>`). */
+  channel?: string;
   /** `[key, value]` pairs every returned file must carry. */
   labels?: [string, string][];
   /**

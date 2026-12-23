@@ -11,6 +11,7 @@
  */
 
 import { nugetLegacyHazard, translateNuGetLegacy } from "./legacy";
+import { isDevVersion } from "../../core/devbuild";
 import { ValidationError } from "../../core/errors";
 import { fileKey, indexKey } from "../../core/storage";
 import { listOf, uniqueSorted } from "../warning";
@@ -571,7 +572,11 @@ function serviceIndex(publicUrl: string): Json {
   };
 }
 
-/** One search result: the considered versions of a package, or `null` when there are none. */
+/**
+ * One search result: the considered versions of a package, or `null` when there are none. Dev
+ * builds are never considered, with `prerelease` either: search offers what to install by
+ * default, and a dev build is restored by its exact version.
+ */
 async function searchResult(
   name: string,
   ctx: ListingContext,
@@ -585,6 +590,7 @@ async function searchResult(
   const considered = visible.leaves.filter(
     (leaf) =>
       leaf.catalogEntry.listed !== false &&
+      !isDevVersion(leaf.catalogEntry.version) &&
       (prerelease || !isNuGetPrerelease(leaf.catalogEntry.version)),
   );
   const highest = considered[considered.length - 1]?.catalogEntry;

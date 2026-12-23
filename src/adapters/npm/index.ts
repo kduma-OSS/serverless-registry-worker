@@ -4,6 +4,7 @@
  * single versions, tarballs, `ping` and `whoami`, and renders the `.npmrc` snippets.
  */
 
+import { isValidChannel, newestDevBuilds, parseDevVersion } from "../../core/devbuild";
 import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
 import { sha256HexToBase64 } from "../../core/presign";
@@ -86,8 +87,26 @@ export function isValidTag(tag: string): boolean {
   return TAG_RE.test(tag) && !isValidRange(tag, "npm");
 }
 
-/** The dist-tag a version gets when `init` names none: `next` for prereleases, else `latest`. */
+/** The prefix of the dist-tag of a dev channel: `dev-main` for the channel `main`. */
+const DEV_TAG_PREFIX = "dev-";
+
+/** The dist-tag of a dev channel (docs/api.md 12.2): `dev-<channel>`. */
+export function devTag(channel: string): string {
+  return `${DEV_TAG_PREFIX}${channel}`;
+}
+
+/** Whether a dist-tag is the tag of a dev channel, which only dev builds may take. */
+export function isDevTag(tag: string): boolean {
+  return tag.startsWith(DEV_TAG_PREFIX) && isValidChannel(tag.slice(DEV_TAG_PREFIX.length));
+}
+
+/**
+ * The dist-tag a version gets when `init` names none: `dev-<channel>` for a dev build, `next`
+ * for any other prerelease, else `latest`.
+ */
 export function defaultTag(version: string): string {
+  const dev = parseDevVersion(version);
+  if (dev !== null) return devTag(dev.channel);
   return isPrerelease(version) ? NEXT : LATEST;
 }
 
@@ -122,6 +141,16 @@ function parseManifest(input: PublishInit): Manifest {
   if (input.tag !== undefined && (typeof input.tag !== "string" || !isValidTag(input.tag))) {
     invalid("`tag` must match ^[a-z][a-z0-9._-]{0,63}$ and must not be a semver range.");
   }
+  if (input.dev !== undefined && input.tag !== undefined) {
+    invalid(
+      "`tag` cannot be set for a dev build: a dev build is tagged `dev-<channel>` automatically.",
+    );
+  }
+  if (input.dev === undefined && input.tag !== undefined && isDevTag(input.tag)) {
+    invalid(
+      "A `tag` of the form `dev-<channel>` belongs to the dev builds of that channel; publish a dev build or choose another tag.",
+    );
+  }
   if (!isRecord(manifest)) invalid("`manifest` must be the package.json object.");
   if (manifest.name !== name) invalid("`manifest.name` must equal `name`.");
   if (manifest.version !== version) invalid("`manifest.version` must equal `version`.");
@@ -147,7 +176,9 @@ function parseManifest(input: PublishInit): Manifest {
     publishedBy: "",
     yanked: false,
     native,
-    meta: { tag: input.tag ?? defaultTag(version) },
+    meta: {
+      tag: input.dev === undefined ? (input.tag ?? defaultTag(version)) : devTag(input.dev.channel),
+    },
   };
 }
 
@@ -167,11 +198,23 @@ interface Entry {
  * for it. `latest`, when no visible version asked for it, falls back to the highest stable
  * version, and `next` to the highest prerelease; any other tag whose versions are all hidden
  * (yanked or outside the grants) disappears. Tags are sorted by name.
+ *
+ * Dev builds stand apart: whatever tag is recorded for one, it takes part in no tag but
+ * `dev-<channel>`, which points at the newest visible build of the channel (in the order of
+ * the builds, not of semver). So `latest` and `next` are those of the other versions, and are
+ * absent when only dev builds are visible.
  */
 export function distTags(entries: readonly { version: string; tag: string }[]): Json {
-  const sorted = [...entries].sort((a, b) => compareVersions(a.version, b.version));
+  const sorted = entries
+    .filter((e) => parseDevVersion(e.version) === null)
+    .sort((a, b) => compareVersions(a.version, b.version));
   const tags: Record<string, string> = {};
   for (const e of sorted) tags[e.tag] = e.version;
+  // After the recorded tags: an ordinary version tagged `dev-<channel>` before the form was
+  // reserved keeps the tag only until a dev build of that channel is visible.
+  for (const [channel, version] of newestDevBuilds(entries.map((e) => e.version))) {
+    tags[devTag(channel)] = version;
+  }
   const highest = (prerelease: boolean) =>
     sorted.filter((e) => isPrerelease(e.version) === prerelease).at(-1)?.version;
   const latest = highest(false);
@@ -215,6 +258,7 @@ function versionEntry(m: Manifest, publicUrl: string): Json {
 
 function requestedTag(m: Manifest): string {
   const tag = m.meta?.tag;
+  if (parseDevVersion(m.version) !== null) return defaultTag(m.version);
   return typeof tag === "string" && isValidTag(tag) ? tag : defaultTag(m.version);
 }
 
@@ -542,6 +586,22 @@ function clientConfig(
   return snippets;
 }
 
+/** For a dev build: the command that installs the newest build of its channel by the dist-tag. */
+function devChannelSnippet(name: string, version: string): Snippet[] {
+  const dev = parseDevVersion(version);
+  if (dev === null) return [];
+  const tag = devTag(dev.channel);
+  return [
+    {
+      title: "Install the newest build of this channel",
+      description: `The dist-tag ${tag} always points at the newest dev build of the channel ${dev.channel} that the credential may see.`,
+      filename: "terminal",
+      language: "shell",
+      body: `npm install --save-exact ${name}@${tag}\n`,
+    },
+  ];
+}
+
 /** The command that installs exactly one version, for the panel's version page. */
 function versionSnippets(_baseUrl: string, name: string, version: string): Snippet[] {
   return [
@@ -553,6 +613,7 @@ function versionSnippets(_baseUrl: string, name: string, version: string): Snipp
       language: "shell",
       body: `npm install --save-exact ${name}@${version}\n`,
     },
+    ...devChannelSnippet(name, version),
   ];
 }
 

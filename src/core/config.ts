@@ -31,6 +31,12 @@ export const DEFAULT_MAX_PUBLISH_SCOPES = 20;
 /** Highest accepted `MAX_PUBLISH_SCOPES`: the scopes travel inside the token, in a header. */
 export const MAX_PUBLISH_SCOPES_CEILING = 100;
 
+/** `DEV_RETENTION_DAYS` used when the variable is missing or invalid. */
+export const DEFAULT_DEV_RETENTION_DAYS = 7;
+
+/** Highest accepted `DEV_RETENTION_DAYS` (ten years). */
+export const DEV_RETENTION_DAYS_CEILING = 3650;
+
 /** Whether update checks run when `CHECK_UPDATES` is unset or blank. */
 export const DEFAULT_CHECK_UPDATES = true;
 
@@ -172,6 +178,18 @@ export function showVersion(env: Pick<Env, "SHOW_VERSION">): boolean {
 }
 
 /** How much a setting matters for a working installation. */
+/**
+ * `DEV_RETENTION_DAYS` as a number: how many days a dev build is kept after it was published
+ * (see "Dev builds" in docs/spec.md); `0` turns the retention off. The default when missing or
+ * not an integer from 0 to 3650.
+ */
+export function devRetentionDays(env: Pick<Env, "DEV_RETENTION_DAYS">): number {
+  const raw = env.DEV_RETENTION_DAYS?.trim() ?? "";
+  if (!/^\d+$/.test(raw)) return DEFAULT_DEV_RETENTION_DAYS;
+  const value = Number(raw);
+  return value <= DEV_RETENTION_DAYS_CEILING ? value : DEFAULT_DEV_RETENTION_DAYS;
+}
+
 export type SetupLevel = "required" | "recommended" | "optional";
 
 /** The settings of the setup checklist. */
@@ -187,6 +205,7 @@ export type SetupName =
   | "TOKEN_PREFIX"
   | "LOGIN_TOKEN_EXTENDED_TTL_HOURS"
   | "MAX_PUBLISH_SCOPES"
+  | "DEV_RETENTION_DAYS"
   | "CHECK_UPDATES"
   | "SHOW_VERSION"
   | "R2_BUCKET_NAME";
@@ -309,6 +328,15 @@ const SETUP_ROWS: readonly SetupRow[] = [
     default: String(DEFAULT_MAX_PUBLISH_SCOPES),
     purpose: "The most package versions one publish login token can approve.",
     howTo: "Unset: 20 (1 to 100).",
+    docsAnchor: "optional-variables",
+  },
+  {
+    name: "DEV_RETENTION_DAYS",
+    level: "optional",
+    secret: false,
+    default: String(DEFAULT_DEV_RETENTION_DAYS),
+    purpose: "How many days a dev build is kept; the newest build of each dev channel stays.",
+    howTo: "Unset: 7 days (0 to 3650). 0 keeps every dev build.",
     docsAnchor: "optional-variables",
   },
   {

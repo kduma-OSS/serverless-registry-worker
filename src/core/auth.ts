@@ -1077,6 +1077,44 @@ export interface GithubClaims {
   /** `owner/repo/<path of the workflow file>@<ref>`. */
   workflow_ref?: string;
   environment?: string;
+  /** The commit the workflow run was started for (40 hex characters). */
+  sha?: string;
+  /** Digits; a number is normalised to a string. */
+  run_id?: string;
+  /** Digits; a number is normalised to a string. */
+  run_attempt?: string;
+  /** The event that started the run (`push`, `pull_request`, …). */
+  event_name?: string;
+}
+
+/**
+ * The workflow run behind a request authenticated with a GitHub Actions OIDC token: the verified
+ * claims callers use (publishing dev builds, `./publish.ts`). It belongs to one token and is
+ * built from that token's claims on every request; it is never stored or cached.
+ */
+export interface GithubRun {
+  repository: string;
+  ref?: string;
+  sha?: string;
+  runId?: string;
+  runAttempt?: string;
+  /** The `event_name` claim. */
+  event?: string;
+  /** The `workflow_ref` claim. */
+  workflowRef?: string;
+}
+
+/** The {@link GithubRun} of verified claims. */
+export function githubRun(claims: GithubClaims): GithubRun {
+  return {
+    repository: claims.repository,
+    ...(claims.ref === undefined ? {} : { ref: claims.ref }),
+    ...(claims.sha === undefined ? {} : { sha: claims.sha }),
+    ...(claims.run_id === undefined ? {} : { runId: claims.run_id }),
+    ...(claims.run_attempt === undefined ? {} : { runAttempt: claims.run_attempt }),
+    ...(claims.event_name === undefined ? {} : { event: claims.event_name }),
+    ...(claims.workflow_ref === undefined ? {} : { workflowRef: claims.workflow_ref }),
+  };
 }
 
 function decodeJsonSegment(segment: string): Record<string, unknown> | null {
@@ -1234,6 +1272,15 @@ function parseGithubClaims(claims: Record<string, unknown>): GithubClaims | null
     if (value === undefined || value === null) continue;
     if (typeof value !== "string") return null;
     out[field] = value;
+  }
+  // Provenance claims: nothing is matched against them, so a missing or oddly typed one does not
+  // fail authentication; whoever needs the claim refuses a token without it.
+  for (const field of ["sha", "run_id", "run_attempt", "event_name"] as const) {
+    const value = claims[field];
+    if (typeof value === "string") out[field] = value;
+    else if (typeof value === "number" && Number.isSafeInteger(value) && field.startsWith("run_")) {
+      out[field] = String(value);
+    }
   }
   return out;
 }
@@ -1457,6 +1504,7 @@ export async function resolveGhLogin(
         record: pinned.record,
         entryId: await authEntryId(pinned.entry),
         roles: effectiveRoles(pinned.record, pinned.entry),
+        github: githubRun(claims),
       };
 }
 
@@ -1474,6 +1522,8 @@ export interface ResolvedCredential {
   scopes?: PublishScope[];
   /** For a login token issued for yank, unyank or delete: the only operations it may perform. */
   ops?: AdminOp[];
+  /** For a `gh` secret: the workflow run of the verified token. */
+  github?: GithubRun;
 }
 
 /**
@@ -1538,6 +1588,7 @@ export class KvSource implements CredentialSource {
           record: pinned.record,
           entryId: await authEntryId(pinned.entry),
           roles: effectiveRoles(pinned.record, pinned.entry),
+          github: githubRun(claims),
         };
   }
 }
@@ -1557,6 +1608,12 @@ export interface Identity {
   scopes?: PublishScope[];
   /** For a login token issued for yank, unyank or delete: the only operations it may perform. */
   ops?: AdminOp[];
+  /**
+   * Only for a request authenticated with a GitHub Actions OIDC token (`gh` secret, also through
+   * the `_` login): the workflow run of that token's verified claims. Absent for keys, login
+   * tokens and panel sessions.
+   */
+  github?: GithubRun;
 }
 
 /** Whether the identity may use any of the roles. */
@@ -1600,7 +1657,7 @@ export async function authenticate(
       ? await resolveGhLogin(env, parsed.secret, hint, options)
       : await new KvSource(env, options).resolve(parsed.project, parsed.type, parsed.secret, hint);
   if (resolved === null) return null;
-  const { record, entryId, roles, scopes, ops } = resolved;
+  const { record, entryId, roles, scopes, ops, github } = resolved;
   return {
     identity: {
       // `_` never appears: the resolved project is what `whoami` and `publishedBy` record.
@@ -1611,6 +1668,7 @@ export async function authenticate(
       entryId,
       ...(scopes === undefined ? {} : { scopes }),
       ...(ops === undefined ? {} : { ops }),
+      ...(github === undefined ? {} : { github }),
     },
     via: parsed.type,
   };

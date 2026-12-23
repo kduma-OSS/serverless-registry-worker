@@ -996,6 +996,53 @@ describe("authenticate with gh secrets", () => {
     expect(await env.AUTH.get(`ghok:${await sha256Hex(jwt)}`)).toBeNull();
   });
 
+  it("carries the workflow run of the token's claims, per token", async () => {
+    const first = await signJwt(
+      githubClaims({
+        sha: "3f2a1bc".padEnd(40, "0"),
+        run_id: "1234567890",
+        run_attempt: "2",
+        event_name: "push",
+      }),
+    );
+    const one = await authenticate(bearer(first), authEnv(), deps);
+    expect(one?.identity.github).toEqual({
+      repository: "acme/shop-frontend",
+      ref: "refs/heads/main",
+      sha: "3f2a1bc".padEnd(40, "0"),
+      runId: "1234567890",
+      runAttempt: "2",
+      event: "push",
+      workflowRef: "acme/shop-frontend/.github/workflows/release.yml@refs/heads/main",
+    });
+
+    // The next token of the same credential (the record is served from the isolate cache) has
+    // its own claims; numeric run ids are normalised and a token without the claims still works.
+    const second = await signJwt(
+      githubClaims({ sha: "9c0ffee".padEnd(40, "1"), run_id: 77, run_attempt: 1 }),
+    );
+    const two = await authenticate(bearer(second), authEnv(), deps);
+    expect(two?.identity.github).toEqual({
+      repository: "acme/shop-frontend",
+      ref: "refs/heads/main",
+      sha: "9c0ffee".padEnd(40, "1"),
+      runId: "77",
+      runAttempt: "1",
+      workflowRef: "acme/shop-frontend/.github/workflows/release.yml@refs/heads/main",
+    });
+
+    const bare = await signJwt(githubClaims({ sha: 5, run_id: { a: 1 }, event_name: null }));
+    const three = await authenticate(bearer(bare), authEnv(), deps);
+    expect(three?.identity.github).toEqual({
+      repository: "acme/shop-frontend",
+      ref: "refs/heads/main",
+      workflowRef: "acme/shop-frontend/.github/workflows/release.yml@refs/heads/main",
+    });
+    // The first token again: its own run, not the last one seen.
+    const again = await authenticate(bearer(first), authEnv(), deps);
+    expect(again?.identity.github?.sha).toBe("3f2a1bc".padEnd(40, "0"));
+  });
+
   it("verifies the signature on every request, reusing only the cached JWKS", async () => {
     const jwt = await signJwt(githubClaims());
     expect(await authenticate(bearer(jwt), authEnv(), deps)).not.toBeNull();
@@ -1289,6 +1336,18 @@ describe("authenticate with the _ login", () => {
     expect(read?.via).toBe("gh");
     const publish = await resolve(jwt, "publish");
     expect(publish?.identity.project).toBe(publisher);
+    expect(read?.identity.github).toMatchObject({ repository: repo, ref: "refs/heads/main" });
+    expect(read?.identity.github).not.toHaveProperty("sha");
+
+    const run = await signJwt(
+      githubClaims({ repository: repo, sha: "a".repeat(40), run_id: "9", event_name: "push" }),
+    );
+    expect((await resolve(run, "publish"))?.identity.github).toMatchObject({
+      repository: repo,
+      sha: "a".repeat(40),
+      runId: "9",
+      event: "push",
+    });
     expect(publish?.identity.entryId).toBe(await authEntryId(gh({ ref: "refs/heads/*" })));
   });
 

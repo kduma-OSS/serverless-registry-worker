@@ -273,3 +273,31 @@ describe("packagePage", () => {
     expect(page).not.toContain("<b>");
   });
 });
+
+describe("dev builds on the package page", () => {
+  const DEV = "2.0.0-alpha.0.main.50.gddddddd";
+  const version = (v: string) => ({
+    version: v,
+    published: "2026-10-28T10:12:00Z",
+    yanked: false,
+    files: [file],
+  });
+
+  it("names the highest other version as the latest and marks the dev rows", () => {
+    const view: PackageView = {
+      eco: "npm",
+      name: "@acme/sdk",
+      versions: [version(DEV), version("1.4.2")],
+    };
+    const page = packagePage(ctx, { view, snippets: [] });
+    expect(page).toContain('2 versions · latest <span class="version">1.4.2</span></p>');
+    expect(page.match(/<span class="badge">dev build<\/span>/g)).toHaveLength(1);
+    expect(page.indexOf(`>${DEV}</a>`)).toBeLessThan(page.indexOf('<span class="badge">dev build'));
+  });
+
+  it("names a dev build as the latest only when it is all there is", () => {
+    const view: PackageView = { eco: "npm", name: "@acme/sdk", versions: [version(DEV)] };
+    const page = packagePage(ctx, { view, snippets: [] });
+    expect(page).toContain(`1 version · latest <span class="version">${DEV}</span></p>`);
+  });
+});

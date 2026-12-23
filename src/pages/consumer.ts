@@ -1,7 +1,8 @@
 /**
  * The consumer view (kind `read`): every package of the credential's explicit grants in one
  * list sorted by name, each row a link to its package page (`src/pages/package.ts`) with the
- * ecosystem badge, the number of versions and the latest version (marked when yanked). A
+ * ecosystem badge, the number of versions and the latest version (marked when yanked; a dev
+ * build only when the package shows nothing else). A
  * filter bar (name and ecosystem) is rendered hidden and enabled by `public/app.js`, which
  * only hides rows and, while a filter is active, says how many rows are shown in the lead line;
  * without JavaScript the full list stays usable. The admin package list (`src/pages/admin.ts`)
@@ -11,6 +12,7 @@
  */
 
 import type { Eco } from "../adapters/types";
+import { headlineOf } from "../core/devbuild";
 import { displayTree, type GroupNode, type GroupTree } from "../core/groupTree";
 import {
   isPackageHidden,
@@ -32,8 +34,9 @@ export const NO_PACKAGES = "No packages are granted to this credential yet.";
 
 export { sortPackages };
 
+/** The latest version of the row: never a dev build while another version is listed. */
 function latest(view: PackageSummary): SafeHtml {
-  const top = view.versions[0];
+  const top = headlineOf(view.versions, (v) => v.version);
   if (top === undefined) return markup``;
   const yanked = top.yanked ? markup` <span class="badge warn">yanked</span>` : "";
   return markup`<span class="pkg-latest">latest <span class="version">${top.version}</span>${yanked}</span>`;

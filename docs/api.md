@@ -146,6 +146,7 @@ the contract allows:
 | `ECOSYSTEMS`          | `composer,npm,cargo,generic,nuget,swift,maven` (all) | enabled ecosystems; a disabled one is treated as unknown: `<eco>` paths answer `404 not_found`, `eco` in `init` is `400 invalid_request`, listings omit it and every path of its read protocol (e.g. `/generic/…`, `/nuget/…`, `/swift/…`, `/maven/…`) answers `404 not_found` |
 | `MAX_UPLOAD_BYTES`    | `536870912` (512 MiB)                                | largest `size` of each file in `init`                                                                                                                                                                                                                                          |
 | `APPEND_WINDOW_HOURS` | `24`                                                 | how long after `published` files may still be appended to a version (6.4.1)                                                                                                                                                                                                    |
+| `DEV_RETENTION_DAYS`  | `7`                                                  | days a dev build is kept after `published`; the `commit` of a dev build deletes the older ones of the package, except the build each dev channel resolves to (6.4.2); `0` keeps them all; an integer from 0 to 3650, anything else means the default                           |
 | `MAX_PUBLISH_SCOPES`  | `20`                                                 | most `scopes` a publish login (2.6, 6.20) can name; 1 to 100, anything else means the default                                                                                                                                                                                  |
 | `TOKEN_PREFIX`        | empty                                                | optional token prefix (2.1)                                                                                                                                                                                                                                                    |
 | `SESSION_SECRET`      | none (a secret)                                      | HMAC key of the panel session cookie (2.3); while it is unset, a panel login answers `500 internal_error` naming the setting; rotating it invalidates every session                                                                                                            |
@@ -681,6 +682,20 @@ interface PackageVersion {
   published: string; // RFC 3339, the first publish of the version (appends do not change it)
   yanked: boolean;
   files: PackageFile[]; // in upload order; appended files come last
+  build?: Build; // only on a dev build (6.4.2)
+}
+
+// Where a dev build was built (6.4.2). Set by the Worker at commit; never changed afterwards.
+interface Build {
+  channel: string; // the dev channel of the version
+  sha: string; // the commit, 40 lower-case hex characters
+  number: string; // the build number of the version, decimal
+  ref?: string; // e.g. "refs/heads/main", "refs/pull/7/merge"
+  repository?: string; // "owner/repo"
+  runId?: string; // decimal
+  runAttempt?: string; // decimal
+  event?: string; // the event of the workflow run ("push", "pull_request"); only when verified
+  verified: boolean; // true: taken from the claims of the GitHub Actions OIDC token that published it; false: as sent by the client
 }
 
 // Stored at <eco>/pkg/<name>/<version>/manifest.json; no endpoint returns it as a whole.
@@ -693,6 +708,7 @@ interface Manifest {
   publishedBy: string; // [<source>.]<project> of the credential that published it
   yanked: boolean;
   native: Record<string, unknown>; // the init `manifest` as normalised by the adapter (generic: `meta`)
+  build?: Build; // only on a dev build; owned by the Worker, adapters do not write it
 }
 
 interface Package {
@@ -752,7 +768,7 @@ the generic feed (section 8) are derived from it. Clients must treat an absent `
   `com.acme.*:*` matches `com.acme.tools:sdk` and `com.acme.tools.dev:lib` but excludes
   `com.acme:sdk` and `com.acmex.tools:sdk`. The same length and whitespace limits apply.
 - `versions`: a version expression in the **shared grant syntax** (5.1.1), identical in all
-  seven ecosystems: `*` for every version, or one or more clauses separated by `||`, for
+  seven ecosystems: `*` for every version except dev builds, or one or more clauses separated by `||`, for
   example `1.*`, `1.2.* || 1.5.* @pre`, `>=2.0.0-rc.2 <3.0.0` or `=1.2.3`. The Worker parses it
   with the version rules of the grant's ecosystem (5.2), stores its canonical text and returns it as
   stored. An empty or missing `versions` in a request means `*`. An expression that is not
@@ -790,7 +806,7 @@ clause matches it; clauses never influence each other (each has its own prerelea
 
 | Clause                       | Example                                  | Matches                                                                                       |
 | ---------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------- |
-| everything                   | `*`                                      | every version, prereleases included; only valid as the whole expression                       |
+| everything                   | `*`                                      | every version, prereleases included, except dev builds; only valid as the whole expression    |
 | exact version                | `=1.2.3`, `=1.2.3-beta.1`                | exactly that version, as the registry stores it (5.1.5)                                       |
 | major line                   | `1.*`                                    | stable releases of `1.x`: `>=1.0.0 <2.0.0`                                                    |
 | minor line                   | `1.2.*`                                  | stable releases of `1.2.x`: `>=1.2.0 <1.3.0`                                                  |
@@ -805,6 +821,31 @@ clause matches it; clauses never influence each other (each has its own prerelea
 | alternatives                 | `1.2.* \|\| 1.5.*`                       | either line                                                                                   |
 | mixed                        | `1.* \|\| 2.* @pre`                      | stable `1.x`, and all of `2.x` with its prereleases                                           |
 | mixed                        | `1.* \|\| 2.0.0-beta.*`                  | stable `1.x`, and the beta channel of `2.0.0`                                                 |
+| dev builds                   | `dev:main`, `dev:pr-*`, `dev:*`          | the dev builds of that dev channel, of the channels matching the pattern, of every channel    |
+| mixed                        | `1.* \|\| dev:main`                      | stable `1.x`, and the dev builds of the dev channel `main`                                    |
+
+**Dev builds.** A dev build is a version of the form
+`<base>-alpha.0.<channel>.<number>.g<sha>` (`1.4.3-alpha.0.main.20261223101502.g3f2a1bc`,
+`0.0.0-alpha.0.pr-123.20261223101502.g9c0ffee`): `base` is `MAJOR.MINOR.PATCH`, `channel` the
+dev channel (`^[a-z][a-z0-9-]{0,39}$`, not ending in `-`, not one of the reserved names
+`latest`, `next`, `stable`, `prerelease`, `dev`, `true`, `false` and `dependency`), `number` a decimal number of at most 15 digits without a leading zero
+and `sha` seven lower-case hex characters. The version text alone, in its stored form (5.1.5),
+decides whether a version is a dev build, in every ecosystem and whatever the ecosystem's
+validator says. For grants:
+
+- a dev build matches only `dev:` clauses whose pattern matches its dev channel. It is matched
+  neither by `*`, nor by `@pre`, a prerelease pattern (`1.4.3-*`, `1.4.3-alpha.*`), an interval
+  or an exact clause (`=1.4.3-alpha.0.main.20261223101502.g3f2a1bc`);
+- a `dev:` clause matches no version that is not a dev build;
+- the rule is the same for `read`, `publish`, `yank` and `delete` grants and for the public
+  grants (6.24); `admin` needs no grant. Deleting a whole package (6.10) still needs exactly
+  `*`, and removes the dev builds of the package as well;
+- dev builds are never opened as dependencies (5.3): no declared constraint admits one into
+  the transitive closure, and "Add to public" (6.24) never lists or proposes one. A dev build
+  covered by a transitive grant opens its own dependencies like any version.
+
+A Worker older than this clause rejects `dev:` as invalid, and a stored grant that does not
+parse opens nothing.
 
 Lexical rules:
 
@@ -827,6 +868,14 @@ Lexical rules:
   stable version of the ecosystem: three parts for composer, npm, cargo, generic and swift,
   one to four for nuget, any number for maven) and `C` a channel name (`[A-Za-z][0-9A-Za-z-]*`)
   that is a prerelease channel of the ecosystem (5.1.5).
+- A dev build clause is the single token `dev:P`, lower case, where `P` is a dev channel
+  pattern: 1 to 40 characters of `a-z`, `0-9`, `-` and `*`. `*` stands for any run of
+  characters, also none (`dev:*` is every dev channel, `dev:pr-*` every channel starting with
+  `pr-`). Without `*` the pattern is one dev channel and must be a valid one: it starts with
+  a letter, does not end in `-` and is not a reserved name (`dev:latest`, `dev:true`, `dev:9x`
+  and `dev:-x` are invalid). A pattern with `*` is not checked for whether any dev channel can
+  match it. The clause takes no `@pre` and no other token.
+  The "dev channel" is not the prerelease channel of a prerelease pattern.
 - An expression is at most 1024 characters and 64 clauses, as written and also once written
   canonically (the canonical text is what is stored, and `||` is written with spaces around it).
   A single invalid clause makes the whole expression invalid.
@@ -842,13 +891,15 @@ clause            = exact
                   | prereleasePattern
                   | wildcard, [ "@pre" ]
                   | stableInterval, [ "@pre" ]
-                  | prereleaseInterval ;
+                  | prereleaseInterval
+                  | devBuilds ;
 exact             = "=", version ;
 wildcard          = number, ".*" | number, ".", number, ".*" ;
 prereleasePattern = release, "-*" | release, "-", channel, ".*" ;
 interval          = lower, [ upper ] | upper, [ lower ] ;
 lower             = ( ">=" | ">" ), version ;
 upper             = ( "<=" | "<" ), version ;
+devBuilds         = "dev:", channelPattern ;
 ```
 
 `stableInterval` is an interval whose bounds are all stable versions; `prereleaseInterval` has
@@ -859,7 +910,7 @@ AND), clauses by `||` (logical OR).
 clauses keep their order and are joined with `||`; an exact version is `=` plus the version
 exactly as written (nothing is normalised); wildcards stay in their short form (`1.*`,
 `1.2.*`), followed by ` @pre` when set; intervals are written lower bound first with single
-spaces; prerelease patterns are kept as written. Formatting is idempotent, so a canonical
+spaces; prerelease patterns and dev build clauses are kept as written. Formatting is idempotent, so a canonical
 expression sent back is stored unchanged.
 
 **Wildcards are shorthand for intervals**:
@@ -1014,6 +1065,14 @@ the error body carries `details` (`role`, `grant`, `clause`, `reason`, `example`
 | `@stable`, `@foo`                                  | unknown modifier `@stable`                                             | `1.2.* @pre`                       |
 | `!=1.0.0`, `==1.0.0`, `<>1.0.0`                    | unsupported operator                                                   | `=1.0.0`                           |
 | `1 \| 2`                                           | use `\|\|` between alternatives                                        | `1.* \|\| 2.*`                     |
+| `dev:`, `dev`                                      | a dev build clause needs a dev channel or a pattern after `dev:`       | `dev:main`                         |
+| `dev:Main`, `DEV:main`                             | a dev build clause is written in lower case                            | `dev:main`                         |
+| `dev:feature/x`, `dev:a.b`                         | `<pattern>` is not a dev channel pattern (…)                           | `dev:main`                         |
+| `dev:latest`, `dev:true`, `dev:dependency`         | `<name>` is a reserved name, not a dev channel                         | `dev:main`                         |
+| `dev:9x`, `dev:-x`                                 | `<name>` is not a dev channel: a dev channel starts with a letter      | `dev:main`                         |
+| `dev:x-`                                           | `<name>` is not a dev channel: a dev channel cannot end with `-`       | `dev:main`                         |
+| `dev:main @pre`                                    | `@pre` cannot follow a dev build clause                                | `dev:main`                         |
+| `dev:main 1.*`, `1.* dev:main`                     | a dev build clause cannot be combined with other terms                 | `1.* \|\| dev:main`                |
 | a version that is not valid in the ecosystem       | `<version>` is not a valid `<eco>` version                             | an example for the ecosystem       |
 | a prerelease bound without a recognisable target   | the prerelease `<version>` has no recognizable target version          | `=<version>`                       |
 | a channel that is not one of the ecosystem         | `<channel>` is not a prerelease channel of `<eco>`                     | an example for the ecosystem       |
@@ -1085,8 +1144,11 @@ distinct even when the grant has flags.
 
 A rest ending with `:dependency` is a dependency grant (that suffix is removed first). When the
 rest then ends with `:true` or `:false`, that suffix is `transitive`, otherwise `transitive`
-defaults to `true`. Version expressions contain spaces, `||` and `*` but never `:`, so they
-survive the split. Examples:
+defaults to `true`. Version expressions contain spaces, `||` and `*`, and a dev build clause
+contains a `:` (`dev:main`); the flags are read from the end of the rest, so the expression
+survives the split. No valid expression ends in `:true`, `:false` or `:dependency`: those
+three names are reserved and are not dev channels, so `npm:@acme/sdk:dev:true` is the invalid
+versions `dev` with the flag `true`, and is rejected. Examples:
 
 ```text
 composer:acme/*:*
@@ -1095,6 +1157,8 @@ composer:acme/sdk:1.2.* || 1.5.* @pre
 maven:com.acme:sdk:>=2.0.0-rc.2 <3.0.0
 nuget:Acme.SDK:1.2.0-* || =1.2.0
 cargo:acme-core:1.*:false:dependency
+npm:@acme/sdk:1.* || dev:main
+maven:com.acme:sdk:1.* || dev:pr-*:false
 ```
 
 ### 5.2 Versions
@@ -1382,8 +1446,9 @@ Request:
 | `version`  | string   | yes      | version, see 5.2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `files`    | object[] | yes      | the files of this upload, see below; 1 to 64 entries, names unique                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `manifest` | object   | yes      | ecosystem-native metadata, or the free-form `meta` for generic; see below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `tag`      | string   | no       | npm only: dist-tag to point at this version. Default `latest`; for a prerelease version without `tag` the default is `next`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tag`      | string   | no       | npm only: dist-tag to point at this version. Default `latest`; for a prerelease version without `tag` the default is `next`. A dev build (6.4.2) takes no `tag`: it is tagged `dev-<channel>` (12.1) and a `tag` sent with `dev` is `400 invalid_request`. A `tag` of the form `dev-<channel>` (`dev-` followed by a valid dev channel name) on any other version is `400 invalid_request` too.                                                                                                                                                                                                                      |
 | `append`   | boolean  | no       | default `false`; `true` adds files to an existing version, generic only (6.4.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `dev`      | object   | no       | publishes a dev build: its dev channel, commit and where it was built (6.4.2); required for a dev build version, refused for any other                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 `tag` must match `^[a-z][a-z0-9._-]{0,63}$` and must not itself be a valid semver range (for
 example `v1` or `x`); sending it for any ecosystem other than npm is `400 invalid_request`.
@@ -1644,10 +1709,11 @@ modify `putUrl`. The signature covers both headers, so R2 rejects any other cont
 `200` on success. The files may be uploaded in any order, also in parallel.
 
 Errors: `400 invalid_request` (validation, name or version mismatch with `manifest`, `append`
-for an ecosystem other than generic; a name whose storage keys already hold another package's
-manifests, 1.3, without naming the other package), `403 forbidden` (no `publish` grant covering
-the name and version), `409 version_exists`, `409 version_closed`, `409 file_exists`,
-`413 payload_too_large`.
+for an ecosystem other than generic; a dev build version without `dev`, or a `dev` that does not
+fit the version, 6.4.2; a name whose storage keys already hold another package's manifests, 1.3,
+without naming the other package), `403 forbidden` (no `publish` grant covering the name and
+version; a GitHub Actions OIDC token whose `ref` or `sha` is not the dev build's, 6.4.2),
+`409 version_exists`, `409 version_closed`, `409 file_exists`, `413 payload_too_large`.
 
 A pending `init` reserves neither the version nor the file names: two uploads of the same
 version may coexist, and `commit` checks the rules again (6.5). Uncommitted uploads are deleted
@@ -1670,6 +1736,95 @@ A CI matrix that builds one file per job publishes them as one version by sendin
 
 A file, once committed, is immutable; appending only adds entries to the version's `files`.
 
+#### 6.4.2 Publishing a dev build
+
+A dev build (docs/spec.md, "Grant versions") is a version
+`<base>-alpha.0.<channel>.<number>.g<sha>`, e.g. `1.4.3-alpha.0.main.20261223101502.g3f2a1bc`.
+It is published with the `dev` field (`sreg <eco> publish --dev`):
+
+```json
+{
+  "eco": "npm",
+  "name": "@acme/sdk",
+  "version": "1.4.3-alpha.0.main.20261223101502.g3f2a1bc",
+  "files": [{ "name": "sdk.tgz", "size": 48213, "sha256": "9f2c…", "role": "archive" }],
+  "manifest": { "name": "@acme/sdk", "version": "1.4.3-alpha.0.main.20261223101502.g3f2a1bc" },
+  "dev": {
+    "channel": "main",
+    "sha": "3f2a1bc0d5e6f708192a3b4c5d6e7f8091a2b3c4",
+    "ref": "refs/heads/main",
+    "repository": "acme/sdk",
+    "runId": "12345678901",
+    "runAttempt": "1"
+  }
+}
+```
+
+| Field        | Type   | Required | Description                                                                |
+| ------------ | ------ | -------- | -------------------------------------------------------------------------- |
+| `channel`    | string | yes      | the dev channel; must be the channel of `version`                          |
+| `sha`        | string | yes      | the commit: 40 lower-case hex characters, starting with the 7 of `version` |
+| `ref`        | string | no       | the git ref: starts with `refs/`, at most 255 printable ASCII characters   |
+| `repository` | string | no       | `owner/repo` (`[A-Za-z0-9._-]+` each), at most 140 characters              |
+| `runId`      | string | no       | the id of the CI run: 1 to 20 decimal digits                               |
+| `runAttempt` | string | no       | the attempt of the CI run: 1 to 20 decimal digits                          |
+
+Unknown fields of `dev` are ignored. The rules, each checked at `init` and again at `commit`
+(6.5); the ecosystem's own version check (5.2) comes first, so a dev build of an ecosystem whose
+versions cannot have this shape (composer) is `400 invalid_request` "Invalid composer version."
+with or without `dev`:
+
+1. With `dev`, `version` must be a dev build version, sent exactly in its stored form; its
+   channel must equal `dev.channel` and `dev.sha` must start with its seven-character commit.
+   Otherwise `400 invalid_request`, as for a malformed `dev` field.
+2. Without `dev`, a `version` that is a dev build (as sent or in its stored form, e.g. nuget
+   `1.4.3-ALPHA.0.main…`) is `400 invalid_request`: the format is reserved for dev builds. Whether
+   a version is a dev build is decided by its text alone, exactly as for grants (5.1.1).
+3. `dev` together with `append: true` is `400 invalid_request`, and an append to an existing dev
+   build is refused by rule 2: a dev build is published once, with all its files.
+4. The grant check is unchanged: a `publish` grant must cover the version, which for a dev build
+   means a `dev:<pattern>` clause matching its channel (5.1.1); otherwise `403 forbidden`.
+5. When the request is authenticated with a GitHub Actions OIDC token (a `gh` entry, also through
+   the `_` login, 2.5), the dev channel must be the one that belongs to the token's `ref` claim
+   and `dev.sha` must equal the token's `sha` claim; a token without a `ref` or `sha` claim, a
+   `ref` that is neither a branch nor a pull request, or any mismatch is `403 forbidden`. The
+   channel of a ref is `pr-<N>` for `refs/pull/<N>/merge` and `refs/pull/<N>/head`; for
+   `refs/heads/<branch>` it is the branch name when that is a valid dev channel not shaped like
+   `pr-<N>` or `b-…`, and otherwise `b-<slug>-<hash8>`, where the slug is the branch name
+   lower-cased with every run of characters outside `a-z0-9` replaced by `-`, trimmed of `-` and
+   cut to 28 characters, and `hash8` is the first 8 hex characters of the SHA-256 of the whole
+   ref (`b-<hash8>` when the slug is empty). So the workflow of a pull request cannot publish into
+   the channel of a branch, whatever the grant allows. The rule applies only to dev builds: any
+   other version is published by such a token as before.
+
+The Worker records where the build came from in the version's `build` (`Build`, section 5),
+returned with the version by 6.6 to 6.8.1. `channel`, `sha` and `number` are those of the
+version. For a GitHub Actions OIDC token the rest comes from the token's claims (`ref`,
+`repository`, `run_id`, `run_attempt`, `event_name`) with `verified: true`, and `dev.ref`,
+`dev.repository`, `dev.runId` and `dev.runAttempt` are ignored. For any other credential it is
+what the client sent (no `event`), with `verified: false`: informational, not evidence. `build`
+is resolved at `init`, when the files are declared, and written as resolved then: the credential
+that calls `commit` is held to rule 5 again, but changes nothing in `build`. Yank, unyank,
+reindex and `backfill-digests` keep it.
+
+Dev builds expire (docs/spec.md, "Dev builds", Retention). The `commit` of a dev build (6.5)
+deletes the dev builds of the same package, in every dev channel, whose `published` is more than
+`DEV_RETENTION_DAYS` days old (default 7; `0` turns this off), except the build each dev channel
+resolves to: its newest build that is not yanked, or its newest yanked one when all are yanked.
+Nothing else is ever deleted by it, and it is the registry's own action: the `delete` grants of
+the publishing credential are not consulted. An expired build answers `404 not_found` like a
+deleted version, so an exact dev build version (in a lock file, say) works only while the build
+exists; like a deleted version it can be published again.
+
+A dev build is never what a client gets without asking for one: it stays installable by its
+exact version and listed wherever every visible version is listed, but no "latest" of a read
+protocol names it while the credential sees any other version. The sections of the protocols say
+how: the generic `latest` and `channel` (8.1, 8.4), the NuGet search (9.7), the Swift `Link`
+headers (10.3), the Maven `<latest>` and `<release>` (11.2), the npm dist-tags (12.1) and the
+cargo `max_version` (12.2). Within one dev channel, the newest build is the one with the highest
+`base` (major, minor, patch as numbers), then the highest build number, then the highest `sha`
+text; builds of different channels are never compared.
+
 ### 6.5 `POST /api/v1/publish/commit`
 
 Role `publish`, and the credential must be the one that called `init`.
@@ -1681,14 +1836,18 @@ Request:
 ```
 
 The Worker runs `head()` on every staged file and compares it with the declaration, checks
-immutability again (for an upload with `append: true`, the rules of 6.4.1), writes the version
+immutability again (for an upload with `append: true`, the rules of 6.4.1) and the dev build
+rules (6.4.2, with the same `400` and `403` answers as `init`), writes the version
 manifest (an append adds its entries to `files` with a conditional write, retried on conflict),
 copies the files to their final keys, deleting each staged file once copied (computing the
 adapter's extra digests on the way, see below), records its result as pending, writes the
 computed digests into the manifest, rebuilds the package index (and npm dist-tags) and records
-the result as settled. When the copy fails, the commit deletes its manifest again (an append
-removes its file entries again) and rebuilds the package, because other requests may have
-indexed the provisional manifest in the meantime.
+the result as settled. The commit of a dev build first deletes the expired dev builds of the
+package (6.4.2), so that the one rebuild covers them; the response does not name them, and a
+failure to delete them never fails the commit (they are deleted by a later one). When the copy
+fails, the commit deletes its manifest again (an append removes its file entries again) and
+rebuilds the package, because other requests may have indexed the provisional manifest in the
+meantime.
 
 Extra digests: an adapter may declare a static list of algorithms (`digests`, any of `sha1`,
 `md5`, `sha512`) for ecosystems whose clients verify more than SHA-256. `init` records the
@@ -1888,7 +2047,9 @@ first. The example above is an `admin` response; a `read` entry looks like this:
 ```
 
 For nuget and swift, `name` is the name with the casing of the manifest of the highest version
-the caller may see (the order of the list follows the lower-case name). `dependencies[].name`
+the caller may see that is not a dev build (6.4.2), or of the highest dev build when the caller
+sees nothing else (the order of the list follows the lower-case name). `versions` lists the dev
+builds in their place in the ecosystem's order, so its first entry may be a dev build. `dependencies[].name`
 is the stored (lower-case) name.
 
 ### 6.7 `GET /api/v1/packages/<eco>/<name>`
@@ -2959,7 +3120,14 @@ do not apply. It exists only while `generic` is enabled in `ECOSYSTEMS`; otherwi
     without a matching file is still listed, with an empty `files` array.
   - `include=yanked`: also return yanked versions (8.3, 8.5, and 8.7 with an explicit
     version).
-  - `channel=prerelease` (8.4 and `latest` in 8.7 only): also consider prerelease versions.
+  - `channel=prerelease` (8.4 and `latest` in 8.7 only): also consider prerelease versions
+    (never dev builds).
+  - `channel=<dev channel>` (8.4 and `latest` in 8.7 only), e.g. `channel=main` or
+    `channel=pr-7`: select the newest non-yanked dev build (6.4.2) of that dev channel covered
+    by the grants, instead of the latest release. Any valid dev channel name is accepted
+    (`prerelease` is a reserved name, so the two never clash); a channel without a visible build
+    is `404 not_found`. It cannot be combined with `channel=prerelease`, with another dev channel
+    or with `version=` (`400 invalid_request`); the same value given twice is accepted.
   - `version=<range>` (8.3, 8.4 and `latest` in 8.7): a version constraint in npm
     (node-semver) syntax, e.g. `^1.2`, `~1.4.0`, `>=1.2 <2`, `1.x || >=3`, sent
     percent-encoded. This is the generic feed's own selector: it is not the grant syntax
@@ -2969,12 +3137,20 @@ do not apply. It exists only while `generic` is enabled in `ECOSYSTEMS`; otherwi
     (`>=2.0.0-beta.0` admits `2.0.0-beta.1`, `^2` does not), the node-semver rule. With `channel=prerelease`, a prerelease also qualifies when its release version satisfies the range (`^2` admits
     `2.0.0-beta.1` because `2.0.0` satisfies it, `^1` does not). A range that does not parse,
     an empty value or the parameter given twice is `400 invalid_request`. Elsewhere it is
-    validated the same way but has no effect.
-  - Any other value of `include` or `channel` is `400 invalid_request`; unknown parameters
-    are ignored.
+    validated the same way but has no effect. A range never matches a dev build, not even one
+    that pins its prerelease (`>=1.4.3-alpha.0`) or names it exactly: a dev build is selected
+    by its dev channel or by its exact version in the path (8.5 to 8.7).
+  - Any other value of `include`, and a `channel` that is neither `prerelease` nor a valid dev
+    channel name, is `400 invalid_request`; unknown parameters are ignored. `channel` is
+    validated on every route but has an effect only where stated.
 - **Versions** are compared by semver precedence. `latest` is the highest non-yanked stable
   version covered by the credential's grants, computed on the fly from the manifests, or
-  `null` when there is none.
+  `null` when there is none. A dev build is never `latest`, also when the credential sees
+  nothing but dev builds (`latest` is then `null`, and 8.4 answers `404` without a dev
+  `channel`).
+- A version entry of a dev build also has `build`, where it was built:
+  `{ channel, sha, number, ref?, repository?, runId?, verified }` (the `Build` of section 5
+  without `runAttempt` and `event`); other versions have no `build` key.
 - A file entry is `{ name, size, sha256, digests?, labels, url }`; `digests` only when the
   version has them (6.5); `labels` is always present (`{}` when
   the file has none).
@@ -3000,7 +3176,7 @@ order of object keys); yanked versions only with `?include=yanked`. `?label=` fi
 of every version. `latest` is not affected by `?label=` or `?include=`.
 
 With `?version=<range>`, `versions` holds only the versions satisfying the range (a
-prerelease only when the range pins it; `channel` has no effect here), and `latest` is the
+prerelease only when the range pins it, a dev build never; `channel` has no effect here), and `latest` is the
 highest non-yanked one of them, which is what 8.4 answers for the same range without
 `channel`, or `null` when there is none. A range that matches nothing answers `200` with an
 empty `versions` object.
@@ -3038,7 +3214,9 @@ prerelease versions are considered too. With `?version=<range>`, the highest non
 version covered by the grants that satisfies the range, prereleases as described in 8.1
 (`latest?version=%5E1` is the newest `1.x`). `?label=` filters its files as above but does not
 take part in choosing the version: a version without a matching file is answered with an
-empty `files` array. Response `200` in the single-version shape:
+empty `files` array. With `?channel=<dev channel>` (8.1) it is instead the newest non-yanked
+dev build of that channel covered by the grants, with its `build`; when the newest one is
+yanked, the one before it. Response `200` in the single-version shape:
 
 ```json
 {
@@ -3059,8 +3237,8 @@ empty `files` array. Response `200` in the single-version shape:
 }
 ```
 
-Errors: `400 invalid_request` for an invalid `version` range; `404 not_found` when no version
-qualifies.
+Errors: `400 invalid_request` for an invalid `version` range or `channel`; `404 not_found` when
+no version qualifies.
 
 ### 8.5 `GET /generic/<name>/<version>`
 
@@ -3085,7 +3263,8 @@ GET /generic/acme%2Fplugin-foo/latest/-/download?version=%5E1&label=platform:x86
 ```
 
 1. The version: the exact `<version>` (yanked only with `?include=yanked`, like 8.5), or for
-   `latest` the version 8.4 answers for the same `?version=` and `?channel=` (never a yanked
+   `latest` the version 8.4 answers for the same `?version=` and `?channel=`, a dev channel
+   included (`latest/-/download?channel=main` is the newest build of `main`; never a yanked
    one). The grants are checked for the resolved version as for any download.
 2. The files of that version that carry every `?label=` (`label` is repeatable; without it,
    every file of the version is a candidate).
@@ -3094,7 +3273,7 @@ GET /generic/acme%2Fplugin-foo/latest/-/download?version=%5E1&label=platform:x86
    `X-Resolved-File: <file name>`, so that the client learns what it got (e.g. to verify it
    against the feed or to name the downloaded file).
 
-Errors: `400 invalid_request` for an invalid `label` or `version`; `404 not_found` when the
+Errors: `400 invalid_request` for an invalid `label`, `version` or `channel`; `404 not_found` when the
 version does not exist, is not covered by the grants, is yanked (without `?include=yanked`
 for an explicit version), no version qualifies for `latest`, or no file carries the labels;
 `409 ambiguous` when more than one file does, with the resolved version and the names of the
@@ -3297,7 +3476,11 @@ sorted by id; `totalHits` counts all matches before `skip` and `take`.
 ```
 
 `version` is the highest considered version; `versions` lists every considered version.
-Download counts are not tracked and are always `0`.
+Download counts are not tracked and are always `0`. Dev builds (6.4.2) are never considered,
+with `prerelease=true` either: they are neither a result's `version` nor in its `versions`, and
+a package of which the credential sees only dev builds is left out. The flat container (9.3)
+and the registration (9.6) list them like any other version, so a restore of an exact dev
+build version works. There is no autocomplete resource.
 
 ## 10. Swift registry (`/swift/…`)
 
@@ -3371,9 +3554,12 @@ Release metadata:
 `checksum` is the hex SHA-256 of the archive. `publishedAt` is the version's publication time
 (`published`, RFC 3339 in UTC, `Z`). `metadata.repositoryURLs` and
 `metadata.readmeURL` are present only when the manifest had `repositoryURL` / `readmeURL`.
-`Link` headers point at neighbouring releases among the visible, non-yanked ones:
-`rel="latest-version"` (the highest), `rel="successor-version"` (the next higher) and
-`rel="predecessor-version"` (the next lower), each omitted when there is none. A yanked release
+`Link` headers point at neighbouring releases among the visible, non-yanked ones that are not
+dev builds (6.4.2): `rel="latest-version"` (the highest), `rel="successor-version"` (the next
+higher) and `rel="predecessor-version"` (the next lower), each omitted when there is none. No
+link leads to a dev build. The metadata of a dev build itself links to the releases around it
+in the same way; when the credential sees only dev builds, there is no `Link` header. The
+release list (10.2) lists dev builds like any other version. A yanked release
 answers `410` with a problem body. Errors: `404`.
 
 ### 10.4 `GET /swift/<scope>/<name>/<version>/Package.swift[?swift-version=X]`
@@ -3462,8 +3648,11 @@ Generated from the manifests of the visible, non-yanked versions, as
 ```
 
 `<versions>` is in ascending `ComparableVersion` order; `<latest>` is the highest version,
-`<release>` the highest non-prerelease version (5.2), omitted when there is none;
-`<lastUpdated>` is the newest `published` of the listed versions as `yyyyMMddHHmmss` in UTC;
+`<release>` the highest non-prerelease version (5.2), omitted when there is none. Dev builds
+(6.4.2) are listed in `<versions>` but are neither `<latest>` nor `<release>`; only when every
+listed version is a dev build is `<latest>` the highest of them (the element is always
+present), and there is no `<release>`.
+`<lastUpdated>` is the newest `published` of the listed versions (dev builds included) as `yyyyMMddHHmmss` in UTC;
 the Maven layout has no per-version publication time.
 `maven-metadata.xml.sha1`, `.md5`, `.sha256` and `.sha512` are computed from the generated XML
 (which depends on the credential) and returned as lower-case hex in `text/plain`. Errors:
@@ -3520,7 +3709,16 @@ timestamp, which never happens for data written by the Worker.
   - when no visible version asked for `latest`, `latest` falls back to the highest stable
     version, and `next` likewise to the highest prerelease;
   - other tags disappear when all their versions are hidden (yanked, deleted or not granted);
-  - an explicit `latest` on a lower or prerelease version is kept.
+  - an explicit `latest` on a lower or prerelease version is kept;
+  - a dev build (6.4.2) takes part in no tag but `dev-<channel>` (`dev-main`, `dev-pr-7`),
+    which points at the newest visible build of that dev channel (in the order of the builds,
+    6.4.2; when the newest is yanked, at the one before it). `latest`, `next` and their
+    fallbacks are computed without the dev builds, so a credential that sees only dev builds
+    gets a packument with the `dev-<channel>` tags alone, without `latest`, exactly as a
+    packument with only prereleases has no `latest`. `versions` and `time` list the visible dev
+    builds like any other version. The tags `dev-<channel>` belong to dev builds: `init`
+    refuses them for other versions (6.4). An ordinary version that recorded such a tag before
+    this rule keeps it until a build of that dev channel is visible.
 - **Single version** (`GET /npm/<name>/<version-or-dist-tag>`): the version entry as in the
   packument; `404` when the version (or the version the tag points at) is not visible.
 - **`GET /npm/-/ping`** answers `{}` and **`GET /npm/-/whoami`** answers
@@ -3539,7 +3737,10 @@ timestamp, which never happens for data written by the Worker.
   lines; it is omitted only when the stored `published` is not a valid timestamp.
 - **`GET /cargo/api/v1/crates/<name>`**:
   `{ "crate": { "name", "max_version", "versions": [ { "num", "yanked" } ] } }`, versions
-  highest first.
+  highest first. `max_version` is the highest non-yanked version (prereleases included; the
+  highest version when all are yanked) among the visible versions that are not dev builds
+  (6.4.2); dev builds count only when nothing else is visible. `versions` and the index files
+  list the dev builds like any other version.
 
 ## 13. Public access (`/public/…`)
 

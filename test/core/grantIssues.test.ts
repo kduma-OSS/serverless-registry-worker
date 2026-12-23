@@ -128,7 +128,7 @@ describe("what the panel shows of a grant", () => {
   it("summarises a grant's clauses, and nothing for versions that do not parse", () => {
     expect(grantSummary(result)).toEqual(["1.2.x releases, without prereleases"]);
     expect(grantSummary({ ...result, versions: "*" })).toEqual([
-      "every version, prereleases included",
+      "every version, prereleases included, except dev builds",
     ]);
     expect(grantSummary({ ...result, versions: "^1.2" })).toEqual([]);
     expect(

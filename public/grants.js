@@ -2,8 +2,8 @@
 // One grant per line in the shorthand of `sreg` and docs/api.md 5.1,
 // `eco:package[:versions][:true|:false][:dependency]`, so a list can be copied, pasted and kept in
 // a file. The versions are an expression of the shared grant syntax (`1.* || 2.0.0-beta.*`,
-// `>=1.2.0 <2.0.0 @pre`, ...): this script never reads them, it only moves the text between the
-// rows and the text view, spaces, `||`, `*` and `@pre` included.
+// `>=1.2.0 <2.0.0 @pre`, `dev:main`, ...): this script never reads them, it only moves the text
+// between the rows and the text view, spaces, colons, `||`, `*` and `@pre` included.
 // The rows stay the form: the text is read into rows (and the rows into text) when the view
 // is switched and when the form is sent, so the code that saves them does not change. The
 // Worker validates the grants (and says which clause is wrong). No dependencies, no inline

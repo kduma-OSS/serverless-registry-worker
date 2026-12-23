@@ -15,6 +15,7 @@ import {
   type NativeRoute,
   type PublishInit,
 } from "../../src/adapters/types";
+import { isDevVersion, parseDevVersion } from "../../src/core/devbuild";
 import { ValidationError } from "../../src/core/errors";
 import dumpPackage from "../fixtures/swift/dump-package.json";
 
@@ -659,5 +660,88 @@ describe("public access", () => {
 
   it("leaves bodies it does not know alone", () => {
     expect(adapter.rebaseIndex?.(1, PUBLIC, "k")).toBe(1);
+  });
+});
+
+// One package with releases, an ordinary prerelease and dev builds of two channels. The newest
+// build of `main` has the highest base, so it is also the highest version of the package.
+const DEV_MAIN_OLD = "1.4.3-alpha.0.main.100.gaaaaaaa";
+const DEV_MAIN_MID = "1.4.3-alpha.0.main.200.gbbbbbbb";
+const DEV_MAIN_NEW = "2.0.0-alpha.0.main.50.gddddddd";
+const DEV_PR = "1.4.3-alpha.0.pr-7.150.gccccccc";
+const ORDINARY_VERSIONS = ["1.4.1", "1.4.2", "1.4.3-alpha.1"];
+const DEV_VERSIONS = [DEV_MAIN_OLD, DEV_MAIN_MID, DEV_MAIN_NEW, DEV_PR];
+const noDevBuilds = (_name: string, version: string): boolean => !isDevVersion(version);
+const onlyDevMain = (_name: string, version: string): boolean =>
+  parseDevVersion(version)?.channel === "main";
+
+describe("dev builds", () => {
+  const ordinary = (): Manifest[] => ORDINARY_VERSIONS.map((v) => stored(v));
+  const dev = (): Manifest[] => DEV_VERSIONS.map((v) => stored(v));
+  const mixed = (): unknown => index([...ordinary(), ...dev()]);
+  const metadata = (body: unknown, version: string, allowed: Allowed = all): RawIndexBody =>
+    adapter.filterIndex(
+      body,
+      allowed,
+      get(`/swift/acme/Networking/${version}`) as IndexRoute,
+    ) as RawIndexBody;
+  const list = (body: unknown, allowed: Allowed = all): unknown =>
+    adapter.filterIndex(body, allowed, get("/swift/acme/Networking") as IndexRoute);
+
+  it("never links a release to a dev build and lists the dev builds", () => {
+    expect(metadata(mixed(), "1.4.2").headers).toEqual({
+      link:
+        `<${RELEASE}/1.4.3-alpha.1>; rel="latest-version", ` +
+        `<${RELEASE}/1.4.3-alpha.1>; rel="successor-version", ` +
+        `<${RELEASE}/1.4.1>; rel="predecessor-version"`,
+    });
+    expect(metadata(mixed(), "1.4.3-alpha.1").headers).toEqual({
+      link:
+        `<${RELEASE}/1.4.3-alpha.1>; rel="latest-version", ` +
+        `<${RELEASE}/1.4.2>; rel="predecessor-version"`,
+    });
+    const releases = (list(mixed()) as { releases: Record<string, unknown> }).releases;
+    expect(Object.keys(releases)).toEqual(expect.arrayContaining(DEV_VERSIONS));
+  });
+
+  it("links a dev build to the releases around it", () => {
+    const own = metadata(mixed(), DEV_MAIN_MID);
+    expect(own.status).toBe(200);
+    expect(JSON.parse(own.body)).toMatchObject({ version: DEV_MAIN_MID });
+    expect(own.headers).toEqual({
+      link:
+        `<${RELEASE}/1.4.3-alpha.1>; rel="latest-version", ` +
+        `<${RELEASE}/1.4.3-alpha.1>; rel="successor-version", ` +
+        `<${RELEASE}/1.4.2>; rel="predecessor-version"`,
+    });
+    expect(metadata(mixed(), DEV_MAIN_NEW).headers).toEqual({
+      link:
+        `<${RELEASE}/1.4.3-alpha.1>; rel="latest-version", ` +
+        `<${RELEASE}/1.4.3-alpha.1>; rel="predecessor-version"`,
+    });
+  });
+
+  it("serves a reader without dev grants what the index is without dev builds", () => {
+    const plain = index(ordinary());
+    expect(JSON.stringify(list(mixed(), noDevBuilds))).toBe(JSON.stringify(list(plain)));
+    for (const version of ORDINARY_VERSIONS) {
+      expect(metadata(mixed(), version, noDevBuilds)).toEqual(metadata(plain, version));
+    }
+    rejects(() => metadata(mixed(), DEV_PR, noDevBuilds), "not_found");
+  });
+
+  it("has no links for a reader of one dev channel", () => {
+    const own = metadata(mixed(), DEV_MAIN_NEW, onlyDevMain);
+    expect(own.status).toBe(200);
+    expect(own.headers).toEqual({});
+    const releases = (list(mixed(), onlyDevMain) as { releases: Record<string, unknown> }).releases;
+    expect(Object.keys(releases)).toEqual([DEV_MAIN_NEW, DEV_MAIN_MID, DEV_MAIN_OLD]);
+  });
+
+  it("takes the casing of the identity from a version that is not a dev build", () => {
+    const body = index([stored("1.4.2"), stored(DEV_MAIN_NEW, { id: "Acme.NETWORKING" })]);
+    expect(JSON.parse(metadata(body, "1.4.2").body)).toMatchObject({ id: "acme.Networking" });
+    const only = index([stored(DEV_MAIN_NEW, { id: "Acme.NETWORKING" })]);
+    expect(JSON.parse(metadata(only, DEV_MAIN_NEW).body)).toMatchObject({ id: "Acme.NETWORKING" });
   });
 });

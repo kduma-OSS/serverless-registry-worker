@@ -19,6 +19,7 @@
  * served from their R2 objects (inline archive routes).
  */
 
+import { headlineOf, isDevVersion } from "../../core/devbuild";
 import { translateSemverRange } from "../../core/legacyRanges";
 import { ValidationError } from "../../core/errors";
 import { sha256HexToBase64 } from "../../core/presign";
@@ -369,7 +370,9 @@ function buildIndex(name: string, manifests: Manifest[], ctx: IndexContext): Ind
   const sorted = manifests
     .filter((m) => m.name.toLowerCase() === key)
     .sort((a, b) => compareVersionStrings(b.version, a.version));
-  const id = sorted[0] === undefined ? name : idOf(sorted[0]);
+  // The casing of the identity is that of the highest version that is not a dev build.
+  const top = headlineOf(sorted, (m) => m.version);
+  const id = top === undefined ? name : idOf(top);
   const index: StoredReleases = {
     name: key,
     id,
@@ -434,7 +437,12 @@ function visibleReleases(
     .sort(([a], [b]) => compareVersionStrings(b, a));
 }
 
-/** `GET /swift/<scope>/<name>/<version>`: the metadata with `Link` headers, or `410`. */
+/**
+ * `GET /swift/<scope>/<name>/<version>`: the metadata with `Link` headers, or `410`. The links
+ * never lead to a dev build: `latest-version` is the highest listed release that is not one
+ * (absent when only dev builds are visible), and the successor and predecessor are the
+ * neighbours among those releases, for a dev build's own document too.
+ */
 function releaseMetadata(
   index: StoredReleases,
   visible: [string, StoredRelease][],
@@ -446,11 +454,13 @@ function releaseMetadata(
   if (release.problem !== undefined) {
     return new RawIndexBody(JSON.stringify(release.problem), PROBLEM_TYPE, 410);
   }
-  const listed = visible.filter(([, r]) => r.problem === undefined);
+  const live = visible.filter(([, r]) => r.problem === undefined);
+  const latest = live.find(([v]) => !isDevVersion(v));
+  const listed = live.filter(([v]) => v === version || !isDevVersion(v));
   const at = listed.findIndex(([v]) => v === version);
   const links = (
     [
-      [listed[0], "latest-version"],
+      [latest, "latest-version"],
       [listed[at - 1], "successor-version"],
       [listed[at + 1], "predecessor-version"],
     ] as const

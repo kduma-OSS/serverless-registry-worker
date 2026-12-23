@@ -8,6 +8,7 @@ import {
   tarballName,
 } from "../../src/adapters/npm/index";
 import type { IndexRoute, Manifest, PublishInit } from "../../src/adapters/types";
+import { isDevVersion, parseDevVersion } from "../../src/core/devbuild";
 import { ValidationError } from "../../src/core/errors";
 import fixture from "../fixtures/npm/package.json";
 
@@ -656,5 +657,132 @@ describe("public access", () => {
     expect(adapter.rebaseIndex?.({ versions: { "1.0.0": "x" } }, PUBLIC, "k")).toEqual({
       versions: { "1.0.0": "x" },
     });
+  });
+});
+
+// One package with releases, an ordinary prerelease and dev builds of two channels. The newest
+// build of `main` has the highest base, so it is also the highest version of the package.
+const DEV_MAIN_OLD = "1.4.3-alpha.0.main.100.gaaaaaaa";
+const DEV_MAIN_MID = "1.4.3-alpha.0.main.200.gbbbbbbb";
+const DEV_MAIN_NEW = "2.0.0-alpha.0.main.50.gddddddd";
+const DEV_PR = "1.4.3-alpha.0.pr-7.150.gccccccc";
+const ORDINARY_VERSIONS = ["1.4.1", "1.4.2", "1.4.3-alpha.1"];
+const DEV_VERSIONS = [DEV_MAIN_OLD, DEV_MAIN_MID, DEV_MAIN_NEW, DEV_PR];
+const noDevBuilds = (_name: string, version: string): boolean => !isDevVersion(version);
+const onlyDevMain = (_name: string, version: string): boolean =>
+  parseDevVersion(version)?.channel === "main";
+
+describe("dev builds", () => {
+  const ordinary = (): Manifest[] => ORDINARY_VERSIONS.map((v) => manifest(v));
+  const dev = (): Manifest[] => DEV_VERSIONS.map((v) => manifest(v));
+  const tagsOf = (body: Json | null) => body?.["dist-tags"];
+  const devInit = (overrides: Partial<PublishInit> = {}): PublishInit =>
+    init({
+      version: DEV_MAIN_NEW,
+      files: [{ name: `http-client-${DEV_MAIN_NEW}.tgz`, size: 1, sha256: SHA }],
+      manifest: { ...(structuredClone(fixture) as Json), version: DEV_MAIN_NEW },
+      dev: { channel: "main", sha: "d".repeat(40) },
+      ...overrides,
+    });
+
+  it("tags a dev build dev-<channel> and refuses a tag for it", () => {
+    expect(adapter.parseManifest(devInit()).meta).toEqual({ tag: "dev-main" });
+    expect(defaultTag(DEV_PR)).toBe("dev-pr-7");
+    rejects(() => adapter.parseManifest(devInit({ tag: "latest" })));
+    rejects(() => adapter.parseManifest(devInit({ tag: "dev-main" })));
+  });
+
+  it("keeps the dev-<channel> tags for dev builds", () => {
+    rejects(() => adapter.parseManifest(init({ tag: "dev-main" })));
+    rejects(() => adapter.parseManifest(init({ tag: "dev-pr-7" })));
+    // Not the tag of a channel: `latest` is a reserved channel name, `dev` has no channel.
+    expect(adapter.parseManifest(init({ tag: "dev-latest" })).meta).toEqual({ tag: "dev-latest" });
+    expect(adapter.parseManifest(init({ tag: "dev" })).meta).toEqual({ tag: "dev" });
+  });
+
+  it("points dev-<channel> at the newest build and keeps dev builds out of latest and next", () => {
+    const body = serve(packument([...ordinary(), ...dev()]));
+    expect(tagsOf(body)).toEqual({
+      "dev-main": DEV_MAIN_NEW,
+      "dev-pr-7": DEV_PR,
+      latest: "1.4.2",
+      next: "1.4.3-alpha.1",
+    });
+    expect(Object.keys(body?.versions as Json).sort()).toEqual(
+      [...ORDINARY_VERSIONS, ...DEV_VERSIONS].sort(),
+    );
+    expect(Object.keys(body?.time as Json)).toEqual(expect.arrayContaining(DEV_VERSIONS));
+  });
+
+  it("ignores the tag recorded for a dev build", () => {
+    const body = serve(
+      packument([...ordinary(), manifest(DEV_MAIN_NEW, "latest"), manifest(DEV_PR, "next")]),
+    );
+    expect(tagsOf(body)).toEqual({
+      "dev-main": DEV_MAIN_NEW,
+      "dev-pr-7": DEV_PR,
+      latest: "1.4.2",
+      next: "1.4.3-alpha.1",
+    });
+  });
+
+  it("serves a reader without dev grants what the packument is without dev builds", () => {
+    const stored = packument([...ordinary(), ...dev()]);
+    expect(serve(stored, noDevBuilds)).toEqual(serve(packument(ordinary())));
+    expect(JSON.stringify(serve(stored, noDevBuilds))).toBe(
+      JSON.stringify(serve(packument(ordinary()))),
+    );
+  });
+
+  it("has neither latest nor next for a reader of one dev channel", () => {
+    const body = serve(packument([...ordinary(), ...dev()]), onlyDevMain);
+    expect(tagsOf(body)).toEqual({ "dev-main": DEV_MAIN_NEW });
+    expect(Object.keys(body?.versions as Json)).toEqual([DEV_MAIN_OLD, DEV_MAIN_MID, DEV_MAIN_NEW]);
+  });
+
+  it("falls back to the previous build when the newest is yanked", () => {
+    const manifests = [
+      ...ordinary(),
+      manifest(DEV_MAIN_OLD),
+      manifest(DEV_MAIN_MID),
+      manifest(DEV_MAIN_NEW, undefined, true),
+    ];
+    expect(tagsOf(serve(packument(manifests)))).toMatchObject({
+      "dev-main": DEV_MAIN_MID,
+      latest: "1.4.2",
+    });
+  });
+
+  it("resolves the channel tag as a version selector", () => {
+    const stored = packument([...ordinary(), ...dev()]);
+    const route = (version: string): IndexRoute => ({
+      kind: "index",
+      key: "npm/index/@acme__x.json",
+      name: "@acme/x",
+      version,
+    });
+    expect(serve(stored, everything, route("dev-main"))).toMatchObject({ version: DEV_MAIN_NEW });
+    expect(serve(stored, everything, route("latest"))).toMatchObject({ version: "1.4.2" });
+    expect(serve(stored, noDevBuilds, route("dev-main"))).toBeNull();
+    expect(serve(stored, onlyDevMain, route("latest"))).toBeNull();
+    expect(serve(stored, onlyDevMain, route("dev-pr-7"))).toBeNull();
+  });
+
+  it("lets a dev build take over a dev-<channel> tag an ordinary version recorded", () => {
+    const legacy = manifest("1.0.0", "dev-main");
+    expect(tagsOf(serve(packument([legacy])))).toEqual({ "dev-main": "1.0.0", latest: "1.0.0" });
+    const stored = packument([legacy, manifest(DEV_MAIN_OLD)]);
+    expect(tagsOf(serve(stored))).toEqual({ "dev-main": DEV_MAIN_OLD, latest: "1.0.0" });
+    expect(tagsOf(serve(stored, noDevBuilds))).toEqual({ "dev-main": "1.0.0", latest: "1.0.0" });
+  });
+
+  it("shows how to follow the channel on a dev build's page", () => {
+    const bodies = (version: string) =>
+      adapter.versionSnippets?.(BASE, "@acme/x", version).map((s) => s.body);
+    expect(bodies(DEV_PR)).toEqual([
+      `npm install --save-exact @acme/x@${DEV_PR}\n`,
+      "npm install --save-exact @acme/x@dev-pr-7\n",
+    ]);
+    expect(bodies("1.4.2")).toEqual(["npm install --save-exact @acme/x@1.4.2\n"]);
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CRATE_NAME_RE, cargoAdapter as adapter, indexPath } from "../../src/adapters/cargo/index";
 import type { IndexRoute, Manifest, PublishInit } from "../../src/adapters/types";
+import { isDevVersion, parseDevVersion } from "../../src/core/devbuild";
 import { ValidationError } from "../../src/core/errors";
 import fixture from "../fixtures/cargo/serde-index-line.json";
 
@@ -593,5 +594,67 @@ describe("clientConfig", () => {
     expect(snippets).toHaveLength(4);
     expect(snippets[0]?.body).toContain('index = "sparse+http://localhost:8787/cargo/index/"');
     expect(snippets[3]?.body).toContain('my-crate = { version = "*", registry = "sreg" }');
+  });
+});
+
+// One package with releases, an ordinary prerelease and dev builds of two channels. The newest
+// build of `main` has the highest base, so it is also the highest version of the package.
+const DEV_MAIN_OLD = "1.4.3-alpha.0.main.100.gaaaaaaa";
+const DEV_MAIN_MID = "1.4.3-alpha.0.main.200.gbbbbbbb";
+const DEV_MAIN_NEW = "2.0.0-alpha.0.main.50.gddddddd";
+const DEV_PR = "1.4.3-alpha.0.pr-7.150.gccccccc";
+const ORDINARY_VERSIONS = ["1.4.1", "1.4.2", "1.4.3-alpha.1"];
+const DEV_VERSIONS = [DEV_MAIN_OLD, DEV_MAIN_MID, DEV_MAIN_NEW, DEV_PR];
+const noDevBuilds = (_name: string, version: string): boolean => !isDevVersion(version);
+const onlyDevMain = (_name: string, version: string): boolean =>
+  parseDevVersion(version)?.channel === "main";
+
+describe("dev builds", () => {
+  const ordinary = (): Manifest[] => ORDINARY_VERSIONS.map((v) => manifest(v));
+  const dev = (): Manifest[] => DEV_VERSIONS.map((v) => manifest(v));
+  const body = (manifests: Manifest[]): string =>
+    adapter.buildIndex("acme-core", manifests, { publicUrl: BASE })[0]?.body ?? "";
+  const api: IndexRoute = {
+    kind: "index",
+    key: "cargo/index/ac/me/acme-core",
+    name: "acme-core",
+    view: "api",
+  };
+  const crate = (text: string, allowed: (name: string, version: string) => boolean) =>
+    (
+      adapter.filterIndex(text, allowed, api) as {
+        crate: { max_version: string; versions: Json[] };
+      }
+    ).crate;
+  const everything = (): boolean => true;
+
+  it("keeps dev builds out of max_version and lists them", () => {
+    const text = body([...ordinary(), ...dev()]);
+    const info = crate(text, everything);
+    expect(info.max_version).toBe("1.4.3-alpha.1");
+    expect(info.versions.map((v) => v.num)).toEqual(expect.arrayContaining(DEV_VERSIONS));
+    expect(lines(adapter.filterIndex(text, everything)).map((l) => l.vers)).toEqual(
+      expect.arrayContaining(DEV_VERSIONS),
+    );
+  });
+
+  it("serves a reader without dev grants what the index is without dev builds", () => {
+    const text = body([...ordinary(), ...dev()]);
+    expect(adapter.filterIndex(text, noDevBuilds)).toBe(
+      adapter.filterIndex(body(ordinary()), everything),
+    );
+    expect(adapter.filterIndex(text, noDevBuilds, api)).toEqual(
+      adapter.filterIndex(body(ordinary()), everything, api),
+    );
+  });
+
+  it("names a dev build as max_version only when nothing else is visible", () => {
+    const text = body([...ordinary(), ...dev()]);
+    expect(crate(text, onlyDevMain).max_version).toBe(DEV_MAIN_NEW);
+    const yanked = body([manifest(DEV_MAIN_MID), manifest(DEV_MAIN_NEW, true)]);
+    expect(crate(yanked, everything).max_version).toBe(DEV_MAIN_MID);
+    // A yanked ordinary version still stands before a live dev build.
+    const gone = body([manifest("1.4.2", true), manifest(DEV_MAIN_NEW)]);
+    expect(crate(gone, everything).max_version).toBe("1.4.2");
   });
 });

@@ -72,6 +72,34 @@ describe("grants as text", async () => {
     ]);
   });
 
+  it("keeps the colon of a dev build clause, in both directions", () => {
+    const grants = [
+      grant("npm", "@acme/sdk", "dev:main"),
+      grant("npm", "@acme/sdk", "1.* || dev:main", false),
+      grant("maven", "com.acme:sdk", "1.* || dev:pr-*", false),
+      grant("maven", "com.acme:*", "dev:*"),
+      grant("maven", "com.acme.*:*", "dev:main"),
+      grant("maven", "*", "dev:main"),
+      { ...grant("cargo", "acme-core", "dev:*", false), dependency: true },
+    ];
+    const lines = [
+      "npm:@acme/sdk:dev:main",
+      "npm:@acme/sdk:1.* || dev:main:false",
+      "maven:com.acme:sdk:1.* || dev:pr-*:false",
+      "maven:com.acme:*:dev:*",
+      "maven:com.acme.*:*:dev:main",
+      "maven:*:dev:main",
+      "cargo:acme-core:dev:*:false:dependency",
+    ].join("\n");
+    expect(parse(lines)).toEqual(grants);
+    expect(text.format(grants, true)).toBe(lines);
+    // The public lists (transitive off unless said) and the lists without the flag.
+    expect(text.parse(text.format(grants, true, false), ECOSYSTEMS, false)).toEqual(grants);
+    const plain = [grant("npm", "@acme/sdk", "dev:main"), grant("maven", "com.acme:sdk", "dev:*")];
+    expect(text.format(plain, false)).toBe("npm:@acme/sdk:dev:main\nmaven:com.acme:sdk:dev:*");
+    expect(parse(text.format(plain, false))).toEqual(plain);
+  });
+
   it("keeps whatever else the versions hold, for the Worker to judge", () => {
     expect(parse("npm:@acme/sdk:a:b")).toEqual([grant("npm", "@acme/sdk", "a:b")]);
     // Native syntax is not read specially: it reaches the Worker, which refuses it.

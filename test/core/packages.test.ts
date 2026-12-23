@@ -2,6 +2,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { composerAdapter } from "../../src/adapters/composer/index";
 import type { PackageSummary } from "../../src/core/packages";
+import { npmAdapter } from "../../src/adapters/npm/index";
 import { nugetAdapter } from "../../src/adapters/nuget/index";
 import { swiftAdapter } from "../../src/adapters/swift/index";
 import type { Manifest } from "../../src/adapters/types";
@@ -160,6 +161,77 @@ describe("listPackageSummaries", () => {
   it("refuses publish credentials", async () => {
     expect(await code(listPackageSummaries(env, identity("publish")))).toBe("forbidden");
   });
+});
+
+describe("dev builds in the package lists", () => {
+  const DEV_MAIN = "2.0.0-alpha.0.main.50.gddddddd";
+  const DEV_PR = "1.4.3-alpha.0.pr-7.150.gccccccc";
+
+  /** An npm package; `described` stores the meta entry with the version numbers. */
+  async function seedNpm(name: string, versions: [string, boolean][], described: boolean) {
+    const manifests: Manifest[] = versions.map(([version, yanked]) => ({
+      eco: "npm",
+      name,
+      version,
+      files: [{ name: "a.tgz", size: 3, sha256: "a".repeat(64), role: "archive" }],
+      published: "2026-10-01T00:00:00Z",
+      publishedBy: "ci",
+      yanked,
+      native: { name, version },
+    }));
+    for (const m of manifests) await writeManifest(env, m);
+    const sorted = [...manifests].sort((a, b) => npmAdapter.compareVersions(a.version, b.version));
+    await addPackageToMeta(
+      env,
+      "npm",
+      name,
+      described
+        ? packageMetaEntry(npmAdapter, sorted, "2026-10-01T00:00:00Z")
+        : { versions: versions.length, updated: "2026-10-01T00:00:00Z" },
+    );
+  }
+
+  const summary = async (who: Identity, name: string): Promise<PackageSummary | undefined> =>
+    (await listPackageSummaries(env, who)).find((p) => p.eco === "npm" && p.name === name);
+
+  it.each([true, false])(
+    "describes the highest version that is not a dev build (meta with versions: %s)",
+    async (described) => {
+      const name = `@${vendor()}/sdk`;
+      await seedNpm(
+        name,
+        [
+          ["1.4.1", false],
+          ["1.4.2", true],
+          [DEV_PR, false],
+          [DEV_MAIN, false],
+        ],
+        described,
+      );
+      // Every version stays listed, highest first; only the latest one carries `yanked`.
+      expect((await summary(identity("admin"), name))?.versions).toEqual([
+        { version: DEV_MAIN },
+        { version: DEV_PR },
+        { version: "1.4.2", yanked: true },
+        { version: "1.4.1" },
+      ]);
+      const reader = identity("read", [
+        { eco: "npm", package: name, versions: "<1.4.2" },
+        { eco: "npm", package: name, versions: "dev:main" },
+      ]);
+      expect((await summary(reader, name))?.versions).toEqual([
+        { version: DEV_MAIN },
+        { version: "1.4.1", yanked: false },
+      ]);
+      const devOnly = identity("read", [{ eco: "npm", package: name, versions: "dev:*" }]);
+      expect((await summary(devOnly, name))?.versions).toEqual([
+        { version: DEV_MAIN, yanked: false },
+        { version: DEV_PR },
+      ]);
+      const view = await getPackage(env, identity("admin"), "npm", name);
+      expect(view.versions.map((x) => x.version)).toEqual([DEV_MAIN, DEV_PR, "1.4.2", "1.4.1"]);
+    },
+  );
 });
 
 describe("getPackage", () => {

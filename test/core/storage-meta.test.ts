@@ -479,6 +479,30 @@ describe("package meta entries with the description of the versions", () => {
     expect(packageMetaEntry(same, withNames("a/b", ["1.0.0"]), "T")).not.toHaveProperty("display");
   });
 
+  it("describes a package by its highest version that is not a dev build", () => {
+    const DEV = "2.0.0-alpha.0.main.50.gddddddd";
+    const upper = { displayName: (m: Manifest) => `${m.name}@${m.version}` };
+    const manifests = withNames("a/b", ["1.0.0", "1.1.0", DEV]).map((m) => ({
+      ...m,
+      yanked: m.version === "1.1.0",
+    }));
+    expect(packageMetaEntry(upper, manifests, "T")).toEqual({
+      versions: 3,
+      updated: "T",
+      names: ["1.0.0", "1.1.0", DEV],
+      latestYanked: true,
+      display: "a/b@1.1.0",
+    });
+    // Only dev builds: the highest one describes the package.
+    expect(packageMetaEntry(upper, withNames("a/b", [DEV], true), "T")).toEqual({
+      versions: 1,
+      updated: "T",
+      names: [DEV],
+      latestYanked: true,
+      display: `a/b@${DEV}`,
+    });
+  });
+
   it("stores the description and reads it back", async () => {
     const entry = packageMetaEntry(
       { displayName: undefined },
