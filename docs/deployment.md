@@ -439,8 +439,10 @@ choose (the table is under [Publishing](spec.md#publishing) in the specification
 such field.
 
 - **Composer 2.11**: the cooldown works with this registry. To let your own packages through,
-  list them under `ignore` in the cooldown configuration, e.g.
-  `"ignore": { "acme/*": "Our own packages" }`; `--no-cooldown` skips it for one run. See
+  list them by exact name under `ignore` in the cooldown configuration, e.g.
+  `"ignore": { "acme/sdk": "Our own package" }`. A wildcard such as `acme/*` would also exempt
+  that vendor's packages on Packagist. The package pages and the message for a new secret's
+  owner have a ready snippet; `--no-cooldown` skips the cooldown for one run. See
   [Composer's documentation](https://getcomposer.org/doc/06-config.md#cooldown).
 - **Cargo**: index lines carry `pubtime`, so `registries.<name>.min-publish-age` applies to
   this registry where your Cargo version supports it.
