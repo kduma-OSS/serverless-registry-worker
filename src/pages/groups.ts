@@ -202,7 +202,7 @@ ${rows.map(({ group, depth }) => groupRow(state, data.counts, group, depth))}
     markup`<div class="catalog wide">
 ${breadcrumbs([{ label: "Packages", href: "/admin/packages" }, { label: "Groups" }])}
 <h1>Package groups</h1>
-<p class="consumer-lead">Groups only organise the package list in the panel and on the home page of read credentials. They change nothing about access. A package is in one group at most, and groups nest up to five levels. A collapsed group is closed in the list until opened; a hidden group is left out of the list, with everything in it, for everybody, and an admin brings it back with "Show hidden groups" on the package list.</p>
+<p class="consumer-lead">Groups only organise the package list in the panel, on the home page of read credentials and on the public registries whose settings show them. They change nothing about access. A package is in one group at most, and groups nest up to five levels. A collapsed group is closed in the list until opened; a hidden group is left out of the list, with everything in it, for everybody, and an admin brings it back with "Show hidden groups" on the package list.</p>
 ${notice}${errorMessage(data.error)}
 <section class="section" aria-labelledby="new-group">
 <h2 id="new-group">New group</h2>

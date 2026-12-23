@@ -20,6 +20,7 @@ import {
   type GrantRole,
   type Kind,
 } from "../core/auth";
+import type { GroupDisplay } from "../core/groups";
 import type { Grant } from "../core/grants";
 import { grantShorthand, grantSummary, narrowedIssuesOf } from "../core/grantIssues";
 import type { MigrationIssue } from "../core/grantMigration";
@@ -37,6 +38,7 @@ import {
   attr,
   descriptionField,
   errorMessage,
+  groupDisplayField,
   passwordFields,
   segmented,
   toggles,
@@ -102,6 +104,8 @@ export interface CredentialFormValues {
   description: string;
   /** With the `read` role: whether it reads with the public grants too (`include_public`). */
   includePublic: boolean;
+  /** With the `read` role: how much of the package groups its list shows. */
+  groupDisplay: GroupDisplay;
 }
 
 /** The values of the "add a secret" form, kept when it is shown again after an error. */
@@ -478,6 +482,7 @@ export function newCredentialPage(ctx: PageContext, data: NewCredentialData): st
     totp: false,
     description: "",
     includePublic: true,
+    groupDisplay: "full",
   };
   const grantsOf = (role: GrantRole) => {
     const list = values.grants[role];
@@ -492,7 +497,7 @@ export function newCredentialPage(ctx: PageContext, data: NewCredentialData): st
   const sections = GRANT_ROLES.map((role) => {
     const shown = roles.includes(role);
     return markup`<h2 class="form-heading" id="new-${role}-grants"${attr("hidden", !shown)} data-grants-heading data-role="${role}">${grantsHeading(role)}</h2>
-${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown)}${role === "read" ? includePublicToggle(values.includePublic, !shown) : ""}`;
+${grantsFieldset(ecosystems, grantsOf(role), role, `new-${role}-grants`, !shown)}${role === "read" ? readSettings(values.includePublic, values.groupDisplay, !shown) : ""}`;
   });
   return layout(
     ctx,
@@ -675,13 +680,15 @@ ${links.map(([to, title, text]) => markup`<li><a href="${to}"><strong>${title}</
 }
 
 /**
- * The "Include public packages" switch (`include_public`, docs/api.md 2.4) under the read
- * grants; hidden with them while the read role is off.
+ * What else a credential that reads can choose, under its read grants and hidden with them while
+ * the read role is off: the "Include public packages" switch (`include_public`, docs/api.md 2.4)
+ * and how much of the package groups its list shows (`group_display`).
  */
-function includePublicToggle(checked: boolean, hidden = false): SafeHtml {
+function readSettings(checked: boolean, display: GroupDisplay, hidden = false): SafeHtml {
   return markup`<div class="include-public" data-grants-heading data-role="read"${attr("hidden", hidden)}>
 <label class="inline"><input type="checkbox" name="include_public" value="1"${attr("checked", checked)}> Include public packages</label>
 <p class="hint">The packages an admin opened to anyone (Public) count as read grants of this credential too, so its token installs them from the same URLs as its other packages.</p>
+${groupDisplayField(display, "How the package list of this credential shows the package groups that hold its packages; it changes nothing about access.")}
 </div>`;
 }
 
@@ -712,7 +719,7 @@ function grantsSection(
   const shown = GRANT_ROLES.filter((role) => credential.roles.includes(role));
   const forms = shown.map((role) => {
     const form = markup`<form class="box" data-api-form="grants" data-api-method="PATCH" data-api-url="${url}" data-grants-field="${role}_grants">
-${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`, false, { stored })}${role === "read" ? includePublicToggle(credential.include_public) : ""}
+${grantsFieldset(ecosystems, roleGrantsOf(credential, role), role, `${role}-grants`, false, { stored })}${role === "read" ? readSettings(credential.include_public, credential.group_display) : ""}
 ${FORM_ERROR}
 <div class="form-actions"><button type="submit">Save ${role} grants</button></div>
 </form>

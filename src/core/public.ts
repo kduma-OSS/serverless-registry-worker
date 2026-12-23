@@ -27,6 +27,7 @@ import {
   type CompiledGrants,
   type Grant,
 } from "./grants";
+import { isGroupDisplay, parseGroupDisplay, type GroupDisplay } from "./groups";
 import { planIssueAction, type IssueAction } from "./grantIssues";
 import type { MigrationIssue } from "./grantMigration";
 import {
@@ -82,6 +83,7 @@ export interface PublicAccessView {
   grants: Grant[];
   dependencies: PublicDependency[];
   migrationIssues: MigrationIssue[];
+  group_display: GroupDisplay;
 }
 
 export type PublicEnv = Pick<Env, "AUTH">;
@@ -116,12 +118,31 @@ export function validatePublicGrants(value: unknown): Grant[] {
   );
 }
 
+/**
+ * How much of the package groups a public registry shows, as stored: `off` unless it says
+ * otherwise, so that no group's name becomes public by itself.
+ */
+function readGroupDisplay(value: unknown): GroupDisplay {
+  return isGroupDisplay(value) ? value : "off";
+}
+
+/** The stored form of {@link readGroupDisplay}: only a display other than `off`. */
+function storedGroupDisplay(display: GroupDisplay): { group_display?: GroupDisplay } {
+  return display === "off" ? {} : { group_display: display };
+}
+
 /** The public grants of one container and what the admin has to look at. */
-export interface PublicAccess {
+export interface GrantList {
   /** Active grants only. */
   grants: Grant[];
   /** 0.5.0 grants the migration narrowed or could not translate (docs/spec.md, "Grants"). */
   migrationIssues: MigrationIssue[];
+}
+
+/** The default public registry. */
+export interface PublicAccess extends GrantList {
+  /** How much of the package groups its list and pages show. */
+  group_display: GroupDisplay;
 }
 
 /** `public-access` as stored (0.6.0): the grants, the syntax marker and the issues when any. */
@@ -129,6 +150,8 @@ export interface StoredPublicAccess {
   grants: Grant[];
   grantSyntax: typeof GRANT_SYNTAX;
   migrationIssues?: MigrationIssue[];
+  /** Stored unless it is `off`. */
+  group_display?: GroupDisplay;
 }
 
 /**
@@ -165,7 +188,7 @@ function legacyPublicGrant(entry: unknown): Grant | null {
  * grammar first), and what cannot be carried over becomes an issue; the issue id is
  * `read-<index in the stored list>`.
  */
-function readGrantList(list: unknown, marked: boolean, stored: unknown): PublicAccess {
+function readGrantList(list: unknown, marked: boolean, stored: unknown): GrantList {
   if (!Array.isArray(list)) return { grants: [], migrationIssues: [] };
   if (marked) {
     const grants: Grant[] = [];
@@ -184,10 +207,18 @@ function readGrantList(list: unknown, marked: boolean, stored: unknown): PublicA
   return { grants: migrated.grants.read, migrationIssues: migrated.issues };
 }
 
+/** Public access that is off and shows no groups. */
+function noPublicAccess(): PublicAccess {
+  return { grants: [], migrationIssues: [], group_display: "off" };
+}
+
 /** What a stored `public-access` value holds: marked values as stored, 0.5.0 ones translated. */
 export function parsePublicAccess(value: unknown): PublicAccess {
-  if (!isRecord(value)) return { grants: [], migrationIssues: [] };
-  return readGrantList(value.grants, hasGrantSyntax(value), value.migrationIssues);
+  if (!isRecord(value)) return noPublicAccess();
+  return {
+    ...readGrantList(value.grants, hasGrantSyntax(value), value.migrationIssues),
+    group_display: readGroupDisplay(value.group_display),
+  };
 }
 
 /**
@@ -204,6 +235,7 @@ export function storedPublicAccess(access: PublicAccess): StoredPublicAccess {
     grants: access.grants.map((g) => ({ ...g, transitive: g.transitive === true })),
     grantSyntax: GRANT_SYNTAX,
     ...storedIssues(access.migrationIssues),
+    ...storedGroupDisplay(access.group_display),
   };
 }
 
@@ -234,12 +266,12 @@ export async function readPublicAccess(
   const cached = options.fresh ? undefined : publicCache.get(PUBLIC_ACCESS_KEY, now);
   if (cached !== undefined) return cached;
   const text = await env.AUTH.get(PUBLIC_ACCESS_KEY, "text");
-  let access: PublicAccess = { grants: [], migrationIssues: [] };
+  let access = noPublicAccess();
   if (text !== null) {
     try {
       access = parsePublicAccess(JSON.parse(text));
     } catch {
-      access = { grants: [], migrationIssues: [] };
+      access = noPublicAccess();
     }
   }
   publicCache.set(PUBLIC_ACCESS_KEY, access, now);
@@ -255,8 +287,31 @@ export async function readPublicGrants(
 }
 
 /**
- * Writes the public grants (no TTL, marked as grants in the shared syntax) and caches them in
- * this isolate. `migrationIssues` are stored as given; when omitted the stored ones are kept.
+ * Writes the default public registry (no TTL, marked as grants in the shared syntax) and caches
+ * it in this isolate. The value is replaced as a whole: a caller that changes one part of it
+ * passes the others as it read them.
+ */
+export async function writePublicAccess(
+  env: PublicEnv,
+  access: PublicAccess,
+  now: number = Date.now(),
+): Promise<void> {
+  const stored = storedPublicAccess(access);
+  await env.AUTH.put(PUBLIC_ACCESS_KEY, JSON.stringify(stored));
+  publicCache.set(
+    PUBLIC_ACCESS_KEY,
+    {
+      grants: stored.grants,
+      migrationIssues: stored.migrationIssues ?? [],
+      group_display: access.group_display,
+    },
+    now,
+  );
+}
+
+/**
+ * Writes the public grants alone: the rest of the stored value is kept, the migration issues
+ * unless `migrationIssues` replaces them.
  */
 export async function writePublicGrants(
   env: PublicEnv,
@@ -264,12 +319,14 @@ export async function writePublicGrants(
   now: number = Date.now(),
   migrationIssues?: readonly MigrationIssue[],
 ): Promise<void> {
-  const issues = migrationIssues ?? (await readPublicAccess(env, { fresh: true })).migrationIssues;
-  const stored = storedPublicAccess({ grants: [...grants], migrationIssues: [...issues] });
-  await env.AUTH.put(PUBLIC_ACCESS_KEY, JSON.stringify(stored));
-  publicCache.set(
-    PUBLIC_ACCESS_KEY,
-    { grants: stored.grants, migrationIssues: stored.migrationIssues ?? [] },
+  const access = await readPublicAccess(env, { fresh: true });
+  await writePublicAccess(
+    env,
+    {
+      ...access,
+      grants: [...grants],
+      migrationIssues: [...(migrationIssues ?? access.migrationIssues)],
+    },
     now,
   );
 }
@@ -335,6 +392,8 @@ export interface PublicRepository {
   hosts: string[];
   /** Grants in the shape of the public grants, `transitive` off unless set. */
   grants: Grant[];
+  /** How much of the package groups its landing page and package pages show. */
+  group_display: GroupDisplay;
   /** 0.5.0 grants of this repository the migration narrowed or could not translate. */
   migrationIssues: MigrationIssue[];
 }
@@ -383,13 +442,15 @@ function readRepository(value: unknown, marked: boolean): PublicRepository | nul
   const name =
     typeof value.name === "string" && value.name.trim() !== "" ? value.name.trim() : value.id;
   const { grants, migrationIssues } = readGrantList(value.grants, marked, value.migrationIssues);
-  return { id: value.id, name, hosts, grants, migrationIssues };
+  const group_display = readGroupDisplay(value.group_display);
+  return { id: value.id, name, hosts, grants, group_display, migrationIssues };
 }
 
 /** `public-repositories` as stored (0.6.0): the marker sits on the container. */
 export interface StoredPublicRepositories {
-  repositories: (Omit<PublicRepository, "migrationIssues"> & {
+  repositories: (Omit<PublicRepository, "migrationIssues" | "group_display"> & {
     migrationIssues?: MigrationIssue[];
+    group_display?: GroupDisplay;
   })[];
   grantSyntax: typeof GRANT_SYNTAX;
 }
@@ -419,10 +480,11 @@ export function storedPublicRepositories(
 ): StoredPublicRepositories {
   const sorted = [...repositories].sort((a, b) => byteOrder(a.id, b.id));
   return {
-    repositories: sorted.map(({ migrationIssues, ...rest }) => ({
+    repositories: sorted.map(({ migrationIssues, group_display, ...rest }) => ({
       ...rest,
       grants: rest.grants.map((g) => ({ ...g, transitive: g.transitive === true })),
       ...storedIssues(migrationIssues),
+      ...storedGroupDisplay(group_display),
     })),
     grantSyntax: GRANT_SYNTAX,
   };
@@ -565,6 +627,7 @@ const REPOSITORY_FIELDS = new Set([
   "name",
   "hosts",
   "grants",
+  "group_display",
   "dependencies",
   "migrationIssues",
   "resolveMigrationIssues",
@@ -654,7 +717,8 @@ export function parseRepositoryBody(
     current === undefined
       ? []
       : reconcileMigrationIssues(current.migrationIssues, { read: grants }, resolved);
-  return { id, name, hosts, grants, migrationIssues };
+  const group_display = parseGroupDisplay(body, current?.group_display ?? "off");
+  return { id, name, hosts, grants, group_display, migrationIssues };
 }
 
 /**
@@ -953,7 +1017,7 @@ export async function addPublicGrant(
   const access = await readPublicAccess(env, { fresh: true });
   const added = newGrants(access.grants, proposals);
   if (added.length === 0) return false;
-  await writePublicGrants(env, [...access.grants, ...added], Date.now(), access.migrationIssues);
+  await writePublicAccess(env, { ...access, grants: [...access.grants, ...added] });
   return true;
 }
 
@@ -1047,13 +1111,23 @@ export async function addRepositoryProposals(
  * Fields `PUT /api/v2/public-access` accepts; `dependencies` and an echoed `migrationIssues` are
  * ignored, `resolveMigrationIssues` is read by the caller (docs/api.md 6.25).
  */
-const PUT_FIELDS = new Set(["grants", "dependencies", "migrationIssues", "resolveMigrationIssues"]);
+const PUT_FIELDS = new Set([
+  "grants",
+  "group_display",
+  "dependencies",
+  "migrationIssues",
+  "resolveMigrationIssues",
+]);
 
 /**
- * Validates the body of `PUT /api/v2/public-access` and returns the new grants (`400` for an
- * invalid one, naming it as a `read` grant, and for a malformed `resolveMigrationIssues`).
+ * Validates the body of `PUT /api/v2/public-access` and returns the new grants and, when given,
+ * the display of the groups (`400` for an invalid grant, naming it as a `read` grant, for an
+ * unknown display and for a malformed `resolveMigrationIssues`).
  */
-export function parsePublicAccessBody(body: Record<string, unknown>): Grant[] {
+export function parsePublicAccessBody(body: Record<string, unknown>): {
+  grants: Grant[];
+  group_display: GroupDisplay | undefined;
+} {
   for (const key of Object.keys(body)) {
     if (!PUT_FIELDS.has(key)) {
       throw new ValidationError("invalid_request", `Unknown field \`${key}\`.`);
@@ -1063,23 +1137,50 @@ export function parsePublicAccessBody(body: Record<string, unknown>): Grant[] {
     throw new ValidationError("invalid_request", "`grants` is required.");
   }
   parseResolveMigrationIssues(body);
-  return validatePublicGrants(body.grants);
+  const group_display = parseGroupDisplay(body, undefined);
+  return { grants: validatePublicGrants(body.grants), group_display };
+}
+
+/**
+ * `PATCH /api/v2/public-access` (docs/api.md 6.25.2): sets how much of the package groups the
+ * default registry shows and leaves its grants alone.
+ */
+export async function patchPublicAccess(
+  env: PublicEnv,
+  body: Record<string, unknown>,
+): Promise<PublicAccess> {
+  const unknown = Object.keys(body).find((key) => key !== "group_display");
+  if (unknown !== undefined) {
+    throw new ValidationError("invalid_request", `Unknown field \`${unknown}\`.`);
+  }
+  const group_display = parseGroupDisplay(body, undefined);
+  if (group_display === undefined) {
+    throw new ValidationError("invalid_request", "`group_display` is required.");
+  }
+  const access = { ...(await readPublicAccess(env, { fresh: true })), group_display };
+  await writePublicAccess(env, access);
+  return access;
 }
 
 /**
  * Replaces the public grants and settles the migration issues (docs/api.md 5.4): the ids in
- * `resolved` go, narrowed issues whose result grant left the list go, the rest stay. Returns the
- * issues that remain.
+ * `resolved` go, narrowed issues whose result grant left the list go, the rest stay. The
+ * display of the groups is kept unless `display` changes it. Returns what is stored now.
  */
 export async function replacePublicGrants(
   env: PublicEnv,
   grants: readonly Grant[],
   resolved: readonly string[],
-): Promise<MigrationIssue[]> {
+  display?: GroupDisplay,
+): Promise<PublicAccess> {
   const access = await readPublicAccess(env, { fresh: true });
-  const issues = reconcileMigrationIssues(access.migrationIssues, { read: grants }, resolved);
-  await writePublicGrants(env, grants, Date.now(), issues);
-  return issues;
+  const next: PublicAccess = {
+    grants: [...grants],
+    migrationIssues: reconcileMigrationIssues(access.migrationIssues, { read: grants }, resolved),
+    group_display: display ?? access.group_display,
+  };
+  await writePublicAccess(env, next);
+  return next;
 }
 
 /**
